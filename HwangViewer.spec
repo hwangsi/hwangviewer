@@ -4,7 +4,7 @@
 #
 # Build (or just run build.bat / build.bat onedir):
 #   one file : .venv\Scripts\python.exe -m PyInstaller HwangViewer.spec
-#              -> dist\HwangViewer.exe            (~60-80 MB, Python not required)
+#              -> dist\HwangViewer.exe            (~39 MB, Python not required)
 #   folder   : set HWANG_BUILD_MODE=onedir, then the same command
 #              -> dist\HwangViewer\HwangViewer.exe (starts faster: nothing is
 #                 unpacked to %TEMP% on each launch; ship the whole folder)
@@ -54,6 +54,22 @@ a = Analysis(
     cipher=block_cipher,
     noarchive=False,
 )
+
+# Qt parts that the program never uses.  The one-file EXE writes every file to
+# %TEMP% on each launch, and some security programs hold it up for each DLL that
+# is new to them: seen with AhnLab Safe Transaction, 13 files of 0.5 to 0.9 s
+# each when the EXE itself lies below %LOCALAPPDATA%, 6 of them of no use here.
+# The image formats Qt can write stay (Qt6Gui itself has PNG and BMP): a picture
+# is saved in the format of the name that is typed, .tif for example.
+_UNUSED = re.compile(
+    r'PyQt6/Qt6/(plugins/(generic|iconengines)/'
+    r'|plugins/imageformats/(?!q(jpeg|tiff|webp|ico|icns)\.)'
+    r'|plugins/platforms/(?!qwindows\.)'
+    r'|translations/'
+    r'|bin/(Qt6Network|Qt6Svg|opengl32sw)\.dll$)', re.I)
+if sys.platform == 'win32':
+    for _list in (a.binaries, a.datas):
+        _list[:] = [e for e in _list if not _UNUSED.match(e[0].replace('\\', '/'))]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

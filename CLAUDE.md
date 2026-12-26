@@ -217,11 +217,11 @@ v4.8.1 (2026-12-26) — 초음파 익명화 사본(영상 바깥을 지우고 �
 | `Library.filters()` / `save_filter()` / `_filters_moved()` | hv_library.py:1293 / 1314 / 1343 | 저장된 필터 읽기 / 저장 / 폴더가 옮겨졌을 때 경로 고치기 |
 | `export()` / `copy_files()` / `write_directory()` | hv_export.py:94 / 291 / 386 | 내보내기 전체 / DICOM 워커 작업 하나 / DICOMDIR 쓰기 |
 | `convert_series()` / `_arrange()` / `_step()` / `_volumes()` | hv_nifti.py:597 / 358 / 306 / 335 | NIfTI 워커 작업 하나 / 영상을 볼륨으로 나누기 / 간격 확인 / 같은 자리의 여러 영상 나누기 |
-| `anonymize_files()` / `anonymize_studies()` | hv_anonymize.py:1094 / 1113 | 워커 작업 하나 / 복사 작업 전체 |
-| `image_regions()` / `erased_frame()` / `_erase()` / `_is_black()` | hv_anonymize.py:345 / 404 / 478 / 514 | 초음파 영상의 영역 / 지운 화소(화면과 사본 공용) / 데이터셋의 화소 바꾸기 / 쓴 파일 확인 |
+| `anonymize_files()` / `anonymize_studies()` | hv_anonymize.py:1095 / 1114 | 워커 작업 하나 / 복사 작업 전체 |
+| `image_regions()` / `erased_frame()` / `_erase()` / `_is_black()` | hv_anonymize.py:345 / 404 / 479 / 515 | 초음파 영상의 영역 / 지운 화소(화면과 사본 공용) / 데이터셋의 화소 바꾸기 / 쓴 파일 확인 |
 | `LibraryPage._review()` / `_add_reviewed()` | hv_library_ui.py:4537 / 4557 | 확인 창 띄우기 / 확인한 영상 복사 |
 | `Library._carry_fields()` / `text_identifiers()` / `found_in_text()` | hv_library.py:1684 / hv_anonymize.py:495 / 565 | 적어 둔 내용을 익명화 사본으로 옮기기 / 글에서 찾을 이름·번호·날짜 / 글 검사 |
-| `why_not()` / `anonymize()` / `_passes()` | hv_anonymize.py:365 / 939 / 978 | 빼야 할 영상인지 / 데이터셋 익명화 / 쓴 파일 다시 검사 |
+| `why_not()` / `anonymize()` / `_passes()` | hv_anonymize.py:365 / 940 / 979 | 빼야 할 영상인지 / 데이터셋 익명화 / 쓴 파일 다시 검사 |
 | `LibraryPage.save_linking_table()` / `save_list()` / `_save_table()` | hv_library_ui.py:4823 / 4845 / 4793 | 연결표 / 검사 목록 저장 (`.xlsx` 또는 CSV) / 둘이 같이 쓰는 파일 쓰기 |
 | `LibraryPage.hide_diagnoses()` / `_cover()` / `hides_diagnosis()` | hv_library_ui.py:3611 / 3625 / 3605 | 진단 가리기 켜고 끄기 / 고른 검사의 칸 가리기 / 뷰어가 묻는 것 |
 | `ViewerGrid.hide_diagnosis()` | 4080 | 그 탭의 오버레이에서 검사명 빼기 |
@@ -363,7 +363,7 @@ v4.8.1 (2026-12-26) — 초음파 익명화 사본(영상 바깥을 지우고 �
 - 영역이 없거나, 하나라도 영상 밖으로 나가거나, 그래픽(5)뿐이면 `regions`로 뺀다. 영역이 화면 거의 전부(97%)면 지운 것이 없으므로 창에 주의 문구가 나온다(`_hardly_erased`)
 - 압축은 openjpeg의 `encode_buffer`로 JPEG 2000 무손실. pydicom의 인코더를 거치지 않는 것은 spec에 숨은 import를 늘리지 않으려는 것이다. 색은 RGB로 풀어 `YBR_RCT`로 쓴다. 원본이 손실 압축이었으면 `LossyImageCompression`을 `01`로 남긴다
 - 두 번째 복사는 파일 하나씩, 워커의 절반으로 한다(`run`의 `long`). 클립 하나에 수십 초가 걸리므로 중지는 파일로 알리고 그동안 풀이 꺼지지 않게 한다: `_watched` (내보내기와 같이 쓴다)
-- 확인 창: `Item.seen`은 그림이 실제로 화면에 나왔을 때만 켜진다(클립은 첫 프레임). 그림은 워커가 만들고 워커가 없거나 죽으면 스레드가 만든다. 워커에 맡기는 함수는 `hv_anonymize`에 둘 것 (`hv_review_ui`에 두면 워커가 Qt를 불러온다). 닫을 때 아직 읽는 중인 것은 `reading()`으로 `_thumb_jobs`에 넘긴다. 키는 목록이 아니라 `QShortcut`이 받는다. Enter로는 넣지 않는다. 재생 타이머는 `PreciseTimer`여야 한다 (기본 타이머는 Windows에서 초당 30장이 21장이 된다)
+- 확인 창: `Item.seen`은 그림이 실제로 화면에 나왔을 때만 켜진다(클립은 첫 프레임). 그림은 `is_slow`(파일마다 `about['slow']`)이면 워커가, 아니면 이 프로세스의 스레드가 만든다: 워커에는 Qt가 없어 보통 JPEG가 노트북에서 한 장에 57 ms 걸리고(여기서는 10 ms) 긴 클립이 느려진다. 그래서 JPEG는 보이는 값과 쓰는 값이 최대 3 다를 수 있다. 헤더는 언제나 워커가 읽는다(긴 클립은 몇 초). 워커가 없거나 죽으면 모두 스레드가 한다. 워커에 맡기는 함수는 `hv_anonymize`에 둘 것 (`hv_review_ui`에 두면 워커가 Qt를 불러온다). 닫을 때 아직 읽는 중인 것은 `reading()`으로 `_thumb_jobs`에 넘긴다. 키는 목록이 아니라 `QShortcut`이 받는다. Enter로는 넣지 않는다. 재생 타이머는 `PreciseTimer`여야 한다 (기본 타이머는 Windows에서 초당 30장이 21장이 된다)
 
 ### 저장된 필터
 - `meta`의 `filters`(JSON 목록): 이름, 보기, 검색어, 기간(일 수), 종류. 보기가 폴더면 **경로**로 저장한다 (root id는 다시 쓰인다). 그 폴더가 등록돼 있지 않으면 `view`가 None이고 화면에 나오지 않지만 지우지는 않는다. 색인 위치 이동(`_follow_moved_roots`)과 가져오기(`_merge_filters`)는 `_filters_moved`로 경로를 고친다
@@ -429,7 +429,8 @@ v4.8.1 (2026-12-26) — 초음파 익명화 사본(영상 바깥을 지우고 �
 
 ## 배포
 - `build.bat` 실행: 가상환경 생성 → 의존성 설치 → PyInstaller 빌드
-- `HwangViewer.spec` 기준 단독 EXE 생성 (~50 MB)
+- `HwangViewer.spec` 기준 단독 EXE 생성 (~39 MB). 쓰지 않는 Qt 부품은 spec의 `_UNUSED`가 뺀다 (남기는 플러그인: `qwindows`, 스타일, 쓸 수 있는 그림 형식인 `qjpeg`·`qtiff`·`qwebp`·`qico`·`qicns` — 저장 창에서 이름에 `.tif`를 직접 쓰면 그 형식으로 저장된다). 그림 형식이나 Qt 모듈을 새로 쓰면 여기부터 볼 것
+- 시작 시간은 EXE를 `%LOCALAPPDATA%`(`%TEMP%` 포함) 밖에 두고 더블클릭해서 잰다. 그 안에서 켜면 AhnLab Safe Transaction이 처음 보는 DLL마다 0.5~0.9초씩 검사해서 훨씬 느리고(뺀 부품이 없던 빌드는 4.5초가 19초가 됐다), `explorer.exe <EXE>` 명령으로 띄우면 백그라운드로 취급돼 세 배쯤 느리다
 - `build.bat onedir`: `dist\HwangViewer\` 폴더 + `dist\HwangViewer-win64.zip` (실행 시 %TEMP% 압축 해제가 없어 시작이 빠름)
 - UPX 끔 (Qt DLL UPX 압축은 백신 오탐·시작 지연의 흔한 원인)
 - Windows 파일 버전 정보: spec이 `APP_VERSION`을 읽어 생성

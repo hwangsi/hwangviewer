@@ -34,7 +34,7 @@ python dicom_viewer.py "D:\PACS\CT_20260101"     # 폴더/파일을 바로 열�
 
 ```
 방법 1: build.bat 더블클릭 (Windows)
-        → dist\HwangViewer.exe 생성 (약 50 MB, Python 설치 불필요)
+        → dist\HwangViewer.exe 생성 (약 39 MB, Python 설치 불필요)
 방법 2: build.bat onedir
         → dist\HwangViewer\ 폴더 + dist\HwangViewer-win64.zip
 방법 3: .venv\Scripts\python.exe -m PyInstaller HwangViewer.spec
@@ -45,8 +45,8 @@ python dicom_viewer.py "D:\PACS\CT_20260101"     # 폴더/파일을 바로 열�
 
 | 빌드 | 배포 | 특징 |
 |------|------|------|
-| 단일 파일 (기본) | `HwangViewer.exe` 하나 복사 | 실행할 때마다 %TEMP%에 압축을 풀어서 시작이 느림 (측정 PC에서 약 18초) |
-| 폴더형 (`onedir`) | zip을 풀어서 폴더째 사용 | 압축 해제가 없어 시작이 빠름 (같은 PC에서 약 2초), **배포용으로 권장** |
+| 단일 파일 (기본) | `HwangViewer.exe` 하나 복사 | 실행할 때마다 %TEMP%에 압축을 풀어서 시작이 조금 느림 (측정 PC에서 약 4초). EXE를 `%LOCALAPPDATA%` 아래(`%TEMP%` 포함)에 두고 켜면 보안 프로그램의 검사 때문에 더 느릴 수 있음 |
+| 폴더형 (`onedir`) | zip을 풀어서 폴더째 사용 | 압축 해제가 없어 시작이 빠름 (같은 PC에서 약 3초), **배포용으로 권장** |
 
 둘 다 Python 없이 실행됩니다 (Windows 10/11 64-bit). UPX 압축은 백신 오탐과 시작 지연 때문에 끄고 빌드하며, EXE에는 파일 버전 정보(속성 → 자세히)가 들어갑니다.
 
@@ -486,7 +486,7 @@ README.md          — 본 문서
 ### 내부
 
 - `hv_review_ui.py`(확인 창)를 추가했습니다. 새로 설치할 패키지는 없습니다. 소스로 실행하는 경우 `pylibjpeg-openjpeg`는 2.2 이상이어야 합니다 (`pip install -r requirements.txt`).
-- **자동 테스트** — `tests/` 463개. 합성 DICOM만 씁니다: `python -m unittest discover -s tests`
+- **자동 테스트** — `tests/` 464개. 합성 DICOM만 씁니다: `python -m unittest discover -s tests`
 
 ### 확인한 범위
 
