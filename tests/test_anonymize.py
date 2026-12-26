@@ -5,22 +5,34 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
+import numpy as np
 import pydicom
 from pydicom._dicom_dict import DicomDictionary
 from pydicom.dataelem import DataElement
 from pydicom.dataset import Dataset
 from pydicom.encaps import encapsulate
-from pydicom.uid import ImplicitVRLittleEndian, JPEG2000Lossless, generate_uid
+from pydicom.uid import ImplicitVRLittleEndian, JPEG2000Lossless, RLELossless, generate_uid
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hv_anonymize as hva                 # noqa: E402
-from make_dicom import write_file          # noqa: E402
+import hv_dicom as hvd                     # noqa: E402
+from make_dicom import region, write_file, write_us      # noqa: E402
+from test_jpeg import jpeg                 # noqa: E402
 
 SECRET = b'k' * 32
 STUDY, SERIES = '1.2.410.200001.1.1', '1.2.410.200001.1.2'
+
+
+def look_at(about, path):
+    """What the review screen hands on when every frame was on the screen."""
+    images = hvd.images_of(*hvd._read_dicom_header(path))
+    pictures = [hva.erased_picture(hvd._pixel_args(i), about['keep']) for i in images]
+    return {'keep': about['keep'], 'stamp': about['stamp'], 'black': (),
+            'shown': {k: p and p[3] for k, p in enumerate(pictures)}}
 
 
 class Case(unittest.TestCase):
@@ -43,9 +55,9 @@ class Case(unittest.TestCase):
             ds.save_as(path, enforce_file_format=True)
         return path
 
-    def job(self, days=-1000, code='HCC-001', study=STUDY):
+    def job(self, days=-1000, code='HCC-001', study=STUDY, **more):
         return {'folder': self.out, 'secret': SECRET, 'code': code, 'days': days,
-                'study_uid': study, 'run': 'test'}
+                'study_uid': study, 'run': 'test', **more}
 
     def run_one(self, path, series=SERIES, **job):
         sop = str(pydicom.dcmread(path, force=True, stop_before_pixels=True)
@@ -580,6 +592,240 @@ class Texts(Case):
                 self.assertEqual(hva.found_in_text(text, known), [])
         # the patient's own number is one, whatever stands around it
         self.assertEqual(hva.found_in_text('AFP 1250000 IU/mL', self.known(patient_id='1250000')), ['1250000'])
+
+
+class Ultrasound(Case):
+    """Pictures of a screen: a name at the top, the image in a region below."""
+    KEEP = (20, 30, 140, 100)
+
+    def screen(self, name='us.dcm', regions=None, **how):
+        path = os.path.join(self.dir, 'src', name)
+        args = dict(study_uid=STUDY, series_uid=SERIES, patient_name='홍^길동', patient_id='12345678',
+                    birth_date='19700315', study_date='20260302',
+                    regions=[region(20, 30, 139, 99)] if regions is None else regions)
+        write_us(path, **{**args, **how})
+        return path
+
+    def go(self, path, **reviewed):
+        """Copy it, as reviewed -> (outcome, the pictures in the copy or None)."""
+        look = self.run_one(path)
+        self.assertIsInstance(look, dict, look)
+        self.assertEqual(self.written(), [])
+        look = {**look_at(look, path), **reviewed}
+        what = self.run_one(path, reviewed={path: look})
+        return what, [self.pictures(p) for p in self.written()]
+
+    @staticmethod
+    def pictures(path):
+        return [hvd._read_pixel_array(*hvd._pixel_args(i))
+                for i in hvd.images_of(*hvd._read_dicom_header(path))]
+
+    def test_only_the_image_is_left(self):
+        kinds = [('RGB', None), ('YBR_FULL', None), ('YBR_FULL_422', None), ('PALETTE COLOR', None),
+                 ('MONOCHROME2', None), ('RGB', RLELossless), ('YBR_FULL_422', jpeg)]
+        for colour, compress in kinds:
+            for frames in (1, 3):
+                with self.subTest(colour, compress=compress, frames=frames):
+                    shutil.rmtree(self.out, ignore_errors=True)
+                    path = self.screen(colour=colour, compress=compress, frames=frames)
+                    before = self.pictures(path)
+                    what, (after,) = self.go(path, black=((50, 40, 60, 45),))
+                    self.assertEqual((what, len(after)), ('new', frames))
+                    for a, b in zip(before, after):
+                        self.assertGreater(a[:30].max(), 0)
+                        expected = np.zeros_like(a)
+                        expected[30:100, 20:140] = a[30:100, 20:140]
+                        expected[40:45, 50:60] = 0
+                        np.testing.assert_array_equal(b, expected)
+
+    def test_the_header_of_the_copy(self):
+        path = self.screen(colour='PALETTE COLOR', frames=2, tags={
+            'ImageType': ['ORIGINAL', 'PRIMARY', 'ABDOMINAL'], 'BurnedInAnnotation': 'YES', 'CineRate': 20})
+        ds = pydicom.dcmread(path)
+        ds.add_new(0x00280106, 'US', 3)                          # smallest value of what the pixels were
+        ds.file_meta.TransferSyntaxUID = ImplicitVRLittleEndian   # as many devices write it
+        ds.save_as(path)
+        self.assertTrue(pydicom.dcmread(path).original_encoding[0])
+        self.assertEqual(self.go(path)[0], 'new')
+        ds = pydicom.dcmread(self.written()[0])
+        self.assertEqual((str(ds.PatientName), ds.PatientID), ('HCC-001', 'HCC-001'))
+        self.assertEqual(ds.file_meta.TransferSyntaxUID, JPEG2000Lossless)
+        self.assertEqual((ds.SamplesPerPixel, ds.PhotometricInterpretation, ds.PlanarConfiguration),
+                         (3, 'YBR_RCT', 0))
+        self.assertEqual((ds.NumberOfFrames, ds.CineRate, ds.Rows, ds.Columns), (2, 20, 120, 160))
+        self.assertEqual(ds.ImageType, ['DERIVED', 'PRIMARY', 'ABDOMINAL'])
+        self.assertEqual(ds.BurnedInAnnotation, 'NO')
+        self.assertIn('113101', [c.CodeValue for c in ds.DeidentificationMethodCodeSequence])
+        self.assertEqual(ds.SequenceOfUltrasoundRegions[0].PhysicalDeltaX, 0.05)       # still measured in mm
+        self.assertNotIn('LossyImageCompression', ds)
+        for name in ('RedPaletteColorLookupTableData', 'SmallestImagePixelValue'):
+            self.assertNotIn(name, ds)
+        self.assertEqual(ds.pixel_array.shape, (2, 120, 160, 3))                       # others can read it
+        for how, there in (({'colour': 'YBR_FULL_422', 'compress': jpeg}, '01'),
+                           ({'colour': 'YBR_FULL_422', 'compress': jpeg,
+                             'tags': {'LossyImageCompression': '01', 'LossyImageCompressionRatio': 9}}, '01'),
+                           ({'colour': 'MONOCHROME2'}, None)):
+            shutil.rmtree(self.out)
+            self.assertEqual(self.go(self.screen(**how))[0], 'new')
+            ds = pydicom.dcmread(self.written()[0])
+            self.assertEqual(ds.get('LossyImageCompression'), there)
+        self.assertEqual((ds.SamplesPerPixel, ds.PhotometricInterpretation), (1, 'MONOCHROME2'))
+        self.assertNotIn('PlanarConfiguration', ds)
+
+    def test_what_is_looked_at_is_what_is_written(self):
+        path = self.screen(frames=3, colour='YBR_FULL_422', compress=jpeg)
+        look = self.run_one(path)
+        self.assertEqual((look['keep'], look['frames'], look['rows'], look['columns']), ((self.KEEP,), 3, 120, 160))
+        black = ((30, 35, 90, 60),)
+        _what, (after,) = self.go(path, black=black)
+        for image, written in zip(hvd.images_of(*hvd._read_dicom_header(path)), after):
+            w, h, data, digest = hva.erased_picture(hvd._pixel_args(image), look['keep'])
+            seen = np.frombuffer(data, np.uint8).reshape(h, w, 3).copy()
+            self.assertEqual(digest, hva._digest(seen))
+            seen[35:60, 30:90] = 0
+            np.testing.assert_array_equal(seen, written)
+        self.assertIsNone(hva.erased_picture((os.path.join(self.dir, 'gone.dcm'),), look['keep']))
+
+    def test_grey_values_with_a_rescale(self):
+        """What is 0 in the file need not be 0 after the rescale of the header."""
+        for frames in (1, 3):
+            for slope, intercept in ((1, -5), (2, 10), (1, 0)):
+                with self.subTest(frames=frames, slope=slope, intercept=intercept):
+                    shutil.rmtree(self.out, ignore_errors=True)
+                    path = self.screen(colour='MONOCHROME2', frames=frames,
+                                       tags={'RescaleSlope': slope, 'RescaleIntercept': intercept})
+                    self.assertEqual(self.go(path, black=((50, 40, 60, 45),))[0], 'new')
+                    ds = pydicom.dcmread(self.written()[0])
+                    self.assertEqual((ds.RescaleSlope, ds.RescaleIntercept), (slope, intercept))
+                    before = pydicom.dcmread(path).pixel_array.reshape(frames, 120, 160)
+                    after = ds.pixel_array.reshape(frames, 120, 160)
+                    expected = np.zeros_like(before)
+                    expected[:, 30:100, 20:140] = before[:, 30:100, 20:140]
+                    expected[:, 40:45, 50:60] = 0
+                    np.testing.assert_array_equal(after, expected)
+
+    def test_a_dim_image_is_looked_at_as_bright_as_viewers_show_it(self):
+        def white(colour='MONOCHROME2', **tags):
+            return self.run_one(self.screen(colour=colour, tags=tags))['white']
+        self.assertEqual(white(), 255)
+        self.assertEqual(white(WindowCenter=127, WindowWidth=255), 254.5)
+        self.assertEqual(white(WindowCenter=60, WindowWidth=100), 110)
+        self.assertEqual(white(WindowCenter=60, WindowWidth=100, RescaleSlope=2, RescaleIntercept=10), 50)
+        self.assertEqual(white(WindowCenter=300, WindowWidth=400), 255)
+        self.assertEqual(white(WindowCenter=60, WindowWidth=100, RescaleSlope=0, RescaleIntercept=0), 255)
+        self.assertEqual(white(WindowCenter=-60, WindowWidth=100), 255)
+        self.assertEqual(white('RGB', WindowCenter=60, WindowWidth=100), 255)       # a window is not for colours
+
+        def shown(values, top):
+            with mock.patch.object(hva, 'erased_frame', lambda *_: np.array([values], np.uint8)):
+                return list(hva.erased_picture(('x',), (), top)[2])
+        self.assertEqual(shown([0, 1, 60, 200], 255), [0, 1, 60, 200])
+        self.assertEqual(shown([0, 1, 7, 15], 15), [0, 17, 119, 255])
+        self.assertEqual(shown([0, 7, 15], 60), [0, 30, 64])
+        self.assertEqual(shown([0, 7, 15, 102], 15), [0, 18, 38, 255])      # brighter than white: nothing is cut off
+        self.assertEqual(shown([0, 0], 15), [0, 0])
+
+    def test_regions(self):
+        def regions(*items, **size):
+            ds = Dataset()
+            ds.Rows, ds.Columns = 100, 200
+            for name, value in size.items():
+                setattr(ds, name, value)
+            ds.SequenceOfUltrasoundRegions = list(items)
+            return hva.image_regions(ds)
+        image, bar = region(10, 20, 99, 89), region(150, 20, 159, 89, form=5, units=(0, 0))
+        self.assertEqual(regions(image, bar, image), ((10, 20, 100, 90), (150, 20, 160, 90)))
+        self.assertEqual(regions(region(0, 0, 200, 100)), ((0, 0, 200, 100),))      # ends counted from 1
+        for form in (2, 3, 4):
+            self.assertEqual(len(regions(region(10, 20, 99, 89, form=form))), 1)
+        broken = region(10, 20, 99, 89)
+        del broken.RegionLocationMaxY1
+        self.assertEqual(regions(image, broken), ((10, 20, 100, 90),))
+        for none in ((), (bar,), (broken,), (region(10, 20, 99, 89, form=0),), (region(50, 20, 50, 89),),
+                     (image, region(10, 20, 201, 89)), (image, region(10, 20, 99, 101))):
+            self.assertEqual(regions(*none), ())
+
+    def test_which_ones_can_be_looked_at(self):
+        def tag(**tags):
+            return {'tags': tags}
+        capture = '1.2.840.10008.5.1.4.1.1.7'
+        for k, (how, expected) in enumerate((
+                (dict(regions=[]), 'regions'),
+                (dict(regions=[region(20, 30, 400, 99)]), 'regions'),
+                (tag(SOPClassUID=capture), 'capture'),
+                (tag(BitsAllocated=16, BitsStored=12), 'kind'),
+                (tag(PixelRepresentation=1), 'kind'),
+                (tag(PhotometricInterpretation='YBR_PARTIAL_420'), 'kind'),
+                (tag(PhotometricInterpretation='MONOCHROME1'), 'kind'),
+                (tag(ConversionType='WSD', BurnedInAnnotation='YES', Modality='IVUS'), None))):
+            with self.subTest(expected, k=k):
+                got = self.run_one(self.screen(f'{k}.dcm', **how))
+                self.assertEqual(None if isinstance(got, dict) else got, expected)
+        path = self.screen('film.dcm', frames=2)
+        ds = pydicom.dcmread(path)
+        del ds.PixelData
+        ds.save_as(path)
+        self.assertEqual(self.run_one(path), 'no_image')
+        ds.file_meta.TransferSyntaxUID = '1.2.840.10008.1.2.4.102'
+        ds.PixelData = encapsulate([b'not really a film '])
+        ds['PixelData'].VR = 'OB'
+        ds.save_as(path)
+        self.assertEqual(self.run_one(path), 'kind')
+        self.assertEqual(self.written(), [])
+
+    def test_only_what_was_looked_at_goes_in(self):
+        path, other = self.screen(), self.screen('other.dcm', instance_number=2)
+        about = self.run_one(path)
+        look = look_at(about, path)
+        self.assertIsInstance(self.run_one(other, reviewed={path: look}), dict)      # not this one
+        whole = look_at({**about, 'keep': ((0, 0, 160, 120),)}, path)
+        self.assertEqual(self.run_one(path, reviewed={path: whole}), 'failed')
+        with open(path, 'ab') as f:                                                  # changed since
+            f.write(b'\0\0')
+        self.assertEqual(self.run_one(path, reviewed={path: look}), 'failed')
+        self.assertEqual(self.written(), [])
+
+    def test_a_frame_that_is_not_what_was_on_the_screen(self):
+        """Whatever the reason: a clip goes in only if every frame that was shown
+        is the same when it is written."""
+        path = self.screen(frames=5, regions=[region(0, 30, 139, 99)])       # (what moves is in it)
+        shown = look_at(self.run_one(path), path)['shown']
+        self.assertEqual(len(set(shown.values())), 5)
+        for wrong in ({}, {7: shown[0]}, {k: shown[0] for k in shown}, *({**shown, k: b'?' * 16} for k in shown)):
+            self.assertEqual(self.go(path, shown=wrong), ('failed', []))
+        real = hva._stored
+        for x, y, what in ((30, 40, 'failed'), (5, 5, 'new')):               # in the image, and what is erased
+            def otherwise(args):
+                arr = real(args).copy()
+                if args[1] == 3:
+                    arr[y, x] ^= 1
+                return arr
+            look = look_at(self.run_one(path), path)
+            with mock.patch.object(hva, '_stored', otherwise):
+                self.assertEqual(self.run_one(path, reviewed={path: look}), what)
+            self.assertEqual(len(self.written()), what == 'new')
+        shutil.rmtree(self.out)
+        self.assertEqual(self.go(path, shown={3: shown[3]})[0], 'new')        # the others were not looked at
+
+    def test_a_copy_that_is_not_black_is_not_kept(self):
+        path = self.screen(frames=3)
+        with mock.patch.object(hva, 'erased_frame', lambda args, *_: hvd._read_pixel_array(*args[:3], (1.0, 0.0))):
+            self.assertEqual(self.go(path)[0], 'failed')
+        with mock.patch.object(hva, 'erased_frame', lambda *_: None):
+            self.assertEqual(self.go(path)[0], 'failed')
+        real = hva._erase
+        with mock.patch.object(hva, '_erase', lambda ds, path, look, *rest: real(ds, path, {**look, 'black': ()}, *rest)):
+            self.assertEqual(self.go(path, black=((50, 40, 60, 45),))[0], 'failed')
+        self.assertEqual(self.written(), [])
+
+    def test_nothing_of_the_patient_is_left(self):
+        path = self.screen(tags={'PatientComments': '홍길동', 'StudyDescription': 'US 12345678',
+                                 'InstitutionName': 'Seoul Test Hospital'})
+        self.go(path)
+        with open(self.written()[0], 'rb') as f:
+            data = f.read()
+        for text in ('홍', '12345678', 'Seoul'):
+            self.assertNotIn(text.encode(), data)
 
 
 class Table(unittest.TestCase):

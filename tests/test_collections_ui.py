@@ -293,7 +293,7 @@ class CollectionPageTests(unittest.TestCase):
         dlg.name.setText('LI-RADS 증례')
         dlg.anonymous.setChecked(True)
         self.assertTrue(dlg.prefix.isVisible() and dlg.no_dates.isVisible())
-        self.assertIn('ultrasound', dlg.about.text())
+        self.assertIn('Ultrasound images are shown to you', dlg.about.text())
         self.assertEqual(dlg.prefix.text(), 'LI')               # from the name ...
         dlg.name.setText('간암')
         self.assertEqual(dlg.prefix.text(), 'CASE')
@@ -593,10 +593,56 @@ class CollectionPageTests(unittest.TestCase):
         self.show(rid)
         self.assertEqual(self.shown(), [self.kim, self.lee])
 
+        # Nobody has to hit the line: the heading counts as the first one, a
+        # few lines below as the last.  Farther down is a place to let go.
+        last = self.make('Pancreas')
+        self.pump(0.05)
+        first, line = tree.visualItemRect(self.item(rid)), tree.visualItemRect(self.item(last))
+        self.assertLess(line.bottom() + 5 * line.height(), tree.viewport().height())
+        for y, expected in ((first.top() - 3, rid), (first.top() - first.height() + 1, rid),
+                            (first.top() - first.height() - 3, None),            # the folder above
+                            (first.top() + 1, rid), (first.bottom() - 1, rid), (line.top() + 1, last),
+                            (line.bottom() + 1, last), (line.bottom() + 3 * line.height(), last),
+                            (line.bottom() + 3 * line.height() + 2, None), (tree.viewport().height() - 2, None)):
+            for x in (1, tree.viewport().width() - 2):
+                ev = self.drag(mime, QPoint(x, y), QDragMoveEvent)
+                self.assertEqual((tree._target, ev.isAccepted()), (expected, expected is not None), y)
+        asked = []
+        tree.studies_dropped.disconnect()
+        tree.studies_dropped.connect(lambda uids, to: asked.append((len(uids), to)))
+        self.drag(mime, QPoint(30, line.bottom() + 40), QDropEvent)
+        self.assertEqual(asked, [(2, last)])
+
         # Folders from Explorer still belong to the page.
         files = QMimeData()
         files.setUrls([QUrl.fromLocalFile(self.data)])
         self.assertFalse(self.drag(files, on_it, QDragEnterEvent).isAccepted())
+
+    def test_what_is_dragged_does_not_hide_where_it_goes(self):
+        table, made = self.page.table, []
+
+        class Drag(hv_library_ui.QDrag):
+            def exec(self, *actions):
+                made.append((self.mimeData().data(hv_library_ui._STUDIES_MIME).data().decode().split('\n'),
+                             self.pixmap(), self.hotSpot(), actions))
+                return Qt.DropAction.IgnoreAction
+        with mock.patch.object(hv_library_ui, 'QDrag', Drag):
+            table.clearSelection()
+            table.startDrag(Qt.DropAction.CopyAction)                   # nothing to drag
+            self.assertEqual(made, [])
+            table.selectAll()
+            table.startDrag(Qt.DropAction.CopyAction)
+        (uids, picture, spot, actions), = made
+        self.assertEqual((sorted(uids), actions), (sorted([self.kim, self.lee]), (Qt.DropAction.CopyAction,)))
+        r, image = picture.devicePixelRatio(), picture.toImage()
+        self.assertLess((picture.width() / r, picture.height() / r), (200, 60))
+        # Nothing of it at the mouse, above or to the left, where the line and its frame are.
+        clear = [image.pixelColor(int((spot.x() + x) * r), int((spot.y() + y) * r)).alpha()
+                 for x in range(0, 60, 3) for y in range(0, 15, 3)]
+        self.assertEqual(set(clear), {0})
+        self.assertEqual(image.pixelColor(int(26 * r), int(22 * r)).name(), '#004a8f')
+        with mock.patch.object(table, '_tr', lambda key: {'lib_dragged': '{n}' * 9}[key]):
+            self.assertGreater(table._label(1000).width(), table._label(1).width())
 
     # ── what the user enters ──────────────────────────────────
     def test_entries_reach_the_collection_and_its_name_follows(self):

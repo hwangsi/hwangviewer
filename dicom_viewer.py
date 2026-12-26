@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Hwang Viewer for Radiologic Presentation v4.8.0
+Hwang Viewer for Radiologic Presentation v4.8.1
 ==========================================
 ?ㅼ튂: pip install pydicom pyqt6 numpy pylibjpeg
 
@@ -39,7 +39,7 @@ except ImportError:
     PYDICOM_OK = False
 
 APP_NAME    = "HwangViewer"
-APP_VERSION = "4.8.0"
+APP_VERSION = "4.8.1"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -299,11 +299,11 @@ try:
     )
     from PyQt6.QtCore import (
         Qt, QObject, pyqtSignal, QSize, QEvent, QRect, QPoint, QTimer, QSignalBlocker,
-        QTranslator
+        QTranslator, QSaveFile
     )
     from PyQt6.QtGui import (
         QImage, QPixmap, QPainter, QPen, QColor,
-        QFont, QFontMetrics, QPalette, QAction, QKeySequence, QCursor, QIcon
+        QFont, QFontMetrics, QPalette, QAction, QKeySequence, QCursor, QIcon, QImageWriter
     )
     from hv_library import Library, PORTABLE_NAME, _person_name
     from hv_library_ui import LibraryPage, as_image, STRINGS as _LIBRARY_STRINGS
@@ -716,6 +716,8 @@ _TRANSLATIONS = {
         'status_img_offset_drag':"⇔  이미지 이동: x={ox}px, y={oy}px  |  Shift+드래그(한 축씩)  |  Ctrl+G 리셋",
         'status_img_offset_set':"✓  이미지 이동: x={nx}px, y={ny}px",
         'status_saved':         "✓  저장: {path}",
+        'save_bad_kind':        "저장하지 못했습니다. '{name}' 이름으로는 그림을 저장할 수 없습니다.\n이름 끝을 .png, .jpg, .bmp, .tif, .webp 중 하나로 적어 주세요.",
+        'save_failed':          "저장하지 못했습니다: {path}\n{error}",
         'status_page_nav':      "✓  시리즈 {s}–{e} 표시 중  (p{page}/{total})  |  ◀ ▶ 로 페이지 이동",
         'status_page_error':    "⚠ 페이지 전환 오류: {e}",
         'menu_img_offset':      "⇔  이미지 이동 설정...",
@@ -782,6 +784,8 @@ _TRANSLATIONS = {
         'status_img_offset_drag':"⇔  Image offset: x={ox}px, y={oy}px  |  Shift+drag (one axis)  |  Ctrl+G reset",
         'status_img_offset_set':"✓  Image offset: x={nx}px, y={ny}px",
         'status_saved':         "✓  Saved: {path}",
+        'save_bad_kind':        "Not saved: a picture cannot be written as '{name}'.\nPlease end the name with .png, .jpg, .bmp, .tif or .webp.",
+        'save_failed':          "Not saved: {path}\n{error}",
         'status_page_nav':      "✓  Series {s}–{e} displayed  (p{page}/{total})  |  ◀ ▶ for pages",
         'status_page_error':    "⚠ Page navigation error: {e}",
         'menu_img_offset':      "⇔  Image Offset...",
@@ -848,6 +852,8 @@ _TRANSLATIONS = {
         'status_img_offset_drag':"⇔  Desplazamiento: x={ox}px, y={oy}px  |  Shift+arrastrar (un eje)  |  Ctrl+G reset",
         'status_img_offset_set':"✓  Desplazamiento: x={nx}px, y={ny}px",
         'status_saved':         "✓  Guardado: {path}",
+        'save_bad_kind':        "No se ha guardado: no se puede escribir una imagen como '{name}'.\nTermine el nombre en .png, .jpg, .bmp, .tif o .webp.",
+        'save_failed':          "No se ha guardado: {path}\n{error}",
         'status_page_nav':      "✓  Series {s}–{e} mostradas  (p{page}/{total})  |  ◀ ▶ para páginas",
         'status_page_error':    "⚠ Error de navegación: {e}",
         'menu_img_offset':      "⇔  Ajuste de imagen...",
@@ -914,6 +920,8 @@ _TRANSLATIONS = {
         'status_img_offset_drag':"⇔  画像オフセット: x={ox}px, y={oy}px  |  Shift+ドラッグ(1軸ずつ)  |  Ctrl+G リセット",
         'status_img_offset_set':"✓  画像オフセット: x={nx}px, y={ny}px",
         'status_saved':         "✓  保存: {path}",
+        'save_bad_kind':        "保存できませんでした。「{name}」という名前では画像を保存できません。\n名前の最後を .png、.jpg、.bmp、.tif、.webp のいずれかにしてください。",
+        'save_failed':          "保存できませんでした: {path}\n{error}",
         'status_page_nav':      "✓  シリーズ {s}–{e} 表示中  (p{page}/{total})  |  ◀ ▶ ページ移動",
         'status_page_error':    "⚠ ページ移動エラー: {e}",
         'menu_img_offset':      "⇔  画像オフセット設定...",
@@ -980,6 +988,8 @@ _TRANSLATIONS = {
         'status_img_offset_drag':"⇔  图像偏移: x={ox}px, y={oy}px  |  Shift+拖动(单轴)  |  Ctrl+G重置",
         'status_img_offset_set':"✓  图像偏移: x={nx}px, y={ny}px",
         'status_saved':         "✓  已保存: {path}",
+        'save_bad_kind':        "未能保存：图像无法以“{name}”为名保存。\n请将文件名以 .png、.jpg、.bmp、.tif 或 .webp 结尾。",
+        'save_failed':          "未能保存: {path}\n{error}",
         'status_page_nav':      "✓  显示系列 {s}–{e}  (p{page}/{total})  |  ◀ ▶ 翻页",
         'status_page_error':    "⚠ 页面切换错误: {e}",
         'menu_img_offset':      "⇔  图像偏移设置...",
@@ -6641,6 +6651,24 @@ class DicomViewer(QMainWindow):
                 p.update()
         self.statusBar().showMessage(tr('status_position_reset'))
 
+    def _save_picture(self, pix, path):
+        """In the format that the name ends with.  A file that has this name is
+        only replaced by a whole picture, and nothing is called saved that is not."""
+        self.statusBar().clearMessage()                # of the one before
+        kind = os.path.splitext(path)[1][1:].lower()
+        if kind.encode() not in [bytes(k) for k in QImageWriter.supportedImageFormats()]:
+            QMessageBox.warning(self, tr('dlg_error_title'), tr('save_bad_kind').format(
+                name=os.path.basename(path)))
+            return
+        out = QSaveFile(path)
+        if (out.open(QSaveFile.OpenModeFlag.WriteOnly) and pix.save(out, kind) and out.commit()):
+            self.statusBar().showMessage(tr('status_saved').format(path=path))
+        else:
+            error = out.errorString()
+            out.cancelWriting()
+            QMessageBox.warning(self, tr('dlg_error_title'),
+                                tr('save_failed').format(path=path, error=error))
+
     def save_active(self):
         path, _ = QFileDialog.getSaveFileName(
             self, "Save Screenshot", "capture",
@@ -6649,8 +6677,7 @@ class DicomViewer(QMainWindow):
         if path:
             pix = self.viewer_grid.grab_active()
             if pix:
-                pix.save(path)
-                self.statusBar().showMessage(tr('status_saved').format(path=path))
+                self._save_picture(pix, path)
 
     def save_all(self):
         path, _ = QFileDialog.getSaveFileName(
@@ -6660,8 +6687,7 @@ class DicomViewer(QMainWindow):
         if path:
             pix = self.viewer_grid.grab_all()
             if pix:
-                pix.save(path)
-                self.statusBar().showMessage(tr('status_saved').format(path=path))
+                self._save_picture(pix, path)
 
     def save_area(self):
         def on_pixmap(pix):
@@ -6671,8 +6697,8 @@ class DicomViewer(QMainWindow):
                 self, "Save Area", "capture_area",
                 "PNG (*.png);;JPEG (*.jpg);;BMP (*.bmp)"
             )
-            if path and pix.save(path):
-                self.statusBar().showMessage(tr('status_saved').format(path=path))
+            if path:
+                self._save_picture(pix, path)
 
         self._select_area_pixmap(on_pixmap)
 

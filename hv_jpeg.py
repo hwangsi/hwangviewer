@@ -8,7 +8,8 @@ decides about the colours by itself, so it gets the frames where it can only
 decide as pydicom does; the others go to pylibjpeg as before.
 
 Only the viewer's own process uses this (see dicom_viewer): the workers do not
-load Qt.
+load Qt.  The two decoders differ a little, and in a damaged file a lot, so what
+has to be the same in every process is read with without_qt (see hv_dicom).
 """
 
 import struct
@@ -25,13 +26,16 @@ _ADOBE_RGB = b'\xff\xee\x00\x0eAdobe\x00\x64\x00\x00\x00\x00\x00'       # APP14,
 
 
 def install():
-    """From now on pydicom uses decode_frame() for lossy JPEG in this process."""
+    """From now on pydicom uses decode_frame() for lossy JPEG in this process,
+    except where it is told to use pylibjpeg."""
     from pydicom.pixels import get_decoder
     for syntax in (JPEGBaseline8Bit, JPEGExtended12Bit):
         decoder = get_decoder(syntax)
-        if 'pylibjpeg' in decoder.available_plugins:
+        there = decoder.available_plugins
+        if 'pylibjpeg' in there and 'hv_jpeg' not in there:
             decoder.remove_plugin('pylibjpeg')
             decoder.add_plugin('hv_jpeg', (__name__, 'decode_frame'))
+            decoder.add_plugin('pylibjpeg', (pylibjpeg.__name__, '_decode_frame'))    # after it
 
 
 def decode_frame(src, runner):
