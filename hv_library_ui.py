@@ -2843,10 +2843,16 @@ class _FormDialog(QDialog):
         self.layout().activate()
         self.resize(self.width(), max(self.layout().totalHeightForWidth(self.width()),
                                       self.minimumSizeHint().height()))
+        if self.isVisible():                # it grows downwards: keep the buttons on the screen
+            room = self.screen().availableGeometry()
+            below = self.frameGeometry().bottom() - room.bottom()
+            if below > 0:
+                self.move(self.x(), max(room.top(), self.y() - below))
 
     def showEvent(self, event):
         super().showEvent(event)
         self._fit()                         # the fonts are only known now
+        QTimer.singleShot(0, self._fit)     # and the frame of the window only after this
 
     def _change(self):
         start = self.home

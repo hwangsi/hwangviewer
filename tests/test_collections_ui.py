@@ -215,6 +215,24 @@ class CollectionPageTests(unittest.TestCase):
         self.assertEqual(self.page._roots[made[-1]]['name'], '증례: 간')
         self.assertEqual(self.page._collection_home(), (self.home, ''))     # remembered
 
+    def test_a_dialog_that_grows_stays_on_the_screen(self):
+        room = self.app.primaryScreen().availableGeometry()
+        for lang, strings in hv_library_ui.STRINGS.items():
+            for later in (True, False):                         # 'de-identified' is chosen in it, or was before
+                dlg = _NewCollectionDialog(lambda k: strings.get(k, k), self.home, lambda *a: '', self.page,
+                                           anonymous=not later, purpose='research', entered=('research',))
+                dlg.move(room.left() + 40, room.bottom() - 330)
+                dlg.show()
+                self.pump(0.02)
+                top = dlg.y()
+                if later:
+                    dlg.anonymous.click()
+                    self.pump(0.02)
+                    self.assertLess(dlg.y(), top, lang)
+                self.assertTrue(dlg.frameGeometry().bottom() <= room.bottom() or dlg.y() == room.top(), lang)
+                self.assertGreaterEqual(dlg.y(), room.top(), lang)
+                dlg.done(0)
+
     def test_dialog_says_when_the_last_place_is_gone(self):
         gone, default = os.path.join(self.tmp, 'E', 'cases'), os.path.join(self.tmp, 'default')
         self.lib.set_setting('collection_home', gone)

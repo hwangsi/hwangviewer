@@ -878,12 +878,12 @@ _TRANSLATIONS = {
         'tab_close_one':        "Close this patient only",
         'tab_close_every':      "Close all patients ({n})",
         'mark_deleted':         "Annotation deleted. Ctrl+Z brings it back.",
-        'mark_cleared':         "{n} annotations deleted. Ctrl+Z brings them back.",
+        'mark_cleared':         "Annotations deleted: {n}. Ctrl+Z brings them back.",
         'mark_text_title':      "Text annotation",
         'mark_text_label':      "Text on the image:",
         'mark_delete':          "Delete",
         'mark_clear_title':     "Delete annotations",
-        'mark_clear_ask':       "Delete {n} annotations? What was saved is deleted, too.\n\nTo hide them for now, press T: once for the tags, twice for the annotations as well.",
+        'mark_clear_ask':       "Delete the annotations ({n})? What was saved is deleted, too.\n\nTo hide them for now, press T: once for the tags, twice for the annotations as well.",
         'mark_none':            "There are no annotations to delete.",
         'mark_undone':          "Undone.",
         'mark_no_undo':         "There is nothing to undo.",
@@ -892,7 +892,7 @@ _TRANSLATIONS = {
         'key_on':               "Marked as a key image.  Shift+K: key images only",
         'key_off':              "No longer a key image.",
         'key_none':             "This study has no key images. Press K on an image to mark it.",
-        'key_shown':            "Showing the {n} key images only.  Shift+K: back to the series",
+        'key_shown':            "Key images only ({n}).  Shift+K: back to the series",
         'key_back':             "Back in the series.",
         'key_button':           "★ Key images {n}",
         'key_button_tip':       "Key images only / back to the series (Shift+K)",
@@ -965,12 +965,12 @@ _TRANSLATIONS = {
         'tab_close_one':        "Cerrar solo este paciente",
         'tab_close_every':      "Cerrar todos los pacientes ({n})",
         'mark_deleted':         "Anotación eliminada. Ctrl+Z la recupera.",
-        'mark_cleared':         "{n} anotaciones eliminadas. Ctrl+Z las recupera.",
+        'mark_cleared':         "Anotaciones eliminadas: {n}. Ctrl+Z las recupera.",
         'mark_text_title':      "Anotación de texto",
         'mark_text_label':      "Texto sobre la imagen:",
         'mark_delete':          "Eliminar",
         'mark_clear_title':     "Eliminar anotaciones",
-        'mark_clear_ask':       "¿Eliminar {n} anotaciones? También se elimina lo guardado.\n\nPara ocultarlas por ahora, pulse T: una vez oculta los datos DICOM, dos veces también las anotaciones.",
+        'mark_clear_ask':       "¿Eliminar las anotaciones ({n})? También se elimina lo guardado.\n\nPara ocultarlas por ahora, pulse T: una vez oculta los datos DICOM, dos veces también las anotaciones.",
         'mark_none':            "No hay anotaciones que eliminar.",
         'mark_undone':          "Deshecho.",
         'mark_no_undo':         "No hay nada que deshacer.",
@@ -979,7 +979,7 @@ _TRANSLATIONS = {
         'key_on':               "Marcada como imagen clave.  Mayús+K: solo imágenes clave",
         'key_off':              "Ya no es una imagen clave.",
         'key_none':             "Este estudio no tiene imágenes clave. Pulse K en una imagen para marcarla.",
-        'key_shown':            "Solo se muestran las {n} imágenes clave.  Mayús+K: volver a la serie",
+        'key_shown':            "Solo imágenes clave ({n}).  Mayús+K: volver a la serie",
         'key_back':             "De vuelta en la serie.",
         'key_button':           "★ Imágenes clave {n}",
         'key_button_tip':       "Solo imágenes clave / volver a la serie (Mayús+K)",
@@ -5994,17 +5994,32 @@ class DicomViewer(QMainWindow):
 
     def _update_page_label(self):
         n = len(self._series_list)
-        if n == 0:
-            self._page_action.setText("  Series  -  ")
+        text = "  Series  -  "
+        if n:
+            ps      = self._page_size()
+            page    = self._series_page
+            start   = page * ps + 1
+            end     = min(start + ps - 1, n)
+            total_pages = (n - 1) // ps + 1
+            text = f"  Series  {start}-{end} / {n}  (p{page+1}/{total_pages})  "
+        self._page_action.setText(text)
+        self._fit_page_label()
+
+    def _fit_page_label(self):
+        """The rows of the toolbar go by the widths of the buttons.  This one is as wide as
+        its text: laid out for a shorter one, the last button of its row would be hidden."""
+        button = next(filter(None, (tb.widgetForAction(self._page_action)
+                                    for tb in self._dynamic_toolbars)), None)
+        if self._tb_widths_stale or button is None:
+            return                          # they are measured anyway
+        i, width = self._all_tb_actions.index(self._page_action), button.sizeHint().width() + 1
+        if width == self._tb_widths[i]:
             return
-        ps      = self._page_size()
-        page    = self._series_page
-        start   = page * ps + 1
-        end     = min(start + ps - 1, n)
-        total_pages = (n - 1) // ps + 1
-        self._page_action.setText(
-            f"  Series  {start}-{end} / {n}  (p{page+1}/{total_pages})  "
-        )
+        if self._tb_font_applied == self._toolbar_params()['font_px']:
+            self._tb_widths[i] = self._tb_base_widths[i] = width
+        else:                               # larger letters fill the row: how large is open again
+            self._tb_widths_stale = True
+        self._update_toolbar_layout()
 
     def _series_next_page(self):
         if not self._series_list:

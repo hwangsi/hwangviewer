@@ -411,7 +411,9 @@ class ClipTests(unittest.TestCase):
         self.addCleanup(elsewhere.shutdown)
         workers = mock.Mock(submit=mock.Mock(side_effect=lambda f, *args: elsewhere.submit(
             f, *pickle.loads(pickle.dumps(args)))))
-        with mock.patch.object(dv, '_POOL', workers), mock.patch.object(dv, '_ensure_pool_warm'):
+        # (just used: a window of an earlier test may still look for idle workers to send home)
+        with mock.patch.object(dv, '_POOL', workers), mock.patch.object(dv, '_ensure_pool_warm'), \
+                mock.patch.object(dv, '_pool_last_used', time.monotonic()):
             panel = self.open('rle')[0]
             panel._navigate_slice(-9, images=True)
             workers.submit.reset_mock()
@@ -430,7 +432,8 @@ class ClipTests(unittest.TestCase):
             elif folder == 'us':
                 self.series(dict(frames=9), folder=folder)
             panel = self.open(folder)[0]
-            with mock.patch.object(dv, '_POOL', workers):
+            with mock.patch.object(dv, '_POOL', workers), \
+                    mock.patch.object(dv, '_pool_last_used', time.monotonic()):
                 workers.submit.reset_mock()
                 self.assertEqual(hd.is_slow(panel._get_ds()), slow)
                 panel._reset_pixel_cache()
