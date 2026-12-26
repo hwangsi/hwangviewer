@@ -1848,7 +1848,9 @@ class _Marks(QObject):
     _UNDO_MAX = 100
 
     def __init__(self, library, study_of, parent=None):
-        """library: function -> Library or None; study_of: (path, header) -> study UID"""
+        """library: function -> Library or None; study_of: (path, header) -> study UID
+
+        A key names an image: its UID, the frame, and the study UID in its header."""
         super().__init__(parent)
         self._library, self._study_of = library, study_of
         self._on = {}            # (image UID, frame) -> {id: mark}
@@ -1857,7 +1859,7 @@ class _Marks(QObject):
         self._done = []          # for undo: [[(mark before or None, mark after)]]
 
     def key(self, image, make=False):
-        """(image UID, frame) of a (path, header), or None: the file has no UID.
+        """The key of a (path, header), or None: the file has no UID.
         make: work out something that stands for it; this reads the file."""
         uid, frame = hvm.image_of(image)
         if not uid:
@@ -1868,11 +1870,14 @@ class _Marks(QObject):
                 except OSError:
                     pass
             uid = self._ids.get(path)
-        return (uid, frame) if uid else None
+        return (uid, frame, str(image[1].get('StudyInstanceUID') or '').strip()) if uid else None
 
     def on(self, key):
         """What is on an image, the oldest first."""
-        return sorted(self._on.get(key, {}).values(), key=lambda m: m['id'])
+        if key is None:
+            return []
+        return sorted((m for m in self._on.get(key[:2], {}).values() if hvm.belongs(m, key[2])),
+                      key=lambda m: m['id'])
 
     def load(self, images):
         """These have been opened: get what the library has on them."""
@@ -1909,7 +1914,7 @@ class _Marks(QObject):
     def make(self, kind, image, **rest):
         """A new mark on an image, not yet put -> it, or None."""
         key = self.key(image, make=True)
-        return hvm.new(kind, self._study_of(image), *key, **rest) if key else None
+        return hvm.new(kind, self._study_of(image), *key[:2], **rest) if key else None
 
     def _place(self, mark):
         """-> what was in its place"""
@@ -1949,9 +1954,15 @@ class _Marks(QObject):
     def undo(self, images):
         """Take the last step on one of these images back -> the key of the
         image, or None if there was none."""
-        keys = {self.key(image) for image in images}
+        studies = {}
+        for key in filter(None, map(self.key, images)):
+            studies.setdefault(key[:2], {})[key[2]] = key
+
+        def at(mark):
+            return next((key for study, key in studies.get((mark['image'], mark['frame']), {}).items()
+                         if hvm.belongs(mark, study)), None)
         step = next((n for n in reversed(range(len(self._done)))
-                     if any((after['image'], after['frame']) in keys for _before, after in self._done[n])), None)
+                     if any(at(after) for _before, after in self._done[n])), None)
         if step is None:
             return None
         back = []
@@ -1959,7 +1970,7 @@ class _Marks(QObject):
             now = self._on.get((after['image'], after['frame']), {}).get(after['id'], after)
             back.append(hvm.deleted(now) if before is None else {**before, 'changed': hvm.stamp(now)})
         self.put(back, undoable=False)
-        return next(at for at in ((m['image'], m['frame']) for m in back) if at in keys)
+        return next(filter(None, map(at, back)))
 
     def toggle_key(self, image, window):
         """Make an image a key image, or an ordinary one again -> whether it is one now."""
@@ -1970,8 +1981,10 @@ class _Marks(QObject):
 
     def key_images(self, images):
         """Those of a list that are marked, each as an image by itself."""
-        keys = {at for at, marks in self._on.items() if any(m['type'] == 'key' for m in marks.values())}
-        return [still(image) for image in images if self.key(image) in keys] if keys else []
+        keys = {at: marked for at, marks in self._on.items()
+                if (marked := [m for m in marks.values() if m['type'] == 'key'])}
+        return [still(image) for image in images if (key := self.key(image)) and any(
+            hvm.belongs(m, key[2]) for m in keys.get(key[:2], ()))] if keys else []
 
 
 # ?????????????????????????????????????????????????????????????
@@ -2347,6 +2360,8 @@ class DicomPanel(QWidget):
 
     # ── Rendering ─────────────────────────────────────────────
     def _render(self):
+        if self._drawing is not None and self._drawing['key'] != self.mark_key():
+            self._drawing = None            # the group has moved on, or a clip plays: that was on another image
         try:
             self._follow_window()
             arr = self._get_array()
@@ -2654,10 +2669,10 @@ class DicomPanel(QWidget):
         pixel is inside, or the image cannot be read."""
         idx = self.idx if idx is None else idx
         ds = self.series[idx][1]
-        rows, columns = zip(*points)
-        spacing = scale_between(ds, (min(rows), min(columns)), (max(rows), max(columns)))
         if kind == 'measure':
-            return hvm.length(*points, spacing)
+            return hvm.length(*points, scale_between(ds, *points))
+        rows, columns = zip(*points)
+        spacing = scale_between(ds, *((r, c) for r in (min(rows), max(rows)) for c in (min(columns), max(columns))))
         pixels = luminance(self._get_pixel(idx))
         if pixels is None:
             return None

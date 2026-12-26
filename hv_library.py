@@ -1342,7 +1342,8 @@ class Library:
         return taken
 
     def marks_on(self, images):
-        """What is on these images (hv_marks.image_of), in the order it was made."""
+        """What there is with the UIDs of these images, in the order it was made.
+        Whether it is on them, hv_marks.belongs tells."""
         images, conn, out = list(dict.fromkeys(images)), self._conn(), []
         for i in range(0, len(images), 500):
             some = images[i:i + 500]
@@ -1404,7 +1405,8 @@ class Library:
         into step.  Only those that changed on either side since the last time
         are read; that is known from what this library remembers of both.
         Everything is read before anything is written: the folder may be
-        write-protected."""
+        write-protected.  The file of a study that is not in the collection (any
+        more) stays as it is: nothing there is deleted but by the user."""
         conn = self._conn()
         known = json.loads(self.setting(f"marks:{root_id}", '{}'))
         place = os.path.join(folder, hvm.FOLDER)
@@ -1425,8 +1427,10 @@ class Library:
         seen, damaged, to_write = {}, [], []
         for name in sorted(files | {n for n, uid in names.items() if uid in here}):
             uid = names.get(name)
+            if uid is None:
+                continue
             state = [on_disk(name) if name in files else None, here.get(uid)]
-            if uid is not None and known.get(name) == state:
+            if known.get(name) == state:
                 seen[name] = state
                 continue
             theirs = []
@@ -1445,10 +1449,6 @@ class Library:
                     conn.execute("BEGIN IMMEDIATE")
                     taken = self._put_marks(conn, theirs)
                 self.marks_in += len(taken)
-            if uid is None:                             # the study's copy is gone
-                if name in files:
-                    hvc.remove_quietly(os.path.join(place, name))
-                continue
             mine = self.marks_of(uid, with_deleted=True)
             if name not in files and all(m.get('deleted') for m in mine):
                 continue
@@ -1994,8 +1994,7 @@ class Library:
                                                (key['set_id'],))}
             marks = [m for m in marks if m['image'] in new_uids and m['id'] not in done]
             found = _look_for_identity(plan, {m['id']: m['text'] for m in marks if m['type'] == 'text'})
-            new = [hvm.new(m['type'], plan['study_uid'], new_uids[m['image']], m['frame'],
-                           **{k: m[k] for k in hvm.OWN if k in m})
+            new = [hvm.new(m['type'], plan['study_uid'], new_uids[m['image']], m['frame'], **hvm.for_a_copy(m))
                    for m in marks if m['id'] not in found]
             with conn:
                 conn.execute("BEGIN IMMEDIATE")

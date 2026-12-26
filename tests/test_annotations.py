@@ -30,7 +30,7 @@ except ImportError:
 import pydicom                                                      # noqa: E402
 from pydicom.uid import generate_uid                                # noqa: E402
 import hv_marks as hvm                                              # noqa: E402
-from make_dicom import write_file, write_study, write_us             # noqa: E402
+from make_dicom import region, write_file, write_study, write_us     # noqa: E402
 
 LEFT = getattr(Qt, 'MouseButton', None) and Qt.MouseButton.LeftButton if HAVE_QT else None
 
@@ -272,6 +272,75 @@ class Drawing(Case):
         self.key(Qt.Key.Key_Down)
         self.assertEqual(panel.idx, idx + 1)
 
+    def test_what_is_being_drawn_does_not_get_on_another_image(self):
+        """The group moves on, or a clip plays: no wheel or key in this panel is needed."""
+        panel = self.open()[0]
+        here = panel.idx
+        closers = (lambda: self.key(Qt.Key.Key_Return),
+                   lambda: self.mouse('Click', panel, 20, 50, Qt.MouseButton.RightButton),
+                   lambda: self.mouse('DClick', panel, 30, 20))
+        for close in closers:
+            self.tool('polygon')
+            for p in ((10, 20), (10, 40), (30, 40)):
+                self.mouse('Click', panel, *p)
+            panel._render()                         # W/L, for instance
+            self.assertTrue(panel.is_outlining())
+            panel.sync_scroll_delta(1)
+            self.assertEqual((panel.idx, panel.is_outlining()), (here + 1, False))
+            close()
+            self.key(Qt.Key.Key_Escape)
+            self.tool('none')
+            self.assertEqual(self.library.marks_of(self.uid), [])
+            panel._handle_wheel(120, Qt.KeyboardModifier.NoModifier)            # it is not stuck
+            self.assertEqual(panel.idx, here)
+        # something new, and something that is moved
+        self.tool('measure')
+        self.mouse('Press', panel, 10, 10)
+        self.mouse('Move', panel, 30, 30)
+        panel.sync_scroll_delta(1)
+        self.mouse('Move', panel, 40, 40)
+        self.mouse('Release', panel, 40, 40)
+        self.assertEqual(self.library.marks_of(self.uid), [])
+        panel.show_frame(here)
+        self.drag(panel, (10, 10), (20, 20), (30, 30))
+        self.tool('roi')
+        self.drag(panel, (30, 20), (40, 30), (50, 50))
+        self.tool('none')
+        before = self.library.marks_of(self.uid)
+        self.assertEqual(len(before), 2)
+        for grab in ((20, 20), (40, 20)):
+            self.mouse('Press', panel, *grab)
+            self.mouse('Move', panel, grab[0] + 4, grab[1] + 4)
+            self.assertIsNotNone(panel._drawing)
+            panel.sync_scroll_delta(1)
+            self.mouse('Release', panel, grab[0] + 8, grab[1] + 8)
+            self.assertIsNone(panel._drawing)
+            panel.show_frame(here)
+            self.assertEqual(self.library.marks_of(self.uid), before)
+
+    def test_a_distance_across_regions_with_other_scales(self):
+        """An inset with a picture of its own: which way a line goes there makes no difference."""
+        inset = region(100, 0, 140, 30, 0.01, 0.01)
+        for low in (False, True):
+            folder = 'us%d' % low
+            uid = generate_uid()
+            write_us(os.path.join(self.data, folder, '1.dcm'), study_uid=uid,
+                     regions=[region(0, 0, 159, 119, 0.05, 0.05, low_priority=low), inset])
+            panel = self.open(folder)[0]
+            for tool, a, b, unit in (
+                    ('measure', (10, 120), (110, 30), 'px'), ('measure', (110, 30), (10, 120), 'px'),
+                    ('measure', (10, 120), (110, 150), 'px'), ('measure', (110, 150), (10, 120), 'px'),
+                    ('measure', (50, 20), (100, 90), 'mm'), ('measure', (100, 20), (50, 90), 'mm'),
+                    ('roi', (100, 20), (20, 120), 'px2'), ('roi', (20, 120), (100, 20), 'px2'),
+                    ('roi', (20, 20), (100, 120), 'px2'), ('roi', (40, 20), (100, 120), 'mm2')):
+                self.tool(tool)
+                self.drag(panel, a, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), b)
+                self.tool('none')
+                m, = self.library.marks_of(uid)
+                self.assertEqual(m['value'].get('area_unit') or m['value']['unit'], unit, (low, a, b))
+                self.assertIn(unit, panel._label_of(m)[1][0])
+                panel.delete_last_annotation()
+
     def test_quick_clicks(self):
         """A second measurement begun near the end of the first at once is a
         double click to the window system."""
@@ -481,6 +550,74 @@ class Shared(Case):
         self.assertEqual(other.annotations(), first.annotations())
         other.delete_last_annotation()
         self.assertEqual(len(first.annotations()), 1)
+
+    def other_patient(self, folder, change):
+        """The study once more, change(header) made to each of its files."""
+        shutil.copytree(os.path.join(self.data, 'a'), os.path.join(self.data, folder))
+        for path in Path(self.data, folder).rglob('*.dcm'):
+            ds = pydicom.dcmread(path)
+            change(ds)
+            ds.save_as(path)
+
+    def test_images_of_two_patients_with_the_same_uids(self):
+        """As programs that de-identify may leave them."""
+        uid = generate_uid()
+
+        def someone_else(ds):
+            ds.StudyInstanceUID, ds.PatientName, ds.PatientID = uid, 'LEE^OTHER', '999'
+        self.other_patient('b', someone_else)
+        first = self.open()[0]
+        self.win._toggle_key_image()
+        self.tool('measure')
+        self.drag(first, (10, 10), (20, 20), (30, 30))
+        tab = self.win._session
+        second = self.open('b')[0]
+        self.assertEqual(hvm.image_of(second.series[second.idx]), hvm.image_of(first.series[first.idx]))
+        self.assertEqual((second.annotations(), second.key_mark()), ([], None))
+        self.assertEqual(self.win.marks.key_images(self.win._session.images()), [])
+        # each has its own: making, undoing and clearing here is not about the other
+        self.win._toggle_key_image()
+        self.drag(second, (40, 10), (40, 20), (40, 30))
+        self.tool('none')
+        self.assertEqual((len(second.annotations()), len(first.annotations())), (1, 1))
+        self.assertIsNotNone(first.key_mark())
+        self.assertEqual(self.library.mark_counts(), {self.uid: (1, 1, 1), uid: (1, 1, 1)})
+        rows = []
+        with mock.patch.object(self.win.library_page, 'measured_dialog', lambda source, found: rows.extend(found)):
+            self.win._save_measurements()
+        self.assertEqual([(m['study'], str(ds.PatientID)) for m, ds in rows], [(uid, '999')])
+        for _ in range(2):
+            self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)             # nothing left to undo here
+        self.assertEqual(self.said(), dv.tr('mark_no_undo'))
+        self.win._clear_all_annotations()
+        self.assertEqual(self.library.mark_counts(), {self.uid: (1, 1, 1)})
+        # and so it is when both are opened again
+        for session in (self.win._session, tab):
+            self.win._close_session(session)
+        second, first = self.open('b')[0], self.open()[0]
+        self.assertEqual((len(second.annotations()), len(first.annotations())), (0, 1))
+        self.assertTrue(second.key_mark() is None and first.key_mark() is not None)
+
+    def test_a_study_the_library_has_another_uid_for_now(self):
+        """The library makes one up for a study that has none.  When that is another one
+        some day, what was drawn is still on the images."""
+        for folder, names in (('bare', ('StudyInstanceUID', 'SeriesInstanceUID', 'SOPInstanceUID')),
+                              ('nostudy', ('StudyInstanceUID',))):
+            self.other_patient(folder, lambda ds: [ds.pop(n) for n in names])
+            panel = self.open(folder)[0]
+            self.tool('measure')
+            self.drag(panel, (10, 10), (20, 20), (30, 30))
+            self.tool('none')
+            self.win._toggle_key_image()
+            now = panel.annotations() + [panel.key_mark()]
+            self.library.put_marks([{**m, 'study': 'x2-study-gone', 'changed': hvm.stamp(m)} for m in now])
+            self.win._close_session(self.win._session)
+            panel = self.open(folder)[0]
+            self.assertEqual([m['study'] for m in panel.annotations() + [panel.key_mark()]], ['x2-study-gone'] * 2)
+            # a study that has a UID is another one, though its images have the same
+            if folder == 'nostudy':
+                self.assertEqual(self.open()[0].annotations(), [])
 
     def test_what_comes_in_from_another_pc_is_on_the_images_that_are_open(self):
         page = self.win.library_page
@@ -907,6 +1044,28 @@ class Tables(Case):
         self.tool('measure')
         self.drag(panel, (10, 10), (20, 20), (30, 30))
         self.assertEqual(len(self.table(self.win._save_measurements)[1]), 2)
+
+    def test_a_tab_of_a_collection_that_is_gone(self):
+        """Ids are used again: the one its tab was opened from may be a de-identified one now."""
+        page = self.win.library_page
+        page.add_folders([self.data])
+        self.pump_until(lambda: not page.scanner.busy())
+        home = os.path.join(self.tmp, 'home')
+        rid, _ = page.new_collection('HCC', home, purpose='research')
+        page.add_to_collection([self.uid], rid)
+        self.pump_until(lambda: not (page.copier.busy() or page.scanner.busy()))
+        self.pump(0.1)
+        source = f'study:{self.uid}@{rid}'
+        record = [(hvm.new('measure', self.uid, '1.2', 0, points=[[1, 1], [2, 2]],
+                           value={'length': 1.0, 'unit': 'mm'}), self.open()[0]._get_ds())]
+        name, (head, _row), names = self.table(lambda: page.measured_dialog(source, record))
+        self.assertEqual((names, '대상자 번호' in head), (True, True))
+        page.remove_folder(rid)
+        again, _ = page.new_collection('Anon', home, ('AN', 'shift'))
+        self.assertEqual(again, rid)
+        name, (head, row), names = self.table(lambda: page.measured_dialog(source, record))
+        self.assertEqual((names, name), (True, '측정값'))
+        self.assertIn('12345678', row)
 
     def test_nothing_was_measured(self):
         self.open()

@@ -169,6 +169,20 @@ class Marks(unittest.TestCase):
         self.assertEqual(mark('key')['id'], mark('key')['id'])
         self.assertNotEqual(mark('key')['id'], mark('key', frame=2)['id'])
         self.assertNotEqual(mark()['id'], mark()['id'])
+        # of two studies whose images somebody gave the same UIDs each has its own
+        self.assertNotEqual(mark('key', '1.2')['id'], mark('key', '1.3')['id'])
+        # but the UID the library makes up for a study that has none is not the same for good
+        self.assertEqual(len({mark('key', study, image)['id'] for study in ('', 'x2-study-1', 'x2-study-2')
+                              for image in ('1.2.3',)}), 1)
+        self.assertEqual(mark('key', '1.2', 'x-0')['id'], mark('key', '1.3', 'x-0')['id'])
+
+    def test_whose_image_it_is(self):
+        real, made_up = mark(study='1.2'), mark(study='x2-study-1')
+        nameless, bare = mark(study=''), mark(study='x2-study-1', image='x-00')
+        #               the header of the image says: 1.2, 1.3, nothing
+        for m, wanted in ((real, (True, False, False)), (made_up, (False, False, True)),
+                          (nameless, (False, False, True)), (bare, (True, True, True))):
+            self.assertEqual(tuple(hvm.belongs(m, study) for study in ('1.2', '1.3', '')), wanted, m)
 
     def test_what_a_file_may_hold(self):
         good = mark('roi', value={'area': 1.0, 'area_unit': 'mm2', 'mean': 1.0, 'sd': 0.0, 'min': 1.0,
@@ -489,6 +503,7 @@ class InCollections(Case):
         self.assertEqual(hvm.load(self.marks_file(col, a)), (a, [m]))
 
     def test_a_copy_deleted_by_hand(self):
+        """Nothing in a collection is deleted but by way of the recycle bin."""
         a, b = self.study('a'), self.study('b', pid='2')
         src = self.scan()
         col = self.collect([a, b], src)
@@ -496,9 +511,17 @@ class InCollections(Case):
         hvm.save(self.lib.root_path(col), a, [theirs])
         shutil.rmtree(self.lib.trash_list(col, a)[0])
         self.lib.scan_root(col)
-        self.lib.sync_collection(col)
-        self.assertFalse(os.path.exists(self.marks_file(col, a)))
+        before = self.snapshot(self.lib.root_path(col))
+        for _ in range(2):
+            self.lib.sync_collection(col)
+            self.assertIn('annotations/' + hvm.file_name(a), before)
+            self.assertEqual({k: v for k, v in self.snapshot(self.lib.root_path(col)).items()
+                              if k.startswith('annotations/')},
+                             {k: v for k, v in before.items() if k.startswith('annotations/')})
+        # they are there when the study is put in again
+        self.add(col, [a], src)
         self.assertEqual(self.lib.marks_of(a), [theirs])
+        self.assertEqual(hvm.load(self.marks_file(col, a)), (a, [theirs]))
 
     def test_the_drive_is_away(self):
         a = self.study('a')
@@ -595,13 +618,36 @@ class InDeidentifiedCopies(Case):
                           ('text', copies[1][1]), ('key', copies[1][1])})
         for m in new:
             old = next(o for o in marks if o['type'] == m['type'])
-            self.assertEqual({k: v for k, v in m.items() if k in hvm.OWN},
-                             {k: v for k, v in old.items() if k in hvm.OWN})
+            own = ('points', 'text', 'value', 'label', 'window')
+            self.assertEqual({k: v for k, v in m.items() if k in own}, {k: v for k, v in old.items() if k in own})
         text = self.text()
         self.assertIn('조영증강 병변', text)
         for secret in (self.uid, first, second, 'Dr. Kim', *ids(marks), 'HONG', '12345678'):
             self.assertNotIn(secret, text)
         self.assertEqual(self.lib.marks_of(self.uid), sorted(marks, key=lambda m: m['id']))
+
+    def test_only_what_is_looked_at_goes_along(self):
+        """Such marks are not made by the viewer: by hand, or by a later version."""
+        sop, who = self.sops_a[1][0], 'HONG GILDONG 12345678'
+        values = {'area': 1.0, 'area_unit': 'mm2', 'mean': 1.0, 'sd': 0.0, 'min': 1.0, 'max': 1.0}
+        marks = [{**mark('arrow', self.uid, sop), 'text': who},
+                 mark('measure', self.uid, sop, value={'length': 1.0, 'unit': 'mm', 'note': who}),
+                 mark('roi', self.uid, sop, value={**values, 'unit': who}),
+                 mark('polygon', self.uid, sop, points=SQUARE, text=who, value={**values, 'unit': 'HU', 'by': who}),
+                 {**mark('key', self.uid, sop, window=[40, 400]), 'text': who},
+                 mark('text', self.uid, sop, points=[(1, 1)], text='S7 HCC', note=who,
+                      value={'unit': 'mm', 'length': who})]
+        self.lib.put_marks(marks)
+        self.assertEqual(self.lib.marks_of(self.uid), sorted(marks, key=lambda m: m['id']))    # (kept as they are)
+        self.assertEqual(self.copy()['marks'], 6)
+        text = self.text()
+        self.assertIn('S7 HCC', text)
+        for secret in who.split():
+            self.assertNotIn(secret, text)
+        uid = self.rows(self.col)[0]['study_uid']
+        self.assertEqual({m['type']: m.get('value') for m in self.lib.marks_of(uid)},
+                         {'arrow': None, 'key': None, 'text': None, 'roi': None,
+                          'measure': {'length': 1.0, 'unit': 'mm'}, 'polygon': {**values, 'unit': 'HU'}})
 
     def test_texts_that_tell_who_it_is_stay_behind(self):
         sop = self.sops_a[1][0]

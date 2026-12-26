@@ -5209,8 +5209,11 @@ class LibraryPage(QWidget):
         """The same for what is open in a tab of the viewer: [(mark, header)].
         source: as in open_files, or a path."""
         source = str(source or '')
-        rid = source.rpartition('@')[2] if source.startswith('study:') else ''
+        uid, _at, rid = source.removeprefix('study:').rpartition('@') if source.startswith('study:') else ('',) * 3
         rid = int(rid) if rid.isdecimal() and int(rid) in self._roots else None
+        i = self.model.row_of(uid)          # Ids are used again: is it still that collection?
+        if i < 0 or rid not in dict(self.model.rows[i]['locations']):
+            rid = None
         rows = []
         for mark, ds in measured:
             rec = index_record(ds)

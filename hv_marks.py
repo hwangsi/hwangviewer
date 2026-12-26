@@ -6,7 +6,8 @@ a collection, which has a file for each study that has any
 
     id       made once; ids sort by when they were made.  That of a key image
              follows from the image: marked on two PCs it is still one mark
-    study    StudyInstanceUID
+    study    StudyInstanceUID, or what the library calls a study that has none
+             (x...; it may change), or '' where it does not know the file
     image    SOPInstanceUID, or 'x-' and a hash where the file has none
     frame    1, 2, ... in a multi-frame file, 0 where the file is one image
     type     measure, arrow, text, roi (an ellipse), polygon, or key: a key image
@@ -50,7 +51,8 @@ _POINTS = {'measure': (2, 2), 'arrow': (2, 2), 'text': (1, 1), 'roi': (2, 2),
            'polygon': (3, 20000), 'key': (0, 0)}    # how many: at least, at most
 KINDS = tuple(_POINTS)
 _HEAD = ('id', 'study', 'image', 'frame', 'changed')
-OWN = ('points', 'text', 'value', 'label', 'window')
+_VALUES = {'measure': ('length', 'unit'), **dict.fromkeys(
+    ('roi', 'polygon'), ('area', 'area_unit', 'mean', 'sd', 'min', 'max', 'unit'))}
 
 
 # ─────────────────────────────────────────────────────────────
@@ -75,6 +77,23 @@ def content_id(path):
     return 'x-' + sha.hexdigest()
 
 
+def _is_uid(study):
+    return bool(study) and not study.startswith('x')
+
+
+def belongs(mark, study):
+    """Whether a mark with the UID and the frame of an image is on it.  study:
+    the StudyInstanceUID in the header of the image, or ''.
+
+    Two patients can have images with the same UIDs: some programs that
+    de-identify give every file the same ones.  So the study has to be the same.
+    Where the header has none, it is any but one that has a UID; and a file that
+    has no UID itself is known by all that is in it."""
+    if mark['image'].startswith('x-'):
+        return True
+    return mark['study'] == study if _is_uid(study) else not _is_uid(mark['study'])
+
+
 # ─────────────────────────────────────────────────────────────
 #  Making and settling
 # ─────────────────────────────────────────────────────────────
@@ -90,8 +109,8 @@ def stamp(old=None):
 
 def new(kind, study, image, frame, **rest):
     now = stamp()
-    mid = (f"key-{hvc._hash(f'{image}#{frame}', 24)}" if kind == 'key'
-           else f"{now:012x}{secrets.token_hex(6)}")
+    where = f'{image}#{frame}' + (f'#{study}' if _is_uid(study) and not image.startswith('x-') else '')
+    mid = f"key-{hvc._hash(where, 24)}" if kind == 'key' else f"{now:012x}{secrets.token_hex(6)}"
     return {'id': mid, 'study': study, 'image': image, 'frame': frame, 'type': kind,
             'changed': now, **rest}
 
@@ -167,6 +186,19 @@ def clean(mark):
         if key in mark and not (_finite(mark[key], 2) and (key == 'label' or mark[key][1] > 0)):
             del mark[key]
     return mark
+
+
+def for_a_copy(mark):
+    """What a de-identified copy gets of a mark: numbers, and the text of a text,
+    which has to be looked at.  Whatever else there is, by hand or from a later
+    version, may say who the patient is."""
+    out = {k: mark[k] for k in ('points', 'label', 'window') if k in mark}
+    if mark['type'] == 'text':
+        out['text'] = mark['text']
+    value = mark.get('value')
+    if mark['type'] in MEASURED and value and value['unit'] in ('mm', 'px', 'HU', 'SI'):
+        out['value'] = {k: value[k] for k in _VALUES[mark['type']]}
+    return out
 
 
 # ─────────────────────────────────────────────────────────────
