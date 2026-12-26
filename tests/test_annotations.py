@@ -148,10 +148,11 @@ class Drawing(Case):
         self.tool('arrow')
         self.drag(panel, (50, 50), (40, 45), (30, 40))
         self.tool('text')
-        with mock.patch.object(dv.QInputDialog, 'getText', return_value=(' 간 전이 ', True)):
+        with mock.patch.object(dv.QInputDialog, 'getText', return_value=(' 간 전이 ', True)) as ask:
             self.mouse('Click', panel, 55, 12)
         self.tool('none')
         marks = panel.annotations()
+        self.assertEqual(ask.call_args.args[1:], ('글자 주석', '영상에 적을 글:'))
         self.assertEqual([m['type'] for m in marks], ['measure', 'roi', 'arrow', 'text'])
         self.near(marks[0]['points'], [(10, 10), (30, 40)])
         self.assertAlmostEqual(marks[0]['value']['length'], 0.8 * (20 ** 2 + 30 ** 2) ** .5, delta=0.2)
@@ -288,6 +289,21 @@ class Drawing(Case):
         self.app.processEvents()
         self.assertEqual(self.win.viewer_grid._mode, '1x1')
 
+    def test_what_was_taken_back_is_where_it_was(self):
+        """Delete takes the last one that was drawn, not the last that came back."""
+        panel = self.open()[0]
+        for tool, row in (('measure', 10), ('arrow', 30), ('measure', 50)):
+            self.tool(tool)
+            self.drag(panel, (row, 10), (row, 20), (row, 30))
+        self.tool('none')
+        first, arrow, last = panel.annotations()
+        panel.delete_annotation(first)
+        self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        ids = lambda: [m['id'] for m in panel.annotations()]                            # noqa: E731
+        self.assertEqual(ids(), [m['id'] for m in (first, arrow, last)])
+        self.key(Qt.Key.Key_Delete)
+        self.assertEqual(ids(), [first['id'], arrow['id']])
+
     def test_the_first_click_in_another_panel_draws(self):
         for n in (3, 4):
             write_study(os.path.join(self.data, 'a', str(n)), study_uid=self.uid, series=((n, 'More', 2),))
@@ -322,9 +338,9 @@ class Drawing(Case):
         # its box
         box = panel._label_of(panel.annotations()[1])[2]
         r, c = panel._screen_to_image(box.center().x(), box.center().y())
-        self.drag(panel, (r, c), (r - 2, c + 4), (r - 5, c + 8))
+        self.drag(panel, (r, c), (r - 2, c - 4), (r - 5, c - 8))
         moved = panel._label_of(panel.annotations()[1])[2]
-        self.assertGreater(moved.x() - box.x(), 30)
+        self.assertLess(moved.x() - box.x(), -30)           # (to the left: without fonts it is as wide as it gets)
         kept = self.library.marks_of(self.uid)
         self.assertEqual(kept, sorted(panel.annotations(), key=lambda m: m['id']))
         for n in range(3):
@@ -384,7 +400,8 @@ class Drawing(Case):
         self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
         self.assertEqual(len(panel.annotations()), 2)
         line = panel.annotations()[0]
-        with mock.patch.object(dv.QMenu, 'exec', lambda menu, *_a: menu.actions()[0]):
+        with mock.patch.object(dv.QMenu, 'exec', lambda menu, *_a: next(
+                a for a in menu.actions() if a.text() == '지우기')):
             self.mouse('Press', panel, 12, 20, Qt.MouseButton.RightButton)
             self.mouse('Release', panel, 12, 20, Qt.MouseButton.RightButton)
         self.assertEqual([m['type'] for m in panel.annotations()], ['arrow'])
@@ -659,7 +676,7 @@ class KeyImages(Case):
         self.win.viewer_grid._activate(first)
         self.key(Qt.Key.Key_K, Qt.KeyboardModifier.ShiftModifier)
         self.assertEqual([p for p, _ds in first.series], wanted)
-        self.assertEqual((first.idx, first.wl, first.ww, first.keys), (0, 55.0, 222.0, True))
+        self.assertEqual((first.idx, first.wl, first.ww, bool(first.keys)), (0, 55.0, 222.0, True))
         self.key(Qt.Key.Key_Down)
         self.assertEqual(first.idx, 1)
         self.assertNotEqual((first.wl, first.ww), (55.0, 222.0))
@@ -667,7 +684,8 @@ class KeyImages(Case):
         self.assertEqual((first.wl, first.ww), (55.0, 222.0))
         # back in the series, at the same image
         self.key(Qt.Key.Key_K, Qt.KeyboardModifier.ShiftModifier)
-        self.assertEqual((first.keys, len(first.series), first.idx), (False, 4, 2))
+        self.assertEqual((first.keys, len(first.series), first.idx), (None, 4, 2))
+        self.assertEqual((first.wl, first.ww), (55.0, 222.0))
         # not one any more
         self.key(Qt.Key.Key_K)
         self.assertIsNone(first.key_mark())
@@ -715,12 +733,78 @@ class KeyImages(Case):
         self.assertTrue(panel.keys)
         self.win._toggle_panel_zoom()
         panel = self.win.viewer_grid.active_panel
-        self.assertEqual((panel.keys, len(panel.series)), (True, 2))
+        self.assertEqual((bool(panel.keys), len(panel.series)), (True, 2))
         self.win._toggle_panel_zoom()
         panel = self.win.viewer_grid.active_panel
-        self.assertEqual((panel.keys, len(panel.series)), (True, 2))
+        self.assertEqual((bool(panel.keys), len(panel.series)), (True, 2))
         self.win._change_layout('2x2')
-        self.assertEqual([p.keys for p in self.win.viewer_grid.panels].count(True), 1)
+        self.assertEqual([bool(p.keys) for p in self.win.viewer_grid.panels].count(True), 1)
+        # one panel becomes several, all with them
+        self.win._change_layout('1x1')
+        panel = self.win.viewer_grid.active_panel
+        self.assertTrue(panel.keys)
+        self.win._change_layout('1x2')
+        panels = self.win.viewer_grid.panels
+        self.assertEqual([(bool(p.keys), len(p.series)) for p in panels], [(True, 2)] * 2)
+        self.win.viewer_grid._activate(panels[1])
+        self.win._show_key_images()
+        self.assertEqual([(bool(p.keys), len(p.series)) for p in panels], [(True, 2), (False, 4)])
+
+    def test_back_from_them_it_looks_as_before(self):
+        panel, other = self.open()[:2]
+        grid = self.win.viewer_grid
+        grid._activate(other)
+        other.show_frame(0)
+        self.win._toggle_key_image()
+        grid._activate(panel)
+        for idx in (0, 3):
+            panel.show_frame(idx)
+            self.win._toggle_key_image()
+        panel.wl, panel.ww, panel.zoom = 40.0, 400.0, 1.5
+        panel._render()
+        loaded = panel.initial_wl, panel.initial_ww
+        look = lambda p: (p.wl, p.ww, p.zoom, p.initial_wl, p.initial_ww)                # noqa: E731
+        self.win._show_key_images()
+        self.assertNotEqual((panel.wl, panel.ww), (40.0, 400.0))
+        panel.wl, panel.zoom = 7.0, 3.0
+        self.win._toggle_panel_zoom()                       # in 1x1 and back meanwhile
+        self.win._toggle_panel_zoom()
+        panel = grid.active_panel
+        self.win._show_key_images()
+        self.assertEqual((panel.keys, panel.idx, look(panel)), (None, 3, (40.0, 400.0, 1.5, *loaded)))
+        # but not in the series of another key image
+        self.win._show_key_images()
+        panel.show_frame(2)
+        self.win._show_key_images()
+        self.assertEqual((len(panel.series), panel.idx, panel.zoom), (3, 0, 1.0))
+        self.assertNotEqual(panel.wl, 40.0)
+        # a panel with nothing in it
+        self.win._change_layout('2x2')
+        empty = grid.panels[3]
+        self.assertEqual(empty.series, [])
+        grid._activate(empty)
+        self.win._show_key_images()
+        self.assertEqual(len(empty.series), 3)
+        self.win._show_key_images()
+        self.assertEqual((empty.keys, len(empty.series)), (None, 4))
+
+    def test_back_from_them_to_one_b_value(self):
+        folder, place = os.path.join(self.data, 'dwi'), generate_uid()
+        for k in range(6):
+            path = os.path.join(folder, f'{k}.dcm')
+            write_file(path, study_uid=self.uid, series_uid=place, modality='MR', instance_number=k + 1)
+            ds = pydicom.dcmread(path)
+            ds.ImagePositionPatient, ds.DiffusionBValue = [0, 0, k % 3 * 3.0], 1000.0 * (k > 2)
+            ds.save_as(path)
+        panel = self.open('dwi')[0]
+        for idx, b, kept in ((4, 1000, 1000), (1, 1000, None)):      # one of b=1000 and one of b=0
+            panel.show_frame(idx)
+            self.win._toggle_key_image()
+            panel._on_bvalue_selected(b)
+            self.win._show_key_images()
+            panel.show_frame(next(i for i, (p, _ds) in enumerate(panel.series) if Path(p).stem == str(idx)))
+            self.win._show_key_images()
+            self.assertEqual((panel.idx, panel._active_bval_filter), (idx, kept))
 
     def test_frames_of_a_clip_are_single_images_there(self):
         write_us(os.path.join(self.data, 'us', 'clip.dcm'), frames=6)

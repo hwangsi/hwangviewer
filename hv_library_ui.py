@@ -3086,9 +3086,10 @@ class _LeftOutDialog(QDialog):
                 item = QTreeWidgetItem(table, list(row))
                 for c, text in enumerate(row):
                     item.setToolTip(c, text)
-            for c, width in enumerate(widths):
-                table.setColumnWidth(c, width)
             box.addWidget(table, 1)
+            for c, width in enumerate(widths):
+                table.resizeColumnToContents(c)
+                table.setColumnWidth(c, max(width, min(table.columnWidth(c), 340)))
             box.addWidget(self._label(below))
             self.lists.append(table)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
@@ -4707,6 +4708,7 @@ class LibraryPage(QWidget):
                           title, text, QMessageBox.StandardButton.Ok, self)
         if reveal:
             box.addButton(reveal[0], QMessageBox.ButtonRole.ActionRole).clicked.connect(reveal[1])
+        box.setEscapeButton(QMessageBox.StandardButton.Ok)       # with two buttons Qt knows none
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         box.open()
 

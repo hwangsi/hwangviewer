@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
     from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
-    from PyQt6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+    from PyQt6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QFontDatabase
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
     import hv_library_ui
@@ -592,6 +592,27 @@ class CollectionPageTests(unittest.TestCase):
         self.wait()
         self.page.wipe_all()
         self.assertEqual(told, [1, 1])
+
+    def test_a_message_with_two_buttons_can_be_sent_away(self):
+        for close in (lambda box: QTest.keyClick(box, Qt.Key.Key_Escape), lambda box: box.close()):
+            self.page._tell('Done', 'Export', False, ('Open the folder', self.fail))
+            box, = (b for b in self.page.findChildren(QMessageBox) if b.isVisible())
+            close(box)
+            self.pump(0.2)
+            self.assertFalse(any(b.isVisible() for b in self.page.findChildren(QMessageBox)))
+
+    def test_the_columns_of_what_was_left_out_fit(self):
+        if not QFontDatabase.families():
+            self.skipTest("no fonts (Qt's offscreen platform on Windows): every letter is a wide box")
+        for lang, strings in hv_library_ui.STRINGS.items():
+            row = ('AN-001', 'HONG GILDONG  2026-12-01', strings['lib_f_annotation'], 'HONG')
+            dlg = _LeftOutDialog([('t', ['a'], strings['lib_an_kept_head'].split('|'), (110, 290, 110), [row], 'b')],
+                                 self.page)
+            table, = dlg.lists
+            for c in range(3):
+                need = table.fontMetrics().horizontalAdvance(row[c]) + 6
+                self.assertGreaterEqual(table.columnWidth(c), need, (lang, c))
+            dlg.done(0)
 
     def test_table_of_measurements(self):
         rid, _ = self.page.new_collection('Trial', self.home, purpose='research')

@@ -1382,6 +1382,20 @@ class Library:
                      "SELECT f.sop_uid, se.number, se.description, se.modality, f.instance_number "
                      "FROM series se CROSS JOIN file f ON f.series_uid = se.series_uid "
                      "WHERE se.study_uid=? AND f.sop_uid IS NOT NULL", (study_uid,))} if marks else {}
+        missing = {m['image'] for m in marks if m['image'].startswith('x-')}
+        for rid, rel, number, desc, modality, image in self._conn().execute(        # files without a UID
+                "SELECT f.root_id, f.relpath, se.number, se.description, se.modality, f.instance_number "
+                "FROM series se CROSS JOIN file f ON f.series_uid = se.series_uid "
+                "WHERE se.study_uid=? AND f.sop_uid IS NULL", (study_uid,)).fetchall() if missing else ():
+            try:
+                found = hvm.content_id(_abs(self.root_path(rid), rel))
+            except OSError:
+                continue
+            if found in missing:
+                where[found] = dict(number=number, series=desc or '', modality=modality or '', image=image)
+                missing.discard(found)
+                if not missing:
+                    break
         nowhere = dict(number=None, series='', modality='', image=None)
         return sorted(((m, where.get(m['image'], nowhere)) for m in marks), key=hvm.in_order)
 

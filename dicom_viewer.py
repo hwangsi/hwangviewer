@@ -792,6 +792,9 @@ _TRANSLATIONS = {
         'tab_close_every':      "모든 환자 닫기 ({n})",
         'mark_deleted':         "주석을 지웠습니다. Ctrl+Z로 되돌립니다.",
         'mark_cleared':         "주석 {n}개를 지웠습니다. Ctrl+Z로 되돌립니다.",
+        'mark_text_title':      "글자 주석",
+        'mark_text_label':      "영상에 적을 글:",
+        'mark_delete':          "지우기",
         'mark_clear_title':     "주석 지우기",
         'mark_clear_ask':       "주석 {n}개를 지울까요? 저장된 것도 지워집니다.\n\n잠시 감추기만 하려면 T를 누르세요. 한 번에 태그, 두 번에 주석까지 꺼집니다.",
         'mark_none':            "지울 주석이 없습니다.",
@@ -876,6 +879,9 @@ _TRANSLATIONS = {
         'tab_close_every':      "Close all patients ({n})",
         'mark_deleted':         "Annotation deleted. Ctrl+Z brings it back.",
         'mark_cleared':         "{n} annotations deleted. Ctrl+Z brings them back.",
+        'mark_text_title':      "Text annotation",
+        'mark_text_label':      "Text on the image:",
+        'mark_delete':          "Delete",
         'mark_clear_title':     "Delete annotations",
         'mark_clear_ask':       "Delete {n} annotations? What was saved is deleted, too.\n\nTo hide them for now, press T: once for the tags, twice for the annotations as well.",
         'mark_none':            "There are no annotations to delete.",
@@ -960,6 +966,9 @@ _TRANSLATIONS = {
         'tab_close_every':      "Cerrar todos los pacientes ({n})",
         'mark_deleted':         "Anotación eliminada. Ctrl+Z la recupera.",
         'mark_cleared':         "{n} anotaciones eliminadas. Ctrl+Z las recupera.",
+        'mark_text_title':      "Anotación de texto",
+        'mark_text_label':      "Texto sobre la imagen:",
+        'mark_delete':          "Eliminar",
         'mark_clear_title':     "Eliminar anotaciones",
         'mark_clear_ask':       "¿Eliminar {n} anotaciones? También se elimina lo guardado.\n\nPara ocultarlas por ahora, pulse T: una vez oculta los datos DICOM, dos veces también las anotaciones.",
         'mark_none':            "No hay anotaciones que eliminar.",
@@ -1044,6 +1053,9 @@ _TRANSLATIONS = {
         'tab_close_every':      "すべての患者を閉じる ({n})",
         'mark_deleted':         "注釈を削除しました。Ctrl+Zで元に戻せます。",
         'mark_cleared':         "注釈{n}個を削除しました。Ctrl+Zで元に戻せます。",
+        'mark_text_title':      "文字の注釈",
+        'mark_text_label':      "画像に書く文字:",
+        'mark_delete':          "削除",
         'mark_clear_title':     "注釈の削除",
         'mark_clear_ask':       "注釈{n}個を削除しますか？保存されたものも削除されます。\n\n一時的に隠すだけなら T を押してください。1回でタグ、2回で注釈も消えます。",
         'mark_none':            "削除する注釈がありません。",
@@ -1128,6 +1140,9 @@ _TRANSLATIONS = {
         'tab_close_every':      "关闭所有患者 ({n})",
         'mark_deleted':         "已删除标注。按 Ctrl+Z 恢复。",
         'mark_cleared':         "已删除 {n} 个标注。按 Ctrl+Z 恢复。",
+        'mark_text_title':      "文字标注",
+        'mark_text_label':      "写在图像上的文字:",
+        'mark_delete':          "删除",
         'mark_clear_title':     "删除标注",
         'mark_clear_ask':       "要删除 {n} 个标注吗？已保存的也会被删除。\n\n如果只想暂时隐藏，请按 T：按一次隐藏标签，按两次连标注一起隐藏。",
         'mark_none':            "没有可删除的标注。",
@@ -1857,7 +1872,7 @@ class _Marks(QObject):
 
     def on(self, key):
         """What is on an image, the oldest first."""
-        return list(self._on.get(key, {}).values())
+        return sorted(self._on.get(key, {}).values(), key=lambda m: m['id'])
 
     def load(self, images):
         """These have been opened: get what the library has on them."""
@@ -2014,7 +2029,7 @@ class DicomPanel(QWidget):
         self._pan_wanted   = None      # during a drag: without the pull of the edges nearby
         self._drawing  = None      # see "Annotations" below
         self._ann_press = False    # the button that is down was pressed for them
-        self.keys      = False     # shows the key images of a study, not a series
+        self.keys      = None      # shows the key images of a study: what was here before (view())
         self._windows, self._window_of = {}, None       # see _follow_window
         self._starts   = []        # where each image of the series begins (a clip is one image)
         self._grey_idx = None      # first image with more than 256 shades of grey: W/L is for these
@@ -2035,9 +2050,22 @@ class DicomPanel(QWidget):
     # self.series: [(filepath, header_ds), ...]  ???ㅻ뜑留?蹂댁쑀
     # self._pixel_cache: {idx: np.ndarray}       ???쎌? 罹먯떆 (理쒓렐 N??
 
-    def load_series(self, file_header_pairs, start_idx=None, keys=False):
+    def view(self):
+        """What is here and how it is looked at, for look_as()."""
+        return {'series': self.series, 'wl': self.wl, 'ww': self.ww, 'zoom': self.zoom,
+                'initial_wl': self.initial_wl, 'initial_ww': self.initial_ww, 'b': self._active_bval_filter}
+
+    def look_as(self, view):
+        """The same series is back: look at it as before."""
+        for name in ('wl', 'ww', 'zoom', 'initial_wl', 'initial_ww'):
+            setattr(self, name, view[name])
+        if view['b'] is not None and self.dwi_info and self.dwi_info['slice_bval'][self.idx] == view['b']:
+            self._active_bval_filter = view['b']
+        self._render()
+
+    def load_series(self, file_header_pairs, start_idx=None, keys=None):
         """
-        keys: these are the key images of a study.
+        keys: view() of what was here, if these are the key images of a study.
         file_header_pairs: [(Path, header_ds), ...]
         header_ds ??stop_before_pixels=True 濡??쎌? ?ㅻ뜑 ?꾩슜 ds.
         """
@@ -2061,7 +2089,7 @@ class DicomPanel(QWidget):
         self._setup_bvalue_overlay()
         self._render()
 
-    def adopt(self, series, idx, wl, ww, zoom, initial_wl, initial_ww, keys=False, playing=False):
+    def adopt(self, series, idx, wl, ww, zoom, initial_wl, initial_ww, keys=None, playing=False):
         """Go on showing what another panel showed (Space: 1x1 <-> layout)."""
         self.player.stop()
         self._drawing = None
@@ -2120,7 +2148,7 @@ class DicomPanel(QWidget):
         self._slice_centers      = []
         self._slice_projections  = []
         self._drawing            = None
-        self.keys                = False
+        self.keys                = None
         self._teardown_bvalue_overlay()
         self._clip_bar.place()
         self.update()
@@ -2885,7 +2913,7 @@ class DicomPanel(QWidget):
             if key is None:
                 return False
             if tool == 'text':
-                text, ok = QInputDialog.getText(self, "Text Annotation", "Text:")
+                text, ok = QInputDialog.getText(self, tr('mark_text_title'), tr('mark_text_label'))
                 if ok and text.strip():
                     self._store.put([self._new_mark('text', [(row, col)], text=text.strip())])
                 return True
@@ -3085,7 +3113,7 @@ class DicomPanel(QWidget):
                     vg._activate(real)
                 real.player.stop()
                 menu = QMenu(real)
-                delete_action = menu.addAction("Delete?")
+                delete_action = menu.addAction(tr('mark_delete'))
                 chosen = menu.exec(event.globalPosition().toPoint())
                 if chosen is delete_action and real.delete_annotation(item):
                     win = real.window()
@@ -4007,7 +4035,7 @@ class ViewerGrid(QWidget):
             if n_panels > 1 and all_same and single_series:
                 # 媛숈? ?쒕━利덈? N媛??⑤꼸??洹좊벑 遺꾨같
                 p.load_series(single_series, start_idx=self._spread(single_series, i, n_panels),
-                              keys=any(old_keys))
+                              keys=next(filter(None, old_keys), None))
             elif i < len(old_series) and old_series[i]:
                 p.load_series(old_series[i], keys=old_keys[i])
 
@@ -6886,7 +6914,10 @@ class DicomViewer(QMainWindow):
             for _label, pairs in self._series_list:
                 i = next((i for i, image in enumerate(pairs) if image_key(image) == now), None)
                 if i is not None:
+                    before = p.keys
                     p.load_series(pairs, start_idx=i)
+                    if before['series'] and image_key(before['series'][0]) == image_key(pairs[0]):
+                        p.look_as(before)
                     break
             self.statusBar().showMessage(tr('key_back'), 4000)
             return
@@ -6894,7 +6925,7 @@ class DicomViewer(QMainWindow):
         if not images:
             self.statusBar().showMessage(tr('key_none'), 8000)
             return
-        p.load_series(images, keys=True, start_idx=next(
+        p.load_series(images, keys=p.view(), start_idx=next(
             (i for i, image in enumerate(images) if image_key(image) == now), 0))
         p.setFocus()
         self.statusBar().showMessage(tr('key_shown').format(n=len(images)), 8000)

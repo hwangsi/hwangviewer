@@ -673,6 +673,11 @@ class InDeidentifiedCopies(Case):
         uid, = {r['study_uid'] for r in self.rows(self.src_id)} - {self.uid}
         image = hvm.content_id(paths[1])
         self.lib.put_marks([mark('arrow', uid, image), mark('arrow', uid, 'x-' + '0' * 40)])
+        length = {'length': 1.0, 'unit': 'mm'}
+        self.lib.put_marks([mark('measure', uid, i, value=length) for i in (image, 'x-' + '1' * 40)])
+        self.assertEqual([(w['number'], w['series'], w['modality'], w['image']) for _m, w in self.lib.measurements(uid)],
+                         [(1, 'S', 'CT', 2), (None, '', '', None)])
+        self.lib.put_marks([hvm.deleted(m) for m in self.lib.marks_of(uid) if m['type'] == 'measure'])
         self.assertEqual(self.copy([uid])['marks'], 1)
         row, = self.rows(self.col)
         copied, = self.lib.marks_of(row['study_uid'])
