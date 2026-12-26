@@ -28,7 +28,7 @@ from PyQt6.QtCore import (
     QItemSelectionModel, QFile, QMimeData, QStandardPaths,
 )
 from PyQt6.QtGui import (
-    QColor, QFont, QIcon, QImage, QPainter, QPixmap, QPen, QBrush,
+    QColor, QCursor, QFont, QIcon, QImage, QPainter, QPixmap, QPen, QBrush,
     QDesktopServices, QKeySequence, QShortcut, QFontMetricsF, QPolygonF,
 )
 from PyQt6.QtWidgets import (
@@ -58,6 +58,7 @@ _OPEN_MANY_MAX  = 6        # studies opened by one Enter on a multiple selection
 _READ_WAIT      = 4.5      # s; Windows calls a window "not responding" after 5
 _BIN_WAITS      = (0.2, 0.4, 0.6)    # s, between tries to move something to the recycle bin
 _STUDIES_MIME   = 'application/x-hwangviewer-studies'    # study UIDs dragged from the list
+_SLACK          = 3        # lines below the last collection that count as on it
 _COLLECTIONS_DIR = 'HwangViewer Library'                  # where collections are kept by default
 
 (C_STATUS, C_PATIENT, C_ID, C_SEXAGE, C_DATE, C_MOD, C_DESC,
@@ -119,6 +120,9 @@ STRINGS = {
         'lib_col_counts':     "시리즈 / 영상",
         'lib_col_memo':       "메모",
         'lib_col_loc':        "위치",
+        'lib_pick_all':       "모두 선택",
+        'lib_pick_all_tip':   "목록의 스터디 모두 선택 (Ctrl+A)",
+        'lib_sort_status':    "상태순으로 정렬",
         'lib_status':         "상태",
         'lib_st_unread':      "미확인",
         'lib_st_active':      "진행 중",
@@ -411,6 +415,9 @@ STRINGS = {
         'lib_col_counts':     "Series / Images",
         'lib_col_memo':       "Memo",
         'lib_col_loc':        "Location",
+        'lib_pick_all':       "Select all",
+        'lib_pick_all_tip':   "Select all studies in the list (Ctrl+A)",
+        'lib_sort_status':    "Sort by status",
         'lib_status':         "Status",
         'lib_st_unread':      "Unread",
         'lib_st_active':      "In progress",
@@ -703,6 +710,9 @@ STRINGS = {
         'lib_col_counts':     "Series / Imág.",
         'lib_col_memo':       "Nota",
         'lib_col_loc':        "Ubicación",
+        'lib_pick_all':       "Seleccionar todo",
+        'lib_pick_all_tip':   "Seleccionar todos los estudios de la lista (Ctrl+A)",
+        'lib_sort_status':    "Ordenar por estado",
         'lib_status':         "Estado",
         'lib_st_unread':      "No leído",
         'lib_st_active':      "En curso",
@@ -995,6 +1005,9 @@ STRINGS = {
         'lib_col_counts':     "シリーズ / 画像",
         'lib_col_memo':       "メモ",
         'lib_col_loc':        "場所",
+        'lib_pick_all':       "すべて選択",
+        'lib_pick_all_tip':   "一覧の検査をすべて選択 (Ctrl+A)",
+        'lib_sort_status':    "状態で並べ替え",
         'lib_status':         "状態",
         'lib_st_unread':      "未読",
         'lib_st_active':      "進行中",
@@ -1287,6 +1300,9 @@ STRINGS = {
         'lib_col_counts':     "序列 / 图像",
         'lib_col_memo':       "备注",
         'lib_col_loc':        "位置",
+        'lib_pick_all':       "全选",
+        'lib_pick_all_tip':   "选择列表中的所有检查 (Ctrl+A)",
+        'lib_sort_status':    "按状态排序",
         'lib_status':         "状态",
         'lib_st_unread':      "未读",
         'lib_st_active':      "进行中",
@@ -1977,10 +1993,19 @@ class _Header(QHeaderView):
     next to it, it covers the last letter of a title that just fits."""
 
     dragged = pyqtSignal()       # the user is giving a column a width; before anything is painted
+    all_wanted = pyqtSignal()    # a click on the box above the dots, as on the corner of a spreadsheet
 
     def __init__(self, parent=None):
         super().__init__(Qt.Orientation.Horizontal, parent)
         self.setSectionsClickable(True)
+        self._pressed = False                      # on that box
+
+    def _on_corner(self, ev):
+        """On the box; its right edge is there to give the column a width."""
+        x, left = ev.position().x(), self.sectionViewportPosition(C_STATUS)
+        edge = self.style().pixelMetric(QStyle.PixelMetric.PM_HeaderGripMargin, None, self)
+        return left <= x < left + self.sectionSize(C_STATUS) - edge and self.viewport().rect().contains(
+            ev.position().toPoint())
 
     def title_width(self, section):
         """The width in which the whole title is seen."""
@@ -1997,6 +2022,15 @@ class _Header(QHeaderView):
 
     def paintSection(self, painter, rect, section):
         super().paintSection(painter, rect, section)
+        if section == C_STATUS:
+            over = self.underMouse() and rect.contains(self.viewport().mapFromGlobal(QCursor.pos()))
+            x, y = rect.right() - 8, rect.bottom() - 6
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor('#cfcfcf' if over else '#6a6a6a'))
+            painter.drawPolygon(QPolygonF([QPointF(x, y), QPointF(x - 11, y), QPointF(x, y - 11)]))
+            painter.restore()
         if not self.isSortIndicatorShown() or section != self.sortIndicatorSection():
             return
         x, up = rect.center().x() + 0.5, self.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder
@@ -2008,7 +2042,27 @@ class _Header(QHeaderView):
         painter.drawPolygon(QPolygonF([QPointF(x - 5, base), QPointF(x + 5, base), QPointF(x, tip)]))
         painter.restore()
 
+    def mousePressEvent(self, ev):
+        self._pressed = ev.button() == Qt.MouseButton.LeftButton and self._on_corner(ev)
+        if not self._pressed:
+            super().mousePressEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev):
+        self._pressed = ev.button() == Qt.MouseButton.LeftButton and self._on_corner(ev)
+        if not self._pressed:
+            super().mouseDoubleClickEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if not self._pressed:
+            super().mouseReleaseEvent(ev)
+        elif ev.button() == Qt.MouseButton.LeftButton:
+            self._pressed = False
+            if self._on_corner(ev):
+                self.all_wanted.emit()
+
     def mouseMoveEvent(self, ev):
+        if self._pressed:
+            return
         super().mouseMoveEvent(ev)
         if ev.buttons() & Qt.MouseButton.LeftButton:
             self.dragged.emit()
@@ -2066,6 +2120,9 @@ class _StudyModel(QAbstractTableModel):
             if section == C_COUNTS:
                 return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             return Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        if (orientation == Qt.Orientation.Horizontal and section == C_STATUS
+                and role == Qt.ItemDataRole.ToolTipRole):
+            return self._tr('lib_pick_all_tip')
         return None
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
@@ -2207,10 +2264,24 @@ class _SourceTree(QTreeWidget):
         self.viewport().setAcceptDrops(True)
 
     def _collection_at(self, event):
+        """The collection that studies let go here are meant for -> its id or None.
+        Nobody has to hit its line: the heading above the collections stands for
+        the first one, and the space below them, a few lines high, for the last.
+        Farther down nothing is taken: a place to let go without a copy."""
         if not event.mimeData().hasFormat(_STUDIES_MIME):
             return None
-        item = self.itemAt(event.position().toPoint())
-        view = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        y, item = event.position().toPoint().y(), self.itemAt(event.position().toPoint())
+        if item is None:                         # below everything: whose line was the last?
+            last = self.topLevelItem(self.topLevelItemCount() - 1)
+            while last is not None and last.isExpanded() and last.childCount():
+                last = last.child(last.childCount() - 1)
+            line = self.visualItemRect(last) if last is not None else QRect()
+            if not 0 < y - line.bottom() <= _SLACK * line.height():
+                return None
+            item = last
+        elif item.parent() is None and item.isExpanded() and item.childCount():
+            item = item.child(0)                 # a heading
+        view = item.data(0, Qt.ItemDataRole.UserRole)
         return view[1] if view and view[0] == 'root' and view[1] in self.collections else None
 
     def _aim(self, rid):
@@ -2252,9 +2323,15 @@ class _SourceTree(QTreeWidget):
         # Drawn from the target's id, not kept on the item: the tree may be
         # rebuilt (a scan going on) while something is dragged over it.
         view = index.siblingAtColumn(0).data(Qt.ItemDataRole.UserRole)
-        if self._target is not None and view and view[0] == 'root' and view[1] == self._target:
+        aimed = self._target is not None and view and view[0] == 'root' and view[1] == self._target
+        if aimed:
             painter.fillRect(option.rect, QColor('#1f4d2e'))
         super().drawRow(painter, option, index)
+        if aimed:                                # a frame as well: the mouse may be beside it
+            painter.save()
+            painter.setPen(QPen(QColor('#4fbf73'), 2))
+            painter.drawRect(option.rect.adjusted(1, 1, -1, -1))
+            painter.restore()
 
 
 def _arrow_icon():
@@ -3075,6 +3152,9 @@ class LibraryPage(QWidget):
         self._fit_timer.timeout.connect(self._fit_table)
         hh.sectionResized.connect(lambda *_: self._fit_timer.start())     # by the user
         hh.dragged.connect(self._fit_table)
+        hh.all_wanted.connect(self._select_all)
+        hh.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        hh.customContextMenuRequested.connect(self._header_menu)
         self.table.viewport().installEventFilter(self)
         self.table.sortByColumn(C_DATE, Qt.SortOrder.DescendingOrder)
         self.table.setDragEnabled(True)            # onto a collection
@@ -4313,6 +4393,25 @@ class LibraryPage(QWidget):
         folder = self._study_folder(row) if row else None
         if folder:
             QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def _select_all(self):
+        """All studies that the list shows now, to drag them all at once."""
+        self.table.setFocus()
+        self.table.selectAll()
+
+    def _header_menu(self, pos):
+        """The box above the dots selects; the order they stand for is in here."""
+        menu, hh = QMenu(self), self.table.horizontalHeader()
+        a_all = menu.addAction(self._tr('lib_pick_all'))
+        a_sort = menu.addAction(self._tr('lib_sort_status'))
+        chosen = menu.exec(hh.viewport().mapToGlobal(pos))
+        if chosen is a_all:
+            self._select_all()
+        elif chosen is a_sort:
+            again = (hh.sortIndicatorSection(), hh.sortIndicatorOrder()) == (
+                C_STATUS, Qt.SortOrder.AscendingOrder)
+            self.table.sortByColumn(C_STATUS, Qt.SortOrder.DescendingOrder if again
+                                    else Qt.SortOrder.AscendingOrder)
 
     def _study_menu(self, pos):
         if self._current_row() is None:

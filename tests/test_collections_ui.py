@@ -593,6 +593,26 @@ class CollectionPageTests(unittest.TestCase):
         self.show(rid)
         self.assertEqual(self.shown(), [self.kim, self.lee])
 
+        # Nobody has to hit the line: the heading counts as the first one, a
+        # few lines below as the last.  Farther down is a place to let go.
+        last = self.make('Pancreas')
+        self.pump(0.05)
+        first, line = tree.visualItemRect(self.item(rid)), tree.visualItemRect(self.item(last))
+        self.assertLess(line.bottom() + 5 * line.height(), tree.viewport().height())
+        for y, expected in ((first.top() - 3, rid), (first.top() - first.height() + 1, rid),
+                            (first.top() - first.height() - 3, None),            # the folder above
+                            (first.top() + 1, rid), (first.bottom() - 1, rid), (line.top() + 1, last),
+                            (line.bottom() + 1, last), (line.bottom() + 3 * line.height(), last),
+                            (line.bottom() + 3 * line.height() + 2, None), (tree.viewport().height() - 2, None)):
+            for x in (1, tree.viewport().width() - 2):
+                ev = self.drag(mime, QPoint(x, y), QDragMoveEvent)
+                self.assertEqual((tree._target, ev.isAccepted()), (expected, expected is not None), y)
+        asked = []
+        tree.studies_dropped.disconnect()
+        tree.studies_dropped.connect(lambda uids, to: asked.append((len(uids), to)))
+        self.drag(mime, QPoint(30, line.bottom() + 40), QDropEvent)
+        self.assertEqual(asked, [(2, last)])
+
         # Folders from Explorer still belong to the page.
         files = QMimeData()
         files.setUrls([QUrl.fromLocalFile(self.data)])

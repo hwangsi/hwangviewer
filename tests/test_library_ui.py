@@ -3,6 +3,7 @@
     python -m unittest discover -s tests
 """
 
+import ast
 import os
 import re
 import shutil
@@ -18,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    from PyQt6.QtCore import QEvent, QPointF, Qt
+    from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
     from PyQt6.QtGui import QInputMethodEvent, QInputMethodQueryEvent, QMouseEvent
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox
@@ -511,6 +512,82 @@ class LibraryPageTests(unittest.TestCase):
             self.speak(lang)
             for b in (*page._status_btns.values(), page.star_btn, page.open_btn, page.reveal_btn):
                 self.assertGreaterEqual(b.width(), b.sizeHint().width(), (lang, b.text()))
+
+    def test_a_click_on_the_box_above_the_dots_selects_all(self):
+        page, hh = self.page, self.page.table.horizontalHeader()
+        self.choose(('quick', 'all'))
+        order = hh.sortIndicatorSection(), hh.sortIndicatorOrder()
+        left = Qt.MouseButton.LeftButton
+        chosen = lambda: {r['study_uid'] for r in page._selected_rows()}
+
+        def click(x, to=None):
+            QTest.mousePress(hh.viewport(), left, pos=QPoint(x, 15))
+            QTest.mouseRelease(hh.viewport(), left, pos=QPoint(x if to is None else to, 15))
+        page.search.setFocus()
+        click(20)
+        self.assertEqual(chosen(), {self.kim, self.lee, self.old})
+        self.assertIs(page.focusWidget(), page.table)              # the arrow keys, Enter
+        self.assertEqual((hh.sortIndicatorSection(), hh.sortIndicatorOrder()), order)
+        page.table.clearSelection()
+        QTest.mouseDClick(hh.viewport(), left, pos=QPoint(20, 15))   # (the second press only)
+        QTest.mouseRelease(hh.viewport(), left, pos=QPoint(20, 15))
+        self.assertEqual(len(chosen()), 3)
+        # Only what the list shows.
+        page.search.setText('liver')
+        self.pump(0.4)
+        page.table.clearSelection()
+        click(20)
+        self.assertEqual(chosen(), {self.kim})
+        page.search.clear()
+        self.pump(0.4)
+        page.table.clearSelection()
+        # Not when the mouse is let go elsewhere, with another button or on another title.
+        wide = hh.sectionSize(hv_library_ui.C_STATUS)
+        click(20, wide + 40)
+        QTest.mouseClick(hh.viewport(), Qt.MouseButton.RightButton, pos=QPoint(20, 15))
+        self.assertEqual(chosen(), set())
+        click(wide + 40)
+        self.assertEqual((chosen(), hh.sortIndicatorSection()), (set(), hv_library_ui.C_PATIENT))
+        # Its edge still gives the column a width.
+        QTest.mousePress(hh.viewport(), left, pos=QPoint(wide - 1, 15))
+        for x in (wide + 5, wide + 19):
+            at = QPointF(x, 15)
+            QApplication.sendEvent(hh.viewport(), QMouseEvent(
+                QEvent.Type.MouseMove, at, QPointF(hh.viewport().mapToGlobal(at.toPoint())),
+                Qt.MouseButton.NoButton, left, Qt.KeyboardModifier.NoModifier))
+        QTest.mouseRelease(hh.viewport(), left, pos=QPoint(wide + 19, 15))
+        self.assertEqual((chosen(), hh.sectionSize(hv_library_ui.C_STATUS)), (set(), wide + 20))
+        self.assertIn('Ctrl+A', page.model.headerData(0, Qt.Orientation.Horizontal, Qt.ItemDataRole.ToolTipRole))
+
+    def test_the_menu_of_the_titles(self):
+        page, hh = self.page, self.page.table.horizontalHeader()
+        self.choose(('quick', 'all'))
+
+        def pick(name):
+            with mock.patch.object(QMenu, 'exec', lambda menu, _pos: next(
+                    a for a in menu.actions() if a.text() == hv_library_ui.STRINGS['en'][name])):
+                hh.customContextMenuRequested.emit(QPoint(20, 15))
+        self.select(self.lee)
+        page._on_status_clicked(hv_library_ui.STATUS_DONE)
+        pick('lib_sort_status')
+        self.assertEqual(self.shown()[-1], self.lee)
+        pick('lib_sort_status')
+        self.assertEqual(self.shown()[0], self.lee)                # the other way round
+        page.search.setFocus()
+        pick('lib_pick_all')
+        self.assertEqual(len(page._selected_rows()), 3)
+        self.assertIs(page.focusWidget(), page.table)
+
+    def test_no_text_is_given_twice(self):
+        """The second one would quietly take the place of the first."""
+        folder = os.path.dirname(hv_library_ui.__file__)
+        for name in ('hv_library_ui.py', 'dicom_viewer.py'):
+            with open(os.path.join(folder, name), encoding='utf-8') as f:
+                tree = ast.parse(f.read())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Dict):
+                    keys = [k.value for k in node.keys if isinstance(k, ast.Constant)]
+                    self.assertEqual([k for k in set(keys) if keys.count(k) > 1], [], (name, node.lineno))
 
     def test_the_sort_arrow_is_not_on_the_title(self):
         page, hh = self.page, self.page.table.horizontalHeader()

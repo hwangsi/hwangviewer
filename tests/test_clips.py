@@ -148,6 +148,53 @@ class ClipTests(unittest.TestCase):
                                        int((box.y() + box.height() * .25) * r))
         self.assertEqual((c.red(), c.green(), c.blue()), QUARTERS['top right'])
 
+    def test_a_picture_that_cannot_be_saved(self):
+        """It is said, and a file of that name stays as it was."""
+        self.series({})
+        self.open()
+        folder = os.path.join(self.tmp, 'pictures')
+        os.mkdir(folder)
+        old, told, bar = os.path.join(folder, 'old.gif'), [], self.win.statusBar()
+        with open(old, 'wb') as f:
+            f.write(b'something else')
+        ways = (self.win.save_active, self.win.save_all, self.win.save_area)
+
+        def save(path, way):
+            bar.clearMessage()
+            told.clear()
+            with mock.patch.object(dv.QFileDialog, 'getSaveFileName', return_value=(path, '')), \
+                    mock.patch.object(dv.QMessageBox, 'warning', lambda _p, _t, text: told.append(text)), \
+                    mock.patch.object(self.win, '_select_area_pixmap', lambda then: then(self.win.grab())):
+                way()
+            return bar.currentMessage()
+        for way in ways:
+            for name in ('old.gif', 'new.gif', 'no ending', 'a.b.xyz'):
+                self.assertEqual(save(os.path.join(folder, name), way), '')
+                self.assertIn(f"'{name}'", told[0])
+                self.assertIn('.webp', told[0])                   # what would do
+            self.assertEqual(os.listdir(folder), ['old.gif'])
+            with open(old, 'rb') as f:
+                self.assertEqual(f.read(), b'something else')
+            # A place that cannot be written to.
+            self.assertEqual(save(os.path.join(folder, 'gone', 'a.png'), way), '')
+            self.assertEqual(len(told), 1)
+        # Writing that fails half way leaves the old file.
+        good = os.path.join(folder, 'good.PNG')
+        for way in ways:
+            self.assertIn(good, save(good, way))
+            self.assertFalse(dv.QImage(good).isNull() or told)
+        with open(good, 'rb') as f:
+            before = f.read()
+        with mock.patch.object(dv.QPixmap, 'save', lambda _s, out, _k: out.write(b'half') and False):
+            self.assertEqual(save(good, self.win.save_all), '')
+        self.assertEqual(len(told), 1)
+        with open(good, 'rb') as f:
+            self.assertEqual(f.read(), before)
+        for kind in ('jpg', 'bmp', 'tif', 'webp'):
+            path = os.path.join(folder, 'a.' + kind)
+            self.assertIn(path, save(path, self.win.save_active))
+            self.assertFalse(dv.QImage(path).isNull())
+
     def test_window_on_colours_and_reset(self):
         self.series({})
         panel = self.open()[0]
