@@ -39,6 +39,19 @@ def _hardly_erased(rows, columns, keep, black):
     return bool(kept.mean() > 0.97)
 
 
+# What "brighter" makes of a stored value: whatever is not black is clearly not
+# black any more, and what differed much still does.
+_BRIGHTER = np.interp(np.arange(256), (0, 1, 32, 255), (0, 40, 110, 255)).round().astype(np.uint8)
+
+
+def _brighter(image):
+    """A picture for the eye to find dark text on; what is written stays as it is."""
+    bits = image.constBits()
+    bits.setsize(image.sizeInBytes())
+    data = _BRIGHTER[np.frombuffer(bits, np.uint8)].tobytes()
+    return QImage(data, image.width(), image.height(), image.bytesPerLine(), image.format()).copy()
+
+
 class Item:
     """An image under review."""
     __slots__ = ('about', 'keep', 'black', 'frames', 'source', 'rate', 'shown', 'refused', 'broken')
@@ -57,11 +70,24 @@ class Item:
         return bool(self.shown)
 
     @property
+    def unseen(self):
+        """How many frames have not been on the screen."""
+        return self.frames - len(self.shown)
+
+    @property
     def path(self):
         return self.about['file']['path']
 
+    def start(self):
+        """Where to go on looking: the first frame that was not on the screen."""
+        return next((k for k in range(self.frames) if k not in self.shown), 0)
+
     def goes_in(self):
         return self.seen and not self.refused and not self.broken
+
+    def in_part(self):
+        """A clip that goes in although some of its frames were not looked at."""
+        return self.goes_in() and self.unseen > 0
 
 
 class _Canvas(QWidget):
@@ -218,20 +244,26 @@ class ReviewDialog(QDialog):
         self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.where = QLabel()
         self.where.setMinimumWidth(80)
+        self.rest = QLabel()                           # frames that were not on the screen yet
+        self.rest.setStyleSheet("color:#e0a040;")
         self.refuse = QPushButton()
         self.undo = QPushButton(tr('lib_rv_undo'))
         self.everywhere = QPushButton(tr('lib_rv_everywhere'))
         self.everywhere.setToolTip(tr('lib_rv_everywhere_tip'))
+        self.bright = QPushButton(tr('lib_rv_bright'))
+        self.bright.setToolTip(tr('lib_rv_bright_tip'))
+        self.bright.setCheckable(True)
+        self.bright.setProperty('chip', True)
         self.count = QLabel()
         self.cancel = QPushButton(tr('lib_rv_cancel'))
         self.ok = QPushButton()
-        for b in (self.play, self.refuse, self.undo, self.everywhere, self.cancel, self.ok):
+        for b in (self.play, self.refuse, self.undo, self.everywhere, self.bright, self.cancel, self.ok):
             b.setAutoDefault(False)
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)       # the arrow keys stay with the list
 
         clip = QHBoxLayout()
         clip.setSpacing(8)
-        for w in (self.play, self.slider, self.where):
+        for w in (self.play, self.slider, self.where, self.rest):
             clip.addWidget(w, w is self.slider)
             policy = w.sizePolicy()
             policy.setRetainSizeWhenHidden(True)           # the picture stays as large as it is
@@ -240,6 +272,7 @@ class ReviewDialog(QDialog):
         for w in (self.refuse, self.undo, self.everywhere):
             tools.addWidget(w)
         tools.addStretch(1)
+        tools.addWidget(self.bright)
         right = QVBoxLayout()
         right.setSpacing(8)
         right.addWidget(self.careful)
@@ -272,11 +305,12 @@ class ReviewDialog(QDialog):
         self.refuse.clicked.connect(self._toggle_refused)
         self.undo.clicked.connect(self._undo)
         self.everywhere.clicked.connect(self._to_all)
+        self.bright.toggled.connect(lambda _on: self._refresh())
         self.cancel.clicked.connect(self.reject)
-        self.ok.clicked.connect(self.accept)
+        self.ok.clicked.connect(self._add)
         self.finished.connect(self._end)
         for keys, what in ((('X', 'Del'), self._toggle_refused), (('S',), self._toggle_play),
-                           (('Ctrl+Z',), self._undo), (('Right',), lambda: self._by_key(1)),
+                           (('Ctrl+Z',), self._undo), (('B',), self.bright.toggle), (('Right',), lambda: self._by_key(1)),
                            (('Left',), lambda: self._by_key(-1))):
             for key in keys:                     # (the list takes letters for the start of a name)
                 QShortcut(QKeySequence(key), self, activated=what)
@@ -339,7 +373,9 @@ class ReviewDialog(QDialog):
             return
         self._playing = item.frames > 1
         self._timer.stop()
-        self._frame = 0
+        self.rest.setMinimumWidth(self.rest.fontMetrics().horizontalAdvance(
+            self._tr('lib_rv_rest').format(n=item.frames)))        # the slider keeps its length
+        self._frame = item.start()
         self._refresh()
 
     def _refresh(self):
@@ -348,11 +384,13 @@ class ReviewDialog(QDialog):
         picture, digest = self._pictures.get((id(item), self._frame), (None, None))
         if picture is not None:
             item.shown[self._frame] = digest
+            if self.bright.isChecked():
+                picture = _brighter(picture)
         self._want()
         self.canvas.show_picture(picture, item, '' if picture is not None else self._tr(
             'lib_rv_broken' if item.broken else 'lib_rv_loading'))
         clip = item.frames > 1
-        for w in (self.play, self.slider, self.where):
+        for w in (self.play, self.slider, self.where, self.rest):
             w.setVisible(clip)
         self.careful.setVisible(_hardly_erased(
             item.about['rows'], item.about['columns'], item.keep, tuple(item.black)))
@@ -361,6 +399,7 @@ class ReviewDialog(QDialog):
         self.slider.setValue(self._frame)
         self.slider.blockSignals(False)
         self.where.setText(f"{self._frame + 1} / {item.frames}")
+        self.rest.setText(self._tr('lib_rv_rest').format(n=item.unseen) if item.unseen and not item.broken else '')
         self.play.setText('❚❚' if self._playing else '▶')
         if self._playing and not self._timer.isActive() and picture is not None:
             self._timer.start(max(10, round(1000 / (item.rate or _DEFAULT_RATE))))
@@ -376,15 +415,18 @@ class ReviewDialog(QDialog):
     def _count(self):
         for r, item in enumerate(self._rows):
             if item is not None:
-                mark = ('✕' if item.refused or item.broken else '✓' if item.seen else '•')
+                mark = ('✕' if item.refused or item.broken else '•' if not item.seen else
+                        '◐' if item.unseen else '✓')
                 text = f"{mark}  {self._texts[id(item)]}"
                 if self.list.item(r).text() != text:
                     self.list.item(r).setText(text)
         going = sum(i.goes_in() for i in self.items)
         unseen = sum(not (i.seen or i.refused or i.broken) for i in self.items)
+        part = sum(i.in_part() for i in self.items)
         self.count.setText(self._tr('lib_rv_count').format(
             all=len(self.items), going=going, unseen=unseen,
-            refused=len(self.items) - going - unseen))
+            refused=len(self.items) - going - unseen) + (
+                self._tr('lib_rv_count_part').format(n=part) if part else ''))
         self.ok.setText(self._tr('lib_rv_ok').format(n=going))
         self.ok.setEnabled(going > 0)
 
@@ -404,7 +446,7 @@ class ReviewDialog(QDialog):
         wanted = [(item, (self._frame + k) % item.frames)
                   for k in range(min(_AHEAD + 1 if self._playing else 2, item.frames))]
         after = rows.index(item) + 1
-        wanted += [(other, 0) for other in rows[after:after + 2]]
+        wanted += [(other, other.start()) for other in rows[after:after + 2]]
         keys = {(id(i), f) for i, f in wanted} | {(id(i), None) for i, _f in wanted}
         for key in [k for k in self._jobs if k not in keys]:
             self._jobs.pop(key).cancel()
@@ -527,6 +569,34 @@ class ReviewDialog(QDialog):
             if other is not self.item and self._same_size(other, self.item):
                 other.black += [r for r in self.item.black if r not in other.black]
         self._refresh()
+
+    def _add(self):
+        """The button.  A name can be in a few frames only, so clips that were not
+        looked at to the end are asked about; Esc goes on looking, too."""
+        part = [i for i in self.items if i.in_part()]
+        if part:
+            self._playing = False                # nothing changes behind the question
+            self._timer.stop()
+            self._refresh()
+            box = QMessageBox(QMessageBox.Icon.Warning, self._tr('lib_rv_title'), self._tr('lib_rv_part').format(
+                n=len(part), frames=sum(i.unseen for i in part)), parent=self)
+            add = box.addButton(self._tr('lib_rv_part_add'), QMessageBox.ButtonRole.DestructiveRole)
+            look = box.addButton(self._tr('lib_rv_part_look'), QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(look)
+            box.setEscapeButton(look)
+            box.exec()
+            if box.clickedButton() is not add:           # however it was closed
+                self._look_at(part[0])
+                return
+        self.accept()
+
+    def _look_at(self, item):
+        """Go on with this clip where nobody has looked yet."""
+        row = self._rows.index(item)
+        if row == self.list.currentRow():
+            self._on_row(row)
+        else:
+            self.list.setCurrentRow(row)
 
     def keyPressEvent(self, ev):
         if ev.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter):      # nothing goes in by accident

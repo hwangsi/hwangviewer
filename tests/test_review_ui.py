@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    from PyQt6.QtCore import QPoint, QPointF, Qt
+    from PyQt6.QtCore import QPoint, QPointF, Qt, QTimer
     from PyQt6.QtGui import QFontDatabase, QWheelEvent
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox
@@ -166,6 +166,39 @@ class ReviewTests(unittest.TestCase):
 
     def text(self, key):
         return hv_library_ui.STRINGS['en'][key]
+
+    def ask(self, dlg, answer):
+        """Press the button that adds them, and answer the question about clips
+        that were not watched to the end -> its text, or None if there was none.
+        answer: the text of a button, a key, or 0: the question goes away by itself."""
+        asked, since = [], time.time()
+
+        def reply():
+            box = self.app.activeModalWidget()
+            if not isinstance(box, QMessageBox):
+                return
+            if box.text() not in asked:
+                asked.append(box.text())
+                self.assertFalse(dlg._timer.isActive())     # nothing goes on behind it
+                if isinstance(answer, str):
+                    next(b for b in box.buttons() if b.text() == answer).click()
+                elif answer == 0:
+                    box.done(0)
+                elif answer:
+                    QTest.keyClick(box, answer)             # (Esc takes 0.1 s on a Mac)
+            elif time.time() - since > 5:                   # not expected, or the key does nothing
+                asked.append('still there')
+                box.done(0)
+        timer = QTimer()
+        timer.timeout.connect(reply)
+        timer.start(20)
+        dlg.ok.click()
+        timer.stop()
+        self.assertLess(len(asked), 2)
+        return asked[0] if asked else None
+
+    def mark(self, dlg, item):
+        return dlg.list.item(dlg._rows.index(item)).text()[0]
 
     # ── the whole way ──
     def test_only_images_that_were_looked_at_go_in(self):
@@ -404,6 +437,118 @@ class ReviewTests(unittest.TestCase):
         dlg.accept()
         self.wait()
         self.assertEqual(self.copies()[1].NumberOfFrames, 12)
+
+    def test_clips_are_watched_to_the_end(self):
+        slow = dict(frames=9, tags={'CineRate': 1})
+        dlg = self.add(self.study('us', {}, slow, {}, slow, slow))
+        still, first, _third, second, refused = dlg.items
+        self.shown(dlg)
+        self.assertEqual((self.mark(dlg, still), dlg.rest.isHidden()), ('✓', True))
+        self.assertNotIn('watched', dlg.count.text())
+
+        def look_at(item, *frames):
+            QTest.keyClick(dlg.list, Qt.Key.Key_S)
+            self.assertFalse(dlg._playing)
+            for k in frames:
+                dlg.slider.setValue(k)
+                self.pump_until(lambda: k in item.shown)
+        self.down(dlg)
+        look_at(first, 1, 2, 6)
+        self.assertEqual((self.mark(dlg, first), first.unseen, first.start()), ('◐', 5, 3))
+        self.assertEqual((dlg.rest.isHidden(), dlg.rest.text()), (False, self.text('lib_rv_rest').format(n=5)))
+        self.assertIn(self.text('lib_rv_count_part').format(n=1), dlg.count.text())
+        self.down(dlg)
+        self.down(dlg)
+        look_at(second, *range(1, 8))                       # all but the last
+        self.down(dlg)
+        QTest.keyClick(dlg.list, Qt.Key.Key_X)              # one that does not go in
+        self.assertEqual((self.mark(dlg, refused), refused.in_part()), ('✕', False))
+        self.assertIn(self.text('lib_rv_count_part').format(n=2), dlg.count.text())
+        question = self.text('lib_rv_part').format(n=2, frames=6)
+        real, reads = hva.erased_picture, threading.Event()
+        self.addCleanup(reads.set)
+
+        def later(*args):
+            reads.wait(20)
+            return real(*args)
+        dlg._pictures.clear()
+        dlg._get_executor = None
+        with mock.patch.object(hva, 'erased_picture', later):       # so that nothing more is seen meanwhile
+            for answer in (Qt.Key.Key_Escape, Qt.Key.Key_Return, self.text('lib_rv_part_look'), 0):
+                dlg.list.setCurrentRow(1)
+                self.assertEqual(self.ask(dlg, answer), question)
+                self.assertTrue(dlg.isVisible())            # goes on where nobody has looked
+                self.assertEqual((dlg.item, dlg._frame, dlg._playing), (first, 3, True))
+                self.assertEqual(self.ask(dlg, answer), question)       # (from the same clip, too)
+                self.assertEqual((dlg.item, dlg._frame, dlg._playing), (first, 3, True))
+            reads.set()
+        first.rate = 100
+        dlg._timer.stop()
+        self.pump_until(lambda: not first.unseen)
+        self.assertEqual((self.mark(dlg, first), dlg.rest.text()), ('✓', ''))
+        dlg.list.setCurrentRow(dlg._rows.index(second))     # goes on by itself, too
+        self.assertEqual(dlg._frame, 8)
+        dlg.list.setCurrentRow(dlg._rows.index(first))
+        self.assertEqual(dlg._frame, 0)                     # this one was looked at: from the start
+        dlg.list.setCurrentRow(dlg._rows.index(second))
+        self.pump_until(lambda: not second.unseen)
+        self.assertNotIn('watched', dlg.count.text())
+        self.assertIsNone(self.ask(dlg, None))
+        self.wait()
+        copies = self.copies()
+        self.assertEqual(sorted(copies), [1, 2, 3, 4])
+        self.assertEqual({ds.DeidentificationMethod[-1] for ds in copies.values()},
+                         {'Screen around the image erased, result looked at'})
+
+    def test_a_clip_can_go_in_without_being_watched_to_the_end(self):
+        dlg = self.add(self.study('us', dict(frames=9, tags={'CineRate': 1})))
+        self.shown(dlg)
+        self.assertIn('(', self.ask(dlg, self.text('lib_rv_part_add')))
+        self.assertFalse(dlg.isVisible())
+        self.wait()
+        ds = self.copies()[1]
+        self.assertEqual(ds.NumberOfFrames, 9)
+        self.assertEqual(ds.DeidentificationMethod[-1], 'Screen around the image erased, result looked at in part')
+        self.assertLessEqual(max(map(len, ds.DeidentificationMethod)), 64)
+
+    def test_dark_text_can_be_made_brighter(self):
+        """On the screen only, and nothing that is not black stays black."""
+        def dim(rows=120, columns=160):
+            img = np.zeros((rows, columns, 3), np.uint8)
+            img[40:50, 40:60] = 1
+            img[60:70, 40:60] = (0, 3, 0)
+            img[80:90, 40:60] = 255
+            return img
+        with mock.patch('make_dicom.us_frame', lambda _k, *size: dim(*size)):
+            uid = self.study('us', dict(colour='MONOCHROME2'), dict(colour='RGB', frames=3, tags={'CineRate': 100}))
+        dlg = self.add(uid)
+        self.shown(dlg)
+        at = lambda x, y: dlg.canvas.image.pixelColor(x, y).getRgb()[:3]
+        self.assertEqual((at(30, 40), at(45, 45), at(45, 85)), ((0, 0, 0), (1, 1, 1), (255, 255, 255)))
+        before = dict(dlg.items[0].shown)
+        QTest.keyClick(dlg.list, Qt.Key.Key_B)
+        self.assertTrue(dlg.bright.isChecked())
+        self.assertEqual((at(30, 40), at(45, 45), at(45, 85)), ((0, 0, 0), (40, 40, 40), (255, 255, 255)))
+        self.assertEqual(at(10, 10), (0, 0, 0))             # erased
+        self.assertEqual(dlg.items[0].shown, before)
+        self.down(dlg)                                      # and so are the others, until it is pressed again
+        self.pump_until(lambda: not dlg.items[1].unseen)
+        self.assertEqual((at(30, 40), at(45, 45)), ((0, 0, 0), (40, 40, 40)))
+        r, g, b = at(45, 65)
+        self.assertEqual((r, b), (0, 0))
+        self.assertGreater(g, 40)
+        dlg.bright.click()
+        self.assertEqual(at(45, 65), (0, 3, 0))
+        dlg.bright.click()
+        self.assertIsNone(self.ask(dlg, None))
+        self.wait()
+        self.assertEqual(self.warnings, [])
+        copies = self.copies()
+        np.testing.assert_array_equal(copies[1].pixel_array[30:100, 20:140], dim()[30:100, 20:140, 0])
+        np.testing.assert_array_equal(copies[2].pixel_array[1][30:100, 20:140], dim()[30:100, 20:140])
+        lifted = hv_review_ui._BRIGHTER.astype(int)
+        self.assertTrue((np.diff(lifted) >= 0).all())       # what is brighter stays brighter
+        self.assertTrue((lifted >= np.arange(256)).all())
 
     def test_what_is_not_on_the_screen_yet_does_not_count(self):
         uid = self.study('us', dict(frames=6, tags={'CineRate': 100}), {})

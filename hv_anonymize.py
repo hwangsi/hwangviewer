@@ -522,7 +522,8 @@ def _erase(ds, path, look, syntax, stop):
     kind = _texts(ds, 0x00080008)
     ds.ImageType = ['DERIVED', *(kind[1:] or ['PRIMARY'])]
     ds.BurnedInAnnotation = 'NO'
-    ds.DeidentificationMethod = [*ds.DeidentificationMethod, 'Screen around the image erased, result looked at']
+    ds.DeidentificationMethod = [*ds.DeidentificationMethod, 'Screen around the image erased, result looked at' + (
+        '' if all(k in shown for k in range(len(images))) else ' in part')]
     ds.DeidentificationMethodCodeSequence.append(_code_item('113101', 'Clean Pixel Data Option'))
 
 
