@@ -170,7 +170,7 @@ class ReviewDialog(QDialog):
         self._tr = tr
         self.items = [Item(about) for about in items]
         self._get_executor = get_executor
-        self._threads = ThreadPoolExecutor(2)          # where there are no workers
+        self._threads = ThreadPoolExecutor(2)          # what is quick to decode, or all without workers
         self._jobs = {}                                # (item, frame) -> future that is wanted
         self._reads = set()                            # all that have not ended
         self._over = False
@@ -383,8 +383,10 @@ class ReviewDialog(QDialog):
         self.ok.setEnabled(going > 0)
 
     # ── pictures ──────────────────────────────────────────────
-    def _submit(self, work, *args):
-        if self._get_executor is not None:
+    def _submit(self, quick, work, *args):
+        """quick: not worth a worker.  They have no Qt, and decode the usual JPEG
+        so slowly that a clip of it does not keep up (see hv_jpeg)."""
+        if self._get_executor is not None and not quick:
             try:
                 return self._get_executor().submit(work, *args)
             except Exception:                    # no workers, or one has died
@@ -415,7 +417,8 @@ class ReviewDialog(QDialog):
         key = id(item), frame
         if key in self._jobs:
             return
-        fut = self._jobs[key] = self._submit(work, *args)
+        quick = frame is not None and not item.about['slow']      # (a long header takes its time)
+        fut = self._jobs[key] = self._submit(quick, work, *args)
         self._reads.add(fut)
         fut.add_done_callback(self._reads.discard)
 

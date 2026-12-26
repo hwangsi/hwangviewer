@@ -19,13 +19,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
     from PyQt6.QtCore import QPoint, QPointF, Qt
-    from PyQt6.QtGui import QWheelEvent
+    from PyQt6.QtGui import QFontDatabase, QWheelEvent
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox
     import hv_library_ui
     import hv_review_ui
     from hv_library_ui import LibraryPage, _LeftOutDialog
     from hv_review_ui import ReviewDialog
+    from test_jpeg import jpeg
     HAVE_QT = True
 except ImportError:
     HAVE_QT = False
@@ -35,7 +36,9 @@ import hv_dicom as hvd                              # noqa: E402
 from hv_library import Library                      # noqa: E402
 from make_dicom import region, write_study, write_us      # noqa: E402
 import pydicom                                      # noqa: E402
-from pydicom.uid import generate_uid                # noqa: E402
+from pydicom.uid import RLELossless, generate_uid   # noqa: E402
+
+SLOW = {'compress': RLELossless}                    # to decode: work for the worker processes
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
@@ -455,7 +458,7 @@ class ReviewTests(unittest.TestCase):
                 fut.set_exception(BrokenProcessPool('killed'))
                 return fut
         pool = Dying()
-        dlg = self.add(self.study('us', {}))
+        dlg = self.add(self.study('us', SLOW))
         self.shown(dlg)
         dlg._get_executor = lambda: pool
         dlg._pictures.clear()
@@ -467,7 +470,7 @@ class ReviewTests(unittest.TestCase):
     def test_going_through_them_fast_keeps_the_workers(self):
         """Reads that are called back because nobody wants them any more are no
         sign that the workers are gone."""
-        dlg = self.add(self.study('us', *[{}] * 8))
+        dlg = self.add(self.study('us', *[SLOW] * 8))
         self.shown(dlg)
         waiting = []
 
@@ -492,7 +495,7 @@ class ReviewTests(unittest.TestCase):
                 fut = Future()
                 fut.set_result(work(*args))
                 return fut
-        dlg = self.add(self.study('us', {}, dict(frames=4)))
+        dlg = self.add(self.study('us', SLOW, dict(frames=4, **SLOW)))
         self.shown(dlg)
         dlg._get_executor = Quick
         dlg._pictures.clear()
@@ -509,7 +512,7 @@ class ReviewTests(unittest.TestCase):
             def submit(self, *_args):
                 waiting.append(Future())
                 return waiting[-1]
-        dlg = self.add(self.study('us', {}))
+        dlg = self.add(self.study('us', SLOW))
         self.shown(dlg)
         dlg._get_executor = Idle
         dlg._pictures.clear()
@@ -533,7 +536,7 @@ class ReviewTests(unittest.TestCase):
         pool.shutdown()
         asked = mock.Mock(return_value=pool)
         with mock.patch.object(self.page.copier, '_get_executor', asked):
-            dlg = self.add(self.study('us', {}))
+            dlg = self.add(self.study('us', SLOW))
             self.shown(dlg)
         self.assertTrue(asked.called)
 
@@ -545,12 +548,39 @@ class ReviewTests(unittest.TestCase):
                 given.add((work.__module__, work.__name__))
                 return super().submit(work, *args)
         with Pool(1) as pool, mock.patch.object(self.page.copier, '_get_executor', lambda: pool):
-            dlg = self.add(self.study('us', dict(frames=3), {}))
+            dlg = self.add(self.study('us', dict(frames=3, **SLOW), {}))
             self.shown(dlg)
             self.assertEqual({w for w in given if w[0] == 'hv_review_ui'}, set())
             self.assertIn(('hv_anonymize', 'frames_of_file'), given)
             self.assertIn(('hv_anonymize', 'erased_picture'), given)
             dlg.reject()
+
+    def test_who_decodes(self):
+        """The usual JPEG and uncompressed images: this process, where Qt does it.
+        The workers would take five times as long, too long for a clip.  They get
+        what takes long anyway, and the header, which can be a long one."""
+        for how, by_workers in ((dict(compress=jpeg, colour='YBR_FULL_422'), False), ({}, False), (SLOW, True)):
+            with self.subTest(how):
+                given = []
+
+                class Pool(ThreadPoolExecutor):
+                    def submit(self, work, *args):
+                        given.append(work.__name__)
+                        return super().submit(work, *args)
+                folder = f'us{len(self.messages)}'
+                with Pool(1) as pool, mock.patch.object(self.page.copier, '_get_executor', lambda: pool):
+                    dlg = self.add(self.study(folder, dict(frames=9, tags={'CineRate': 100}, **how), how), name=folder)
+                    given.clear()                            # (the scan and the first round)
+                    dlg._pictures.clear()
+                    for i in dlg.items:
+                        i.source = None
+                    dlg._refresh()
+                    self.pump_until(lambda: dlg._frame > 5)
+                    self.down(dlg)
+                    self.assertEqual('erased_picture' in given, by_workers)
+                    self.assertIn('frames_of_file', given)
+                    dlg.done(0)
+                    self.wait()
 
     def test_the_pictures_do_not_pile_up(self):
         with mock.patch.object(hv_review_ui, '_KEPT_BYTES', 160 * 120 * 3 * 9):
@@ -564,7 +594,9 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(dlg._timer.timerType(), Qt.TimerType.PreciseTimer)    # on Windows 21 frames/s, not 30
 
     def test_the_lines_of_the_list_fit(self):
-        about = {'keep': ((20, 30, 140, 100),), 'stamp': None, 'rows': 120, 'columns': 160, 'white': 255, 'series': 's',
+        if not QFontDatabase.families():
+            self.skipTest("no fonts (Qt's offscreen platform on Windows): every letter is a wide box")
+        about = {'keep': ((20, 30, 140, 100),), 'stamp': None, 'rows': 120, 'columns': 160, 'white': 255, 'slow': False, 'series': 's',
                  'plan': {}, 'file': {'path': os.path.join(self.tmp, 'gone.dcm')}}
         for lang, strings in hv_library_ui.STRINGS.items():
             with self.subTest(lang):

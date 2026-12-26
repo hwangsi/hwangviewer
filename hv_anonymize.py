@@ -462,7 +462,8 @@ def _stamp(path):
 
 def _about_review(ds, path):
     return {'keep': image_regions(ds), 'stamp': _stamp(path), 'frames': hvd.frame_count(ds),
-            'rows': int(ds.Rows), 'columns': int(ds.Columns), 'white': _white(ds)}
+            'rows': int(ds.Rows), 'columns': int(ds.Columns), 'white': _white(ds),
+            'slow': hvd.is_slow(ds)}
 
 
 class _Stopped(Exception):
