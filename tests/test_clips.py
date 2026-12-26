@@ -484,7 +484,7 @@ class ClipTests(unittest.TestCase):
             self.assertEqual(arr.shape == (4, 4), waits)
 
     def test_the_viewer_decodes_jpeg_with_qt(self):
-        self.assertEqual(get_decoder(JPEGBaseline8Bit).available_plugins, ('hv_jpeg',))
+        self.assertEqual(get_decoder(JPEGBaseline8Bit).available_plugins, ('hv_jpeg', 'pylibjpeg'))
 
     def test_slow_drawing_leaves_frames_out_and_keeps_the_speed(self):
         panel = self.clip(rate=100, frames=30)

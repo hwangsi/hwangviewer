@@ -39,7 +39,7 @@ v4.8.1 (2026-12-26) — 초음파 익명화 사본(영상 바깥을 지우고 �
 1단계(헤더 스캔)가 성공한 뒤에야 들어갈 탭을 정하고 화면을 바꾼다 — 그때까지 사용자는 보던 화면을 그대로 본다. `source`가 이미 열린 탭과 같고 파일 수도 같으면 다시 읽지 않고 그 탭으로 간다.
 라이브러리에서 스터디를 열 때는 색인이 준 파일 목록으로 `_load_candidates`를 바로 부른다 (0단계 없음).
 
-### 0단계 — 후보 파일 수집 (`_collect_dicom_candidates`, hv_dicom.py:486)
+### 0단계 — 후보 파일 수집 (`_collect_dicom_candidates`, hv_dicom.py:496)
 - `os.walk` 한 번으로 수집, 확장자는 대소문자 무시 비교
   - 예전 `rglob("*.dcm") + rglob("*.DCM")`는 Windows(대소문자 무시 glob)에서 모든 파일을 두 번 잡았음 → 스캔 2배 + 슬라이스 중복
 - `.dcm`이 있으면 `.dcm`만, 없으면 `_NON_DICOM_EXTS`/`_NON_DICOM_NAMES`(exe, dll, inf, html, DICOMDIR 등)를 뺀 전체
@@ -56,7 +56,7 @@ v4.8.1 (2026-12-26) — 초음파 익명화 사본(영상 바깥을 지우고 �
 - SeriesInstanceUID 기준 그룹핑 + InstanceNumber 정렬, 다중 프레임 파일은 `images_of()`로 프레임마다 한 항목으로 펼친다 (아래 "다중 프레임과 클립")
 
 ### 3단계 — 썸네일 생성 (`_make_thumbnails`, line 5289) ✅ 병렬
-- 워커 풀에서 `_thumbnail()`(hv_dicom.py:390)이 가운데 영상(클립이면 가운데 프레임)을 디코딩해 `(폭, 높이, bytes)` 반환. 컬러면 화소당 3바이트, 아니면 1바이트
+- 워커 풀에서 `_thumbnail()`(hv_dicom.py:400)이 가운데 영상(클립이면 가운데 프레임)을 디코딩해 `(폭, 높이, bytes)` 반환. 컬러면 화소당 3바이트, 아니면 1바이트
 - QPixmap 변환(`_thumb_pixmap`, `hv_library_ui.as_image`)만 메인 스레드
 
 ### 4단계 — 패널 로드
@@ -87,6 +87,7 @@ v4.8.1 (2026-12-26) — 초음파 익명화 사본(영상 바깥을 지우고 �
 - **JPEG (`hv_jpeg.py`)**: 뷰어 프로세스에서는 pydicom의 JPEG Baseline/Extended 해독기를 `decode_frame`으로 바꿔 끼운다 (`DicomViewer.__init__` → `install()`). pylibjpeg는 노트북에서 1280×1024 한 장에 0.1초가 걸리고 그동안 GIL을 잡고 있다
   - Qt(libjpeg-turbo)는 색을 스스로 정한다. 그래서 `_look_at`으로 파일의 표시(JFIF, Adobe)를 읽어 pydicom의 판정과 같을 때만 맡긴다. 표시가 없는 RGB는 Adobe 표시를 끼워 넣어 알려 준다. 서로 어긋나는 파일, 12비트, 잘린 파일은 pylibjpeg로 간다 — 잘린 파일을 Qt에 주면 나머지를 회색으로 채우고 성공했다고 한다
   - 값은 pylibjpeg와 조금 다르다: 대개 3 이하(반올림)이고, 색을 줄여 저장한 컬러(4:2:2, 4:2:0)는 색 경계에서 수십까지 다르다(줄인 색을 되살리는 계산이 다르다). 위치와 밝기는 거의 같다. 워커에서 만드는 NIfTI와 첫 썸네일은 pylibjpeg의 값이다
+  - 손상된 JPEG에서는 두 해독기의 그림이 전혀 다를 수 있다. 어느 프로세스에서 읽든 같아야 하는 것은 `_read_pixel_array(…, without_qt=True)`로 읽는다 (익명화의 `_stored`). `install()`은 pylibjpeg를 지우지 않고 `hv_jpeg` 뒤에 둔다
   - Pillow가 깔린 환경에서는 pydicom이 Pillow의 해독기를 먼저 쓴다: `hv_jpeg`가 쓰이지 않고 그 시험들이 실패한다. 배포본에는 Pillow가 없다
 - MPEG-2, H.264, H.265는 디코더가 없다 (`is_video` → 패널에 `panel_video`). 그 밖에 읽지 못한 영상은 `panel_unreadable`
 
@@ -169,7 +170,7 @@ v4.8.1 (2026-12-26) — 초음파 익명화 사본(영상 바깥을 지우고 �
 | `_FieldsForm` | hv_library_ui.py:2415 | 연구·교육 컬렉션의 입력 칸 (오른쪽, 상세 아래) |
 | `_LeftOutDialog` | hv_library_ui.py:2947 | 익명화 사본이나 내보내기에서 빠진 영상, 옮기지 않은 입력 칸의 목록 |
 | `_StudyModel` / `_StudyProxy` | hv_library_ui.py:2116 / 2249 | 스터디 표 모델, 검색·기간·모달리티·보기 필터와 정렬 |
-| `ReviewDialog` / `Item` / `_Canvas` | hv_review_ui.py:163 / 42 / 62 | 초음파 확인 창 / 확인하는 영상 하나 / 끌어서 지우는 그림 |
+| `ReviewDialog` / `Item` / `_Canvas` | hv_review_ui.py:168 / 42 / 67 | 초음파 확인 창 / 확인하는 영상 하나 / 끌어서 지우는 그림 |
 | `LibraryPage` | hv_library_ui.py:2998 | 라이브러리 화면 (소스 트리, 검색, 스터디 표, 시리즈 썸네일, 상세) |
 
 ## 주요 함수 위치
@@ -177,13 +178,13 @@ v4.8.1 (2026-12-26) — 초음파 익명화 사본(영상 바깥을 지우고 �
 | 함수 | 위치 | 역할 |
 |------|------|------|
 | `_read_dicom_header()` / `_read_dicom_headers()` | hv_dicom.py:72 / 87 | 워커용 헤더 읽기 (단건 / 배치) |
-| `_read_pixel_array()` | hv_dicom.py:331 | 영상이나 프레임 하나의 화소: float32 회색 또는 uint8 RGB (패널, prefetch, 썸네일 공용) |
-| `_thumbnail()` | hv_dicom.py:390 | 썸네일용 bytes, 회색 또는 RGB (워커) |
+| `_read_pixel_array()` | hv_dicom.py:338 | 영상이나 프레임 하나의 화소: float32 회색 또는 uint8 RGB (패널, prefetch, 썸네일 공용) |
+| `_thumbnail()` | hv_dicom.py:400 | 썸네일용 bytes, 회색 또는 RGB (워커) |
 | `images_of()` / `_frames_of()` / `image_starts()` / `image_key()` | hv_dicom.py:191 / 200 / 222 / 227 | 파일 하나를 넘겨 볼 항목들로 / 프레임별 헤더 / 영상이 시작하는 자리 / 영상 하나를 가리키는 키 |
-| `_read_frame()` / `windowed()` | hv_dicom.py:287 / 379 | 프레임 하나만 읽기 / W/L을 적용한 화면 값 |
-| `scale_between()` | hv_dicom.py:419 | 두 점 사이에서 통하는 mm/화소, 모르면 (None, None) |
-| `_collect_dicom_candidates()` | hv_dicom.py:486 | 후보 파일 수집 |
-| `_tag()` / `_fmt_date()` | hv_dicom.py:555 / 579 | 태그 값 → 표시용 문자열 (한글 인코딩 처리) |
+| `_read_frame()` / `windowed()` | hv_dicom.py:293 / 389 | 프레임 하나만 읽기 / W/L을 적용한 화면 값 |
+| `scale_between()` | hv_dicom.py:429 | 두 점 사이에서 통하는 mm/화소, 모르면 (None, None) |
+| `_collect_dicom_candidates()` | hv_dicom.py:496 | 후보 파일 수집 |
+| `_tag()` / `_fmt_date()` | hv_dicom.py:565 / 589 | 태그 값 → 표시용 문자열 (한글 인코딩 처리) |
 | `_get_pool()` / `_ensure_pool_warm()` / `_trim_idle_pool()` | 83~ | 워커 풀 생성 / 미리 띄우기 / 유휴 종료 |
 | `_discard_pool_if()` | 135 | 라이브러리 스캐너가 쓰던 풀이 깨졌을 때만 버림 |
 | `_app_data_dir()` / `_local_data_dir()` | 168 / 179 | 설정·로그 폴더 / 색인·썸네일 폴더 |
@@ -218,11 +219,11 @@ v4.8.1 (2026-12-26) — 초음파 익명화 사본(영상 바깥을 지우고 �
 | `Library.filters()` / `save_filter()` / `_filters_moved()` | hv_library.py:1293 / 1314 / 1343 | 저장된 필터 읽기 / 저장 / 폴더가 옮겨졌을 때 경로 고치기 |
 | `export()` / `copy_files()` / `write_directory()` | hv_export.py:94 / 291 / 386 | 내보내기 전체 / DICOM 워커 작업 하나 / DICOMDIR 쓰기 |
 | `convert_series()` / `_arrange()` / `_step()` / `_volumes()` | hv_nifti.py:597 / 358 / 306 / 335 | NIfTI 워커 작업 하나 / 영상을 볼륨으로 나누기 / 간격 확인 / 같은 자리의 여러 영상 나누기 |
-| `anonymize_files()` / `anonymize_studies()` | hv_anonymize.py:1095 / 1114 | 워커 작업 하나 / 복사 작업 전체 |
-| `image_regions()` / `erased_frame()` / `_erase()` / `_is_black()` | hv_anonymize.py:345 / 404 / 479 / 515 | 초음파 영상의 영역 / 지운 화소(화면과 사본 공용) / 데이터셋의 화소 바꾸기 / 쓴 파일 확인 |
+| `anonymize_files()` / `anonymize_studies()` | hv_anonymize.py:1109 / 1128 | 워커 작업 하나 / 복사 작업 전체 |
+| `image_regions()` / `erased_frame()` / `_erase()` / `_is_black()` | hv_anonymize.py:345 / 406 / 485 / 529 | 초음파 영상의 영역 / 지운 화소(화면과 사본 공용) / 데이터셋의 화소 바꾸기 / 쓴 파일 확인 |
 | `LibraryPage._review()` / `_add_reviewed()` | hv_library_ui.py:4681 / 4701 | 확인 창 띄우기 / 확인한 영상 복사 |
 | `Library._carry_fields()` / `text_identifiers()` / `found_in_text()` | hv_library.py:1684 / hv_anonymize.py:495 / 565 | 적어 둔 내용을 익명화 사본으로 옮기기 / 글에서 찾을 이름·번호·날짜 / 글 검사 |
-| `why_not()` / `anonymize()` / `_passes()` | hv_anonymize.py:365 / 940 / 979 | 빼야 할 영상인지 / 데이터셋 익명화 / 쓴 파일 다시 검사 |
+| `why_not()` / `anonymize()` / `_passes()` | hv_anonymize.py:365 / 954 / 993 | 빼야 할 영상인지 / 데이터셋 익명화 / 쓴 파일 다시 검사 |
 | `LibraryPage.save_linking_table()` / `save_list()` / `_save_table()` | hv_library_ui.py:4967 / 4989 / 4937 | 연결표 / 검사 목록 저장 (`.xlsx` 또는 CSV) / 둘이 같이 쓰는 파일 쓰기 |
 | `LibraryPage.hide_diagnoses()` / `_cover()` / `hides_diagnosis()` | hv_library_ui.py:3736 / 3750 / 3730 | 진단 가리기 켜고 끄기 / 고른 검사의 칸 가리기 / 뷰어가 묻는 것 |
 | `ViewerGrid.hide_diagnosis()` | 4090 | 그 탭의 오버레이에서 검사명 빼기 |
@@ -359,12 +360,12 @@ v4.8.1 (2026-12-26) — 초음파 익명화 사본(영상 바깥을 지우고 �
 ### 초음파 익명화 사본 (v4.8.1; `hv_anonymize.py`의 Pictures of an ultrasound screen, `hv_review_ui.py`)
 - 초음파 영상은 이름이 찍힌 화면 그림이다. `image_regions`(파일의 `SequenceOfUltrasoundRegions`)가 준 사각형 밖을 검게 지우고, **사람이 결과를 본 영상만** 넣는다. **보지 않은 초음파가 들어가는 길을 만들지 말 것**
 - 복사는 두 번 돈다. 첫 번째: `why_not`이 `REVIEW`를 주면 워커는 쓰지 않고 `_about_review`(지울 영역, 파일의 크기와 수정 시각, 프레임 수)를 돌려주고, 이것이 `res['review']`에 모인다. CT·MR은 이때 들어간다. `LibraryPage._review`가 창을 띄우고, `_add_reviewed`가 확인한 것만으로 계획(`copy_plan`)을 **새로 만들어** 두 번째 복사를 한다. 확인하는 사이에 번호가 다른 환자에게 갔을 수 있기 때문이다. 두 번의 결과는 합쳐서 끝에 한 번만 알린다 (`enqueue(…, before)`, `_together`). 첫 번째가 중지나 오류로 끝났으면 창을 띄우지 않는다. 마지막 묶음 도중의 중지도 중지다: 확인할 것이 남아 있으면 `cancelled`로 끝낸다. 확인하는 사이에 원본이 옮겨지고 그 폴더를 다시 읽었으면 새 계획에 그 영상이 없다. 확인했는데 계획에 없는 것은 실패로 센다
-- **화면에 보이는 것과 쓰는 것은 같은 함수(`erased_frame`)와 같은 사각형에서 나온다.** 한쪽만 고치지 말 것. 두 번째 복사 때 파일이나 영역이 확인했을 때와 다르면 실패로 센다. 쓴 파일은 다시 풀어 밖이 검은지 본다(`_is_black`; 클립은 세 프레임). 둘 다 헤더의 rescale을 적용하지 않은 값(`_stored`)을 본다: 적용하면 검은 0이 0이 아닐 수 있다
+- **화면에 보이는 것과 쓰는 것은 같은 함수(`erased_frame`)와 같은 사각형에서 나온다.** 한쪽만 고치지 말 것. 두 번째 복사 때 파일이나 영역이 확인했을 때와 다르면 실패로 센다. 화면에 나온 프레임마다 `_digest`(손으로 지우기 전, 밝히기 전의 화소)를 `Item.shown`에 적어 두었다가 `_erase`가 쓰기 직전에 대조한다. 하나라도 다르거나, 화면에 나온 프레임이 하나도 없으면 실패로 센다. 쓴 파일은 다시 풀어 밖이 검은지 본다(`_is_black`; 클립은 세 프레임). 둘 다 헤더의 rescale을 적용하지 않은 값(`_stored`)을 본다: 적용하면 검은 0이 0이 아닐 수 있다
 - 확인 창의 밝기: 저장된 값 그대로 보인다. 다만 회색 영상에서 파일의 W/L이 더 밝게 보이라고 하면 그만큼 밝힌다(`_white`, `erased_picture`). 값이 0~15뿐인 영상이 검게 나와 글자를 놓치는 일을 막으려는 것이다. W/L을 그대로 적용하지 않는 것은 잘려 나간 밝기에 글자가 숨을 수 있기 때문이다. 쓰는 화소는 바뀌지 않는다
 - 영역이 없거나, 하나라도 영상 밖으로 나가거나, 그래픽(5)뿐이면 `regions`로 뺀다. 영역이 화면 거의 전부(97%)면 지운 것이 없으므로 창에 주의 문구가 나온다(`_hardly_erased`)
 - 압축은 openjpeg의 `encode_buffer`로 JPEG 2000 무손실. pydicom의 인코더를 거치지 않는 것은 spec에 숨은 import를 늘리지 않으려는 것이다. 색은 RGB로 풀어 `YBR_RCT`로 쓴다. 원본이 손실 압축이었으면 `LossyImageCompression`을 `01`로 남긴다
 - 두 번째 복사는 파일 하나씩, 워커의 절반으로 한다(`run`의 `long`). 클립 하나에 수십 초가 걸리므로 중지는 파일로 알리고 그동안 풀이 꺼지지 않게 한다: `_watched` (내보내기와 같이 쓴다)
-- 확인 창: `Item.seen`은 그림이 실제로 화면에 나왔을 때만 켜진다(클립은 첫 프레임). 그림은 `is_slow`(파일마다 `about['slow']`)이면 워커가, 아니면 이 프로세스의 스레드가 만든다: 워커에는 Qt가 없어 보통 JPEG가 노트북에서 한 장에 57 ms 걸리고(여기서는 10 ms) 긴 클립이 느려진다. 그래서 JPEG는 보이는 값과 쓰는 값이 위의 JPEG 항목만큼 다를 수 있다. **손상된 JPEG는 보이는 것과 다르게 쓰일 수 있다**: 쓰지 못하거나(실패로 센다) 깨진 곳을 채우는 무늬가 다르다. progressive의 첫 스캔이 깨진 합성 파일에서는 확인 창에서 흰 띠에 가린 글자가 사본에 어둡게 남았고, W/L을 조이면 읽혔다. baseline에서는 그런 경우를 찾지 못했다. 지금은 깨져 보이는 영상을 빼라고 README에 적어 두었고, 코드로 막는 것은 v4.9에서 한다(로드맵). 헤더는 언제나 워커가 읽는다(긴 클립은 몇 초). 워커가 없거나 죽으면 모두 스레드가 한다. 워커에 맡기는 함수는 `hv_anonymize`에 둘 것 (`hv_review_ui`에 두면 워커가 Qt를 불러온다). 닫을 때 아직 읽는 중인 것은 `reading()`으로 `_thumb_jobs`에 넘긴다. 키는 목록이 아니라 `QShortcut`이 받는다. Enter로는 넣지 않는다. 재생 타이머는 `PreciseTimer`여야 한다 (기본 타이머는 Windows에서 초당 30장이 21장이 된다)
+- 확인 창: `Item.seen`은 그림이 실제로 화면에 나왔을 때만 켜진다(클립은 첫 프레임). 그림과 헤더는 워커가 읽고, 워커가 없거나 죽으면 이 프로세스의 스레드가 읽는다. **어느 쪽이든 사본을 쓸 때와 같은 해독기(pylibjpeg)여야 한다. 빠르다고 여기서 Qt로 풀지 말 것**: 그렇게 했을 때, 첫 스캔이 깨진 progressive JPEG에서 확인 창에는 흰 띠에 가려 보이지 않던 글자가 사본에 남았다. (지금은 창에도 사본과 똑같이 나오지만, 그런 글자는 아주 어두워 놓치기 쉽다. 손상된 파일을 확실히 알아볼 방법은 없어서 README에 깨져 보이는 영상은 빼라고 적었다) Qt를 쓰지 않으므로 1024×768 JPEG 한 장에 노트북에서 약 50 ms가 걸린다. 워커 8개로 초당 40~98장, 배터리(EcoQoS 흉내)로는 초당 17~25장이라 그때는 큰 클립이 느리게 재생된다. 색 변환을 표로 바꾸거나 더 많이 미리 읽어도 빨라지지 않는다. 워커에 맡기는 함수는 `hv_anonymize`에 둘 것 (`hv_review_ui`에 두면 워커가 Qt를 불러온다). 닫을 때 아직 읽는 중인 것은 `reading()`으로 `_thumb_jobs`에 넘긴다. 키는 목록이 아니라 `QShortcut`이 받는다. Enter로는 넣지 않는다. 재생 타이머는 `PreciseTimer`여야 한다 (기본 타이머는 Windows에서 초당 30장이 21장이 된다)
 
 ### 저장된 필터
 - `meta`의 `filters`(JSON 목록): 이름, 보기, 검색어, 기간(일 수), 종류. 보기가 폴더면 **경로**로 저장한다 (root id는 다시 쓰인다). 그 폴더가 등록돼 있지 않으면 `view`가 None이고 화면에 나오지 않지만 지우지는 않는다. 색인 위치 이동(`_follow_moved_roots`)과 가져오기(`_merge_filters`)는 `_filters_moved`로 경로를 고친다

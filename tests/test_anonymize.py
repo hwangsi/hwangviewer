@@ -27,6 +27,14 @@ SECRET = b'k' * 32
 STUDY, SERIES = '1.2.410.200001.1.1', '1.2.410.200001.1.2'
 
 
+def look_at(about, path):
+    """What the review screen hands on when every frame was on the screen."""
+    images = hvd.images_of(*hvd._read_dicom_header(path))
+    pictures = [hva.erased_picture(hvd._pixel_args(i), about['keep']) for i in images]
+    return {'keep': about['keep'], 'stamp': about['stamp'], 'black': (),
+            'shown': {k: p and p[3] for k, p in enumerate(pictures)}}
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix='hv-anon-')
@@ -603,7 +611,7 @@ class Ultrasound(Case):
         look = self.run_one(path)
         self.assertIsInstance(look, dict, look)
         self.assertEqual(self.written(), [])
-        look = {'keep': look['keep'], 'stamp': look['stamp'], 'black': (), **reviewed}
+        look = {**look_at(look, path), **reviewed}
         what = self.run_one(path, reviewed={path: look})
         return what, [self.pictures(p) for p in self.written()]
 
@@ -671,8 +679,11 @@ class Ultrasound(Case):
         black = ((30, 35, 90, 60),)
         _what, (after,) = self.go(path, black=black)
         for image, written in zip(hvd.images_of(*hvd._read_dicom_header(path)), after):
-            w, h, data = hva.erased_picture(hvd._pixel_args(image), look['keep'], black)
-            np.testing.assert_array_equal(np.frombuffer(data, np.uint8).reshape(h, w, 3), written)
+            w, h, data, digest = hva.erased_picture(hvd._pixel_args(image), look['keep'])
+            seen = np.frombuffer(data, np.uint8).reshape(h, w, 3).copy()
+            self.assertEqual(digest, hva._digest(seen))
+            seen[35:60, 30:90] = 0
+            np.testing.assert_array_equal(seen, written)
         self.assertIsNone(hva.erased_picture((os.path.join(self.dir, 'gone.dcm'),), look['keep']))
 
     def test_grey_values_with_a_rescale(self):
@@ -707,7 +718,7 @@ class Ultrasound(Case):
 
         def shown(values, top):
             with mock.patch.object(hva, 'erased_frame', lambda *_: np.array([values], np.uint8)):
-                return list(hva.erased_picture(('x',), (), (), top)[2])
+                return list(hva.erased_picture(('x',), (), top)[2])
         self.assertEqual(shown([0, 1, 60, 200], 255), [0, 1, 60, 200])
         self.assertEqual(shown([0, 1, 7, 15], 15), [0, 17, 119, 255])
         self.assertEqual(shown([0, 7, 15], 60), [0, 30, 64])
@@ -764,13 +775,37 @@ class Ultrasound(Case):
 
     def test_only_what_was_looked_at_goes_in(self):
         path, other = self.screen(), self.screen('other.dcm', instance_number=2)
-        look = {**self.run_one(path), 'black': ()}
+        about = self.run_one(path)
+        look = look_at(about, path)
         self.assertIsInstance(self.run_one(other, reviewed={path: look}), dict)      # not this one
-        self.assertEqual(self.go(path, keep=((0, 0, 160, 120),))[0], 'failed')
+        whole = look_at({**about, 'keep': ((0, 0, 160, 120),)}, path)
+        self.assertEqual(self.run_one(path, reviewed={path: whole}), 'failed')
         with open(path, 'ab') as f:                                                  # changed since
             f.write(b'\0\0')
         self.assertEqual(self.run_one(path, reviewed={path: look}), 'failed')
         self.assertEqual(self.written(), [])
+
+    def test_a_frame_that_is_not_what_was_on_the_screen(self):
+        """Whatever the reason: a clip goes in only if every frame that was shown
+        is the same when it is written."""
+        path = self.screen(frames=5, regions=[region(0, 30, 139, 99)])       # (what moves is in it)
+        shown = look_at(self.run_one(path), path)['shown']
+        self.assertEqual(len(set(shown.values())), 5)
+        for wrong in ({}, {7: shown[0]}, {k: shown[0] for k in shown}, *({**shown, k: b'?' * 16} for k in shown)):
+            self.assertEqual(self.go(path, shown=wrong), ('failed', []))
+        real = hva._stored
+        for x, y, what in ((30, 40, 'failed'), (5, 5, 'new')):               # in the image, and what is erased
+            def otherwise(args):
+                arr = real(args).copy()
+                if args[1] == 3:
+                    arr[y, x] ^= 1
+                return arr
+            look = look_at(self.run_one(path), path)
+            with mock.patch.object(hva, '_stored', otherwise):
+                self.assertEqual(self.run_one(path, reviewed={path: look}), what)
+            self.assertEqual(len(self.written()), what == 'new')
+        shutil.rmtree(self.out)
+        self.assertEqual(self.go(path, shown={3: shown[3]})[0], 'new')        # the others were not looked at
 
     def test_a_copy_that_is_not_black_is_not_kept(self):
         path = self.screen(frames=3)
@@ -778,8 +813,8 @@ class Ultrasound(Case):
             self.assertEqual(self.go(path)[0], 'failed')
         with mock.patch.object(hva, 'erased_frame', lambda *_: None):
             self.assertEqual(self.go(path)[0], 'failed')
-        real = hva.erased_frame
-        with mock.patch.object(hva, 'erased_frame', lambda args, keep, black: real(args, keep)):
+        real = hva._erase
+        with mock.patch.object(hva, '_erase', lambda ds, path, look, *rest: real(ds, path, {**look, 'black': ()}, *rest)):
             self.assertEqual(self.go(path, black=((50, 40, 60, 45),))[0], 'failed')
         self.assertEqual(self.written(), [])
 

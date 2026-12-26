@@ -22,6 +22,7 @@ import hv_anonymize as hva                                         # noqa: E402
 import hv_collection as hvc                                        # noqa: E402
 from hv_library import Library, NoLinkingKey, anon_prefix, _same_patient   # noqa: E402
 from make_dicom import region, write_file, write_study, write_us    # noqa: E402
+from test_anonymize import look_at                                 # noqa: E402
 
 
 def read(path):
@@ -194,7 +195,7 @@ class Copying(Case):
     def reviewed(self, col, uid, src, res, take=lambda k: True):
         """The second time round, as the review screen has it done."""
         plan = self.lib.copy_plan(col, uid, src)
-        looks = {r['file']['path']: {'keep': r['keep'], 'stamp': r['stamp'], 'black': ()}
+        looks = {r['file']['path']: look_at(r, r['file']['path'])
                  for k, r in enumerate(res['review']) if take(k) and r['plan']['source_uid'] == uid}
         plan['files'] = [f for f in plan['files'] if f['path'] in looks]
         plan['reviewed'] = looks

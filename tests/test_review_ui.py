@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from unittest import mock
 
@@ -26,7 +26,8 @@ try:
     import hv_review_ui
     from hv_library_ui import LibraryPage, _LeftOutDialog
     from hv_review_ui import ReviewDialog
-    from test_jpeg import jpeg
+    import hv_jpeg
+    from test_jpeg import damaged, jpeg, use_pylibjpeg
     HAVE_QT = True
 except ImportError:
     HAVE_QT = False
@@ -35,10 +36,11 @@ import hv_collection as hvc                         # noqa: E402
 import hv_dicom as hvd                              # noqa: E402
 from hv_library import Library                      # noqa: E402
 from make_dicom import region, write_study, write_us      # noqa: E402
+import numpy as np                                  # noqa: E402
 import pydicom                                      # noqa: E402
+from pydicom.data import get_testdata_file          # noqa: E402
+from pydicom.encaps import get_frame                # noqa: E402
 from pydicom.uid import RLELossless, generate_uid   # noqa: E402
-
-SLOW = {'compress': RLELossless}                    # to decode: work for the worker processes
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
@@ -292,6 +294,9 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(dlg.items[0].about['white'], 110)
         self.assertEqual(max(dlg.canvas.image.pixelColor(x, y).lightness()
                              for x in range(20, 140, 3) for y in range(30, 100, 3)), 255)     # 220 as stored
+        dlg.accept()
+        self.wait()
+        self.assertEqual(self.copies()[1].pixel_array.max(), 220)
 
     def test_what_happened_in_both_rounds_is_told(self):
         uid = self.study('us', {})
@@ -431,8 +436,8 @@ class ReviewTests(unittest.TestCase):
         uid = self.study('us', {}, dict(frames=3), {})
         real = hvd._read_pixel_array
 
-        def broken(path, *args):
-            return None if path.endswith(('1.dcm', '2.dcm')) else real(path, *args)
+        def broken(path, *args, **how):
+            return None if path.endswith(('1.dcm', '2.dcm')) else real(path, *args, **how)
         with mock.patch.object(hvd, '_read_pixel_array', broken):
             dlg = self.add(uid)
             self.pump_until(lambda: dlg.items[0].broken and dlg.items[1].broken)
@@ -458,7 +463,7 @@ class ReviewTests(unittest.TestCase):
                 fut.set_exception(BrokenProcessPool('killed'))
                 return fut
         pool = Dying()
-        dlg = self.add(self.study('us', SLOW))
+        dlg = self.add(self.study('us', {}))
         self.shown(dlg)
         dlg._get_executor = lambda: pool
         dlg._pictures.clear()
@@ -470,7 +475,7 @@ class ReviewTests(unittest.TestCase):
     def test_going_through_them_fast_keeps_the_workers(self):
         """Reads that are called back because nobody wants them any more are no
         sign that the workers are gone."""
-        dlg = self.add(self.study('us', *[SLOW] * 8))
+        dlg = self.add(self.study('us', *[{}] * 8))
         self.shown(dlg)
         waiting = []
 
@@ -495,7 +500,7 @@ class ReviewTests(unittest.TestCase):
                 fut = Future()
                 fut.set_result(work(*args))
                 return fut
-        dlg = self.add(self.study('us', SLOW, dict(frames=4, **SLOW)))
+        dlg = self.add(self.study('us', {}, dict(frames=4)))
         self.shown(dlg)
         dlg._get_executor = Quick
         dlg._pictures.clear()
@@ -512,7 +517,7 @@ class ReviewTests(unittest.TestCase):
             def submit(self, *_args):
                 waiting.append(Future())
                 return waiting[-1]
-        dlg = self.add(self.study('us', SLOW))
+        dlg = self.add(self.study('us', {}))
         self.shown(dlg)
         dlg._get_executor = Idle
         dlg._pictures.clear()
@@ -536,7 +541,7 @@ class ReviewTests(unittest.TestCase):
         pool.shutdown()
         asked = mock.Mock(return_value=pool)
         with mock.patch.object(self.page.copier, '_get_executor', asked):
-            dlg = self.add(self.study('us', SLOW))
+            dlg = self.add(self.study('us', {}))
             self.shown(dlg)
         self.assertTrue(asked.called)
 
@@ -548,7 +553,7 @@ class ReviewTests(unittest.TestCase):
                 given.add((work.__module__, work.__name__))
                 return super().submit(work, *args)
         with Pool(1) as pool, mock.patch.object(self.page.copier, '_get_executor', lambda: pool):
-            dlg = self.add(self.study('us', dict(frames=3, **SLOW), {}))
+            dlg = self.add(self.study('us', dict(frames=3), {}))
             self.shown(dlg)
             self.assertEqual({w for w in given if w[0] == 'hv_review_ui'}, set())
             self.assertIn(('hv_anonymize', 'frames_of_file'), given)
@@ -556,31 +561,103 @@ class ReviewTests(unittest.TestCase):
             dlg.reject()
 
     def test_who_decodes(self):
-        """The usual JPEG and uncompressed images: this process, where Qt does it.
-        The workers would take five times as long, too long for a clip.  They get
-        what takes long anyway, and the header, which can be a long one."""
-        for how, by_workers in ((dict(compress=jpeg, colour='YBR_FULL_422'), False), ({}, False), (SLOW, True)):
-            with self.subTest(how):
-                given = []
+        """The workers do, whatever it is.  Without them this process does it as
+        they would: not by Qt, which it uses for everything else."""
+        hv_jpeg.install()
+        self.addCleanup(use_pylibjpeg)
+        colour = {'colour': 'YBR_FULL_422'}
+        for k, how in enumerate((dict(compress=jpeg, **colour), {}, dict(compress=RLELossless))):
+            for workers in (True, False):
+                with self.subTest(how, workers=workers), mock.patch.object(hv_jpeg, '_by_qt') as by_qt:
+                    given = []
 
-                class Pool(ThreadPoolExecutor):
-                    def submit(self, work, *args):
-                        given.append(work.__name__)
-                        return super().submit(work, *args)
-                folder = f'us{len(self.messages)}'
-                with Pool(1) as pool, mock.patch.object(self.page.copier, '_get_executor', lambda: pool):
-                    dlg = self.add(self.study(folder, dict(frames=9, tags={'CineRate': 100}, **how), how), name=folder)
-                    given.clear()                            # (the scan and the first round)
-                    dlg._pictures.clear()
-                    for i in dlg.items:
-                        i.source = None
-                    dlg._refresh()
-                    self.pump_until(lambda: dlg._frame > 5)
-                    self.down(dlg)
-                    self.assertEqual('erased_picture' in given, by_workers)
-                    self.assertIn('frames_of_file', given)
-                    dlg.done(0)
-                    self.wait()
+                    class Pool(ThreadPoolExecutor):
+                        def submit(self, work, *args):
+                            given.append(work.__name__)
+                            return super().submit(work, *args)
+                    name = f'us{k}{workers}'
+                    pool = Pool(1)
+                    self.addCleanup(pool.shutdown)
+                    with mock.patch.object(self.page.copier, '_get_executor', (lambda: pool) if workers else None):
+                        dlg = self.add(self.study(name, dict(frames=9, tags={'CineRate': 100}, **how), how), name=name)
+                        self.pump_until(lambda: dlg._frame > 5)
+                        self.down(dlg)
+                        self.assertEqual('erased_picture' in given, workers)
+                        dlg.accept()
+                        self.wait()
+                    self.assertEqual(sorted(self.copies()), [1, 2])
+                    self.assertFalse(by_qt.called)
+
+    def test_what_was_on_the_screen_is_what_is_in_the_copy(self):
+        """Two decoders fill up what is missing in a damaged JPEG in different
+        ways, and text that one does not show can be read with the other."""
+        hv_jpeg.install()
+        self.addCleanup(use_pylibjpeg)
+        size = dict(colour='YBR_FULL_422', rows=240, columns=320, regions=[region(10, 10, 309, 229)])
+
+        def broken(quality, frames=1):
+            data = iter([damaged(quality, k) for k in range(frames)])
+            return dict(frames=frames, compress=lambda _: next(data), **size)
+        gone = ThreadPoolExecutor(1)
+        gone.shutdown()
+        with ProcessPoolExecutor(2) as workers:
+            for looking, copying in ((workers, workers), (gone, workers), (workers, gone)):
+                name = f'us-{looking is gone}-{copying is gone}'
+                with self.subTest(name):
+                    uid = self.study(name, broken(75), broken(95), broken(75, 3), broken(95, 3))
+                    with mock.patch.object(self.page.copier, '_get_executor', lambda: looking):
+                        dlg = self.add(uid, name=name)
+                    shown = {}
+                    for n, item in enumerate(dlg.items, 1):
+                        for k in range(item.frames):
+                            self.shown(dlg)
+                            self.pump_until(lambda: (id(item), k) in dlg._pictures)
+                            image = dlg.canvas.image
+                            bits = image.constBits()
+                            bits.setsize(image.sizeInBytes())
+                            shown[n, k] = np.frombuffer(bits, np.uint8).reshape(240, -1)[:, :960].reshape(240, 320, 3).copy()
+                            if k + 1 < item.frames:
+                                QTest.keyClick(dlg, Qt.Key.Key_Right)
+                        if n < 4:
+                            self.down(dlg)
+                    with mock.patch.object(self.page.copier, '_get_executor', lambda: copying):
+                        dlg.accept()
+                        self.assertEqual({(n, k) for n, (_about, look) in enumerate(dlg.approved(), 1)
+                                          for k in look['shown']}, set(shown))
+                        self.wait()
+                    copies = self.copies()
+                    self.assertEqual(sorted(copies), [1, 2, 3, 4])
+                    for (n, k), picture in shown.items():
+                        written = copies[n].pixel_array.reshape(-1, 240, 320, 3)
+                        self.assertEqual(len(written), dlg.items[n - 1].frames)
+                        np.testing.assert_array_equal(written[k], picture)
+                    self.assertEqual(self.warnings, [])
+
+    def test_ordinary_images_go_in(self):
+        """However they are stored: nothing is taken for changed that is not."""
+        hv_jpeg.install()
+        self.addCleanup(use_pylibjpeg)
+        images = [dict(compress=lambda rgb, q=q: jpeg(rgb, quality=q), colour='YBR_FULL_422', frames=n)
+                  for q in (95, 75) for n in (1, 40)]                 # 4:4:4 and 4:2:0
+        images += [dict(compress=lambda rgb: jpeg(rgb, True), colour='MONOCHROME2', frames=n) for n in (1, 5)]
+        images += [dict(colour=c, frames=n) for c in ('RGB', 'YBR_FULL', 'YBR_FULL_422', 'PALETTE COLOR', 'MONOCHROME2')
+                   for n in (1, 3)]
+        images += [dict(compress=RLELossless, frames=n) for n in (1, 3)]
+        half = get_testdata_file('SC_rgb_dcmtk_+eb+cy+s2.dcm', download=False)
+        if half:                                                      # 4:2:2
+            data = get_frame(pydicom.dcmread(half).PixelData, 0, number_of_frames=1)
+            images += [dict(compress=lambda _: data, colour='YBR_FULL_422', rows=100, columns=100, frames=n,
+                            regions=[region(5, 5, 90, 90)]) for n in (1, 3)]
+        with ProcessPoolExecutor(4) as pool, mock.patch.object(self.page.copier, '_get_executor', lambda: pool):
+            dlg = self.add(self.study('us', *images))
+            self.shown(dlg)
+            for item in dlg.items[1:]:
+                self.down(dlg)
+                if item.frames > 1:
+                    self.pump_until(lambda: len(item.shown) > 1)
+            dlg.accept()
+            self.wait()
+        self.assertEqual((len(self.copies()), self.warnings), (len(images), []))
 
     def test_the_pictures_do_not_pile_up(self):
         with mock.patch.object(hv_review_ui, '_KEPT_BYTES', 160 * 120 * 3 * 9):
@@ -596,7 +673,7 @@ class ReviewTests(unittest.TestCase):
     def test_the_lines_of_the_list_fit(self):
         if not QFontDatabase.families():
             self.skipTest("no fonts (Qt's offscreen platform on Windows): every letter is a wide box")
-        about = {'keep': ((20, 30, 140, 100),), 'stamp': None, 'rows': 120, 'columns': 160, 'white': 255, 'slow': False, 'series': 's',
+        about = {'keep': ((20, 30, 140, 100),), 'stamp': None, 'rows': 120, 'columns': 160, 'white': 255, 'series': 's',
                  'plan': {}, 'file': {'path': os.path.join(self.tmp, 'gone.dcm')}}
         for lang, strings in hv_library_ui.STRINGS.items():
             with self.subTest(lang):

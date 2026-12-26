@@ -284,8 +284,15 @@ def _rescale(ds):
     return 1.0 if slope is None else slope, intercept or 0.0
 
 
-def _read_frame(path_str, frame, source):
+def _decoder(syntax, without_qt):
+    """What to tell pydicom: hv_jpeg, where it is installed, is not to be used."""
+    jpeg = syntax in ('1.2.840.10008.1.2.4.50', '1.2.840.10008.1.2.4.51')
+    return {'decoding_plugin': 'pylibjpeg'} if without_qt and jpeg else {}
+
+
+def _read_frame(path_str, frame, source, without_qt=False):
     """One frame as it is stored (in RGB if it is in colour)."""
+    decoder = _decoder(source['syntax'], without_qt)
     if source['at'] is not None:
         from pydicom.pixels import get_decoder
         syntax = pydicom.uid.UID(source['syntax'])
@@ -293,14 +300,14 @@ def _read_frame(path_str, frame, source):
             f.seek(source['at'])                  # (in a deflated file there is something else)
             head, order = f.read(12), '<' if syntax.is_little_endian else '>'
             if len(head) == 12 and struct.unpack(order + 'HH', head[:4]) == (0x7FE0, 0x0010):
-                options = dict(source['options'], pixel_keyword='PixelData')
+                options = dict(source['options'], pixel_keyword='PixelData', **decoder)
                 if syntax.is_implicit_VR:
                     f.seek(source['at'] + 8)
                 else:
                     options['pixel_vr'] = head[4:6].decode('ascii')
                 return get_decoder(syntax).as_array(f, index=frame, **options)[0]
     from pydicom.pixels import pixel_array
-    return pixel_array(pydicom.dcmread(path_str, force=True), index=frame)
+    return pixel_array(pydicom.dcmread(path_str, force=True), index=frame, **decoder)
 
 
 def _as_shown(arr, options, palette, rescale):
@@ -328,22 +335,25 @@ def _pixel_args(image):
     return str(path), ds.frame, ds.source, own
 
 
-def _read_pixel_array(path_str: str, frame=None, source=None, rescale=None):
+def _read_pixel_array(path_str: str, frame=None, source=None, rescale=None, without_qt=False):
     """Decode one image -> float32 (rows, columns) with the rescale applied, or
     uint8 (rows, columns, 3) if it is in colour; None if it cannot be read.
 
-    Of a multi-frame file only the one frame is read and decoded."""
+    Of a multi-frame file only the one frame is read and decoded.
+    without_qt: exactly the values that the workers get, in this process too."""
     try:
         if source is None:
             ds = pydicom.dcmread(path_str, force=True)
             source = _pixel_source(ds)
+            decoder = _decoder(source['syntax'], without_qt)
             if frame is None and source['options']['number_of_frames'] < 2:
+                ds.pixel_array_options(**decoder)
                 arr = ds.pixel_array
             else:
                 from pydicom.pixels import pixel_array
-                arr = pixel_array(ds, index=frame or 0)
+                arr = pixel_array(ds, index=frame or 0, **decoder)
         else:
-            arr = _read_frame(path_str, frame, source)
+            arr = _read_frame(path_str, frame, source, without_qt)
         return _as_shown(arr, source['options'], source['palette'], rescale or source['rescale'])
     except Exception:
         return None

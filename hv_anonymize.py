@@ -396,42 +396,49 @@ def why_not(ds):
 # ─────────────────────────────────────────────────────────────
 def _stored(args):
     """Pixels of one image or frame without the rescale of the header: what is
-    black on the screen is 0 only there.  None if it cannot be read."""
+    black on the screen is 0 only there.  None if it cannot be read.
+    The same in every process: two decoders make different pictures of a damaged
+    JPEG, and one can show text where the other shows nothing."""
     path, frame, source = (*args, None, None)[:3]
-    return hvd._read_pixel_array(path, frame, source, (1.0, 0.0))
+    return hvd._read_pixel_array(path, frame, source, (1.0, 0.0), without_qt=True)
 
 
-def erased_frame(args, keep, black=()):
-    """One image or frame (args: hv_dicom._pixel_args) as it is in the copy:
-    uint8, black outside `keep` and inside `black`, both lists of rectangles as
-    image_regions() gives them.  None if it cannot be read.
+def erased_frame(args, keep):
+    """One image or frame (args: hv_dicom._pixel_args) as it is in the copy, but
+    for what the user blackens besides: uint8, black outside `keep`, a list of
+    rectangles as image_regions() gives them.  None if it cannot be read.
 
     What is looked at in the review and what is written both come from here."""
     arr = _stored(args)
     if arr is None:
         return None
     arr = arr.astype(np.uint8, copy=False)
-    out = np.zeros_like(arr)
+    out = np.zeros(arr.shape, np.uint8)
     for x0, y0, x1, y1 in keep:
         out[y0:y1, x0:x1] = arr[y0:y1, x0:x1]
-    for x0, y0, x1, y1 in black:
-        out[y0:y1, x0:x1] = 0
     return out
 
 
-def erased_picture(args, keep, black=(), white=255):
-    """erased_frame() for the screen, as a worker task: (width, height, bytes).
+def _digest(arr):
+    """To compare what is written with what was on the screen."""
+    return hashlib.blake2b(arr, digest_size=16).digest()
+
+
+def erased_picture(args, keep, white=255):
+    """erased_frame() for the screen, as a worker task: (width, height, bytes,
+    _digest of the frame).
     white: see _white.  A grey image that viewers show brighter than it is stored
     is made brighter here too, or text on it could be overlooked; but never so
     much that anything is cut off, which would hide text as well."""
-    arr = erased_frame(args, keep, black)
+    arr = erased_frame(args, keep)
     if arr is None:
         return None
+    digest = _digest(arr)
     if arr.ndim == 2:
         white = max(white, int(arr.max()))
         if white < 255:
             arr = np.rint(arr * (255.0 / white)).astype(np.uint8)
-    return arr.shape[1], arr.shape[0], arr.tobytes()
+    return arr.shape[1], arr.shape[0], arr.tobytes(), digest
 
 
 def _white(ds):
@@ -462,8 +469,7 @@ def _stamp(path):
 
 def _about_review(ds, path):
     return {'keep': image_regions(ds), 'stamp': _stamp(path), 'frames': hvd.frame_count(ds),
-            'rows': int(ds.Rows), 'columns': int(ds.Columns), 'white': _white(ds),
-            'slow': hvd.is_slow(ds)}
+            'rows': int(ds.Rows), 'columns': int(ds.Columns), 'white': _white(ds)}
 
 
 class _Stopped(Exception):
@@ -478,14 +484,22 @@ _OF_THE_OLD_PIXELS = (0x00280106, 0x00280107, 0x00281101, 0x00281102, 0x00281103
 
 def _erase(ds, path, look, syntax, stop):
     """Give an ultrasound dataset the pixels that were approved in the review.
+    An error if nothing was on the screen, or a frame was that is different now.
     A long clip takes a minute: `stop` is a file that exists once it is not wanted."""
     from openjpeg.utils import encode_buffer
     del ds.PixelData                             # read again below, a frame at a time
-    frames = []
-    for image in hvd.images_of(*hvd._read_dicom_header(path)):
+    frames, shown = [], look['shown']
+    images = hvd.images_of(*hvd._read_dicom_header(path))
+    if not any(k in shown for k in range(len(images))):
+        raise ValueError("nobody has looked at it")
+    for k, image in enumerate(images):
         if stop and os.path.exists(stop):
             raise _Stopped
-        arr = erased_frame(hvd._pixel_args(image), look['keep'], look['black'])
+        arr = erased_frame(hvd._pixel_args(image), look['keep'])
+        if k in shown and shown[k] != _digest(arr):
+            raise ValueError("not what was on the screen")
+        for x0, y0, x1, y1 in look['black']:
+            arr[y0:y1, x0:x1] = 0
         colour = arr.ndim == 3
         frames.append(encode_buffer(
             arr.tobytes(), columns=arr.shape[1], rows=arr.shape[0], samples_per_pixel=3 if colour else 1,
@@ -1126,7 +1140,8 @@ def anonymize_studies(root, plans, start, undo, run, is_cancelled=lambda: False,
     The result has 'skipped' besides: [(plan, series UID, reason, images)], and
     'review', the ultrasound images that somebody has to look at before they can
     go in: [{'plan', 'series', 'file' (that of the plan) and _about_review()}].
-    They go in when the plan has 'reviewed': {path: 'keep', 'stamp' and 'black'}.
+    They go in when the plan has 'reviewed': {path: 'keep', 'stamp', 'black' and
+    'shown'}, see hv_review_ui.ReviewDialog.approved().
     stop_file: exists once is_cancelled() is true, for the workers."""
     res = hvc.new_result()
     res['skipped'], res['review'] = [], []

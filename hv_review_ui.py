@@ -2,8 +2,8 @@
 copies of them are made: each as it will be in the copy, with everything around
 the image blackened (hv_anonymize.erased_frame).
 
-Only what has been on the screen goes in, and what is written is made in the
-same way from the same rectangles.
+Only what has been on the screen goes in.  What is written is made in the same
+way from the same rectangles, and compared with what was on the screen.
 """
 
 import functools
@@ -22,7 +22,7 @@ import numpy as np
 import hv_anonymize as hva
 
 _KEPT_BYTES = 150_000_000   # decoded pictures kept while the dialog is open
-_AHEAD = 6                  # frames of a clip asked for before their turn
+_AHEAD = 8                  # frames of a clip asked for before their turn
 _DEFAULT_RATE = 15.0
 _AGAIN = object()           # instead of a result: the workers are gone
 
@@ -41,7 +41,7 @@ def _hardly_erased(rows, columns, keep, black):
 
 class Item:
     """An image under review."""
-    __slots__ = ('about', 'keep', 'black', 'frames', 'source', 'rate', 'seen', 'refused', 'broken')
+    __slots__ = ('about', 'keep', 'black', 'frames', 'source', 'rate', 'shown', 'refused', 'broken')
 
     def __init__(self, about):
         self.about = about              # of res['review'] of hv_anonymize.anonymize_studies
@@ -49,7 +49,12 @@ class Item:
         self.black = []                 # what the user blackened besides
         self.frames = about['frames']
         self.source = self.rate = None
-        self.seen = self.refused = self.broken = False
+        self.shown = {}                 # frames that were on the screen -> hva._digest
+        self.refused = self.broken = False
+
+    @property
+    def seen(self):
+        return bool(self.shown)
 
     @property
     def path(self):
@@ -170,11 +175,11 @@ class ReviewDialog(QDialog):
         self._tr = tr
         self.items = [Item(about) for about in items]
         self._get_executor = get_executor
-        self._threads = ThreadPoolExecutor(2)          # what is quick to decode, or all without workers
+        self._threads = ThreadPoolExecutor(2)          # do it all when there are no workers
         self._jobs = {}                                # (item, frame) -> future that is wanted
         self._reads = set()                            # all that have not ended
         self._over = False
-        self._pictures = {}                            # (item, frame) -> QImage, oldest first
+        self._pictures = {}                            # (item, frame) -> (QImage, hva._digest), oldest first
         self._frame = 0
         self._playing = False
         self.setWindowTitle(tr('lib_rv_title'))
@@ -284,7 +289,8 @@ class ReviewDialog(QDialog):
     # ── what came of it ───────────────────────────────────────
     def approved(self):
         """[(entry of res['review'], what the job needs to know of it)]"""
-        return [(i.about, {'keep': i.keep, 'stamp': i.about['stamp'], 'black': tuple(i.black)})
+        return [(i.about, {'keep': i.keep, 'stamp': i.about['stamp'], 'black': tuple(i.black),
+                           'shown': i.shown})
                 for i in self.items if self.result() and i.goes_in()]
 
     def left_out(self):
@@ -339,9 +345,9 @@ class ReviewDialog(QDialog):
     def _refresh(self):
         """Show the current frame if it is there, and ask for what comes next."""
         item = self.item
-        picture = self._pictures.get((id(item), self._frame))
+        picture, digest = self._pictures.get((id(item), self._frame), (None, None))
         if picture is not None:
-            item.seen = True
+            item.shown[self._frame] = digest
         self._want()
         self.canvas.show_picture(picture, item, '' if picture is not None else self._tr(
             'lib_rv_broken' if item.broken else 'lib_rv_loading'))
@@ -383,10 +389,8 @@ class ReviewDialog(QDialog):
         self.ok.setEnabled(going > 0)
 
     # ── pictures ──────────────────────────────────────────────
-    def _submit(self, quick, work, *args):
-        """quick: not worth a worker.  They have no Qt, and decode the usual JPEG
-        so slowly that a clip of it does not keep up (see hv_jpeg)."""
-        if self._get_executor is not None and not quick:
+    def _submit(self, work, *args):
+        if self._get_executor is not None:
             try:
                 return self._get_executor().submit(work, *args)
             except Exception:                    # no workers, or one has died
@@ -411,14 +415,13 @@ class ReviewDialog(QDialog):
                 self._ask(i, None, hva.frames_of_file, i.path)
             else:
                 args = (i.path, f, i.source) if i.frames > 1 else (i.path,)
-                self._ask(i, f, hva.erased_picture, args, i.keep, (), i.about['white'])
+                self._ask(i, f, hva.erased_picture, args, i.keep, i.about['white'])
 
     def _ask(self, item, frame, work, *args):
         key = id(item), frame
         if key in self._jobs:
             return
-        quick = frame is not None and not item.about['slow']      # (a long header takes its time)
-        fut = self._jobs[key] = self._submit(quick, work, *args)
+        fut = self._jobs[key] = self._submit(work, *args)
         self._reads.add(fut)
         fut.add_done_callback(self._reads.discard)
 
@@ -448,12 +451,12 @@ class ReviewDialog(QDialog):
         elif frame is None:
             _n, item.source, item.rate = result
         else:
-            w, h, data = result
+            w, h, data, digest = result
             colour = len(data) == 3 * w * h
             self._pictures[id(item), frame] = QImage(
                 data, w, h, w * (3 if colour else 1),
-                QImage.Format.Format_RGB888 if colour else QImage.Format.Format_Grayscale8).copy()
-            while sum(p.sizeInBytes() for p in self._pictures.values()) > _KEPT_BYTES:
+                QImage.Format.Format_RGB888 if colour else QImage.Format.Format_Grayscale8).copy(), digest
+            while sum(p.sizeInBytes() for p, _digest in self._pictures.values()) > _KEPT_BYTES:
                 self._pictures.pop(next(iter(self._pictures)))
         if item is self.item:
             if self.canvas.image is None or item.broken or frame is None:
