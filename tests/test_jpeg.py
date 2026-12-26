@@ -33,8 +33,9 @@ from pydicom.uid import JPEGBaseline8Bit, JPEGExtended12Bit              # noqa:
 RGB_IDS = {1: 82, 2: 71, 3: 66}
 
 
-def jpeg(rgb, grey=False):
-    """As Qt writes it: YCbCr with a JFIF marker."""
+def jpeg(rgb, grey=False, quality=95):
+    """As Qt writes it: YCbCr with a JFIF marker; the colours at half the size
+    below a quality of 90 or so."""
     rows, columns = rgb.shape[:2]
     rgb = np.ascontiguousarray(rgb)
     image = QImage(rgb.tobytes(), columns, rows, 3 * columns, QImage.Format.Format_RGB888)
@@ -42,7 +43,7 @@ def jpeg(rgb, grey=False):
         image = image.convertToFormat(QImage.Format.Format_Grayscale8)
     out = QBuffer()
     out.open(QIODevice.OpenModeFlag.WriteOnly)
-    image.save(out, 'JPEG', 95)
+    image.save(out, 'JPEG', quality)
     return bytes(out.data())
 
 
@@ -154,6 +155,26 @@ class Jpeg(unittest.TestCase):
             del self.by_qt[:]
             for k in range(4):
                 self.assertLess(np.abs(frames[k].astype(float) - us_frame(k)).mean(), 2, k)
+
+    def test_colours_stored_at_half_the_size(self):
+        """The two make up the missing ones differently: only where the colour
+        changes, and hardly any brighter or darker."""
+        rgb = np.zeros((120, 160, 3), np.uint8)
+        for k, colour in enumerate(((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (255, 255, 255))):
+            rgb[:, 10 + 30 * k:13 + 30 * k] = rgb[10 + 20 * k:12 + 20 * k] = colour
+        rgb[90:, 80:] = (200, 60, 40)
+        data = jpeg(rgb, quality=75)
+        frame = data.index(b'\xff\xc0')
+        self.assertEqual([data[frame + 11 + 3 * k] for k in range(3)], [0x22, 0x11, 0x11])
+        path = os.path.join(self.folder, 'half.dcm')
+        write_us(path, colour='YBR_FULL_422', compress=lambda _: data)
+        old, new, was_qt = self.read(path)
+        self.assertTrue(was_qt)
+        apart = np.abs(new.astype(float) - old)
+        self.assertLessEqual(apart.max(), 64)
+        self.assertLessEqual(apart.mean(), 2)
+        self.assertLessEqual(apart[100:, 100:].max(), 3)                 # one colour all around
+        self.assertLessEqual(np.abs((new.astype(float) - old) @ (.299, .587, .114)).max(), 12)
 
     def test_grey(self):
         old, new, was_qt = self.read(self.write(colour='MONOCHROME2', frames=3), 1)
