@@ -803,6 +803,12 @@ def _drop_leaks(ds, pattern):
 # ─────────────────────────────────────────────────────────────
 #  Cleaning
 # ─────────────────────────────────────────────────────────────
+def sop_from_content(path):
+    """What new_uid() makes the SOP instance UID of a file from that has none."""
+    with open(path, 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
 def new_uid(secret, uid):
     """The UID that stands for `uid` in one set of copies: always the same, and
     not to be traced back without the set's secret."""
@@ -1058,9 +1064,8 @@ def _one_file(path, sop_uid, series_uid, job):
                 return 'failed'                              # not what was looked at
         else:
             look = None
-        if not sop_uid:                       # none in the file: from its content
-            with open(path, 'rb') as f:
-                sop_uid = hashlib.sha256(f.read()).hexdigest()
+        if not sop_uid:                       # none in the file
+            sop_uid = sop_from_content(path)
         syntax = _transfer_syntax(ds)
         pattern = anonymize(ds, job, series_uid, sop_uid)
         if look:

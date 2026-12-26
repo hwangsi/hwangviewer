@@ -31,6 +31,7 @@ except ImportError:
     HAVE_QT = False
 import hv_anonymize as hva                          # noqa: E402
 import hv_collection as hvc                         # noqa: E402
+import hv_marks as hvm                              # noqa: E402
 import hv_xlsx                                      # noqa: E402
 from hv_library import Library                      # noqa: E402
 from make_dicom import write_study                  # noqa: E402
@@ -48,7 +49,7 @@ def cells(path):
         for c in row:
             number = c.find(f'{ns}v')
             line[ord(c.get('r')[0]) - 65] = (c.find(f'{ns}is/{ns}t').text if number is None
-                                             else int(number.text))
+                                             else json.loads(number.text))
         out.append(line)
     return out
 
@@ -529,8 +530,177 @@ class CollectionPageTests(unittest.TestCase):
             self.assertEqual(hv_xlsx.csv_cell(value), value)
         path = os.path.join(self.tmp, 'x.xlsx')
         with open(path, 'wb') as f:
-            f.write(hv_xlsx.workbook([['a', 'b', 'c'], [0, '7', None], [12, 'x' * 40000, '\x01<&\n']]))
-        self.assertEqual(cells(path), [['a', 'b', 'c'], [0, '7', ''], [12, 'x' * 32767, '<&\n']])
+            f.write(hv_xlsx.workbook([['a', 'b', 'c'], [0, '7', None], [12, 'x' * 40000, '\x01<&\n'],
+                                      [12.5, -0.1, float('nan')]]))
+        self.assertEqual(cells(path), [['a', 'b', 'c'], [0, '7', ''], [12, 'x' * 32767, '<&\n'], [12.5, -0.1, 'nan']])
+
+    # ── annotations and measurements ──────────────────────────
+    AREA = {'area': 100.04, 'area_unit': 'mm2', 'mean': -12.34, 'sd': 3.0, 'min': -20.0, 'max': 5.0, 'unit': 'HU'}
+
+    def draw(self, uid, *marks):
+        """Put annotations on the first image of a study, as the viewer does: (type, whatever else)"""
+        sop, = self.lib._conn().execute(
+            "SELECT f.sop_uid FROM file f JOIN series s ON s.series_uid = f.series_uid "
+            "WHERE s.study_uid=? ORDER BY s.number, f.instance_number LIMIT 1", (uid,)).fetchone()
+        points = {'key': None, 'text': [[1, 2]], 'polygon': [[1, 1], [1, 9], [9, 9]]}
+        new = []
+        for kind, rest in marks:
+            at = points.get(kind, [[1, 1], [9, 9]])
+            new.append(hvm.new(kind, uid, sop, 0, **({'points': at} if at else {}), **rest))
+        self.lib.put_marks(new)
+        self.page.marks_edited({uid})
+        return new
+
+    def test_the_details_say_how_many_there_are(self):
+        self.select(self.kim)
+        self.assertEqual(self.page.d_marks.text(), '')
+        line, *_rest = self.draw(self.kim, ('measure', {'value': {'length': 5.0, 'unit': 'mm'}}), ('arrow', {}), ('key', {}))
+        self.assertEqual(self.page.d_marks.text(), 'Annotations 2  ·  Key images 1')
+        self.lib.put_marks([hvm.deleted(line)])
+        self.page.marks_edited({self.kim, 'a study that is in no folder'})
+        self.assertEqual(self.page.d_marks.text(), 'Annotations 1  ·  Key images 1')
+        self.select(self.lee)
+        self.assertEqual(self.page.d_marks.text(), '')
+        self.select(self.kim)
+        self.assertNotEqual(self.page.d_marks.text(), '')
+        self.page.table.selectAll()                             # whose would they be?
+        self.pump(0.12)
+        self.assertEqual(self.page.d_marks.text(), '')
+
+    def test_annotations_reach_the_folder_of_a_collection_by_themselves(self):
+        rid = self.make()
+        self.page.add_to_collection([self.kim], rid)
+        self.wait()
+        new, = self.draw(self.kim, ('arrow', {}))
+        self.page._finish_sync(10)
+        self.assertEqual(hvm.load(os.path.join(self.lib.root_path(rid), 'annotations', hvm.file_name(self.kim))),
+                         (self.kim, [new]))
+
+    def test_the_viewer_is_told_of_annotations_from_elsewhere(self):
+        told = []
+        self.page.marks_changed.connect(lambda: told.append(1))
+        self.draw(self.kim, ('arrow', {}))
+        self.page.reload()
+        self.assertEqual(told, [])                             # its own
+        other = Library(os.path.join(self.tmp, 'other.db'))
+        other.put_marks([hvm.new('arrow', self.kim, '1.2', 0, points=[[1, 1], [2, 2]])])
+        other.close()
+        self.assertTrue(self.page.import_library(os.path.join(self.tmp, 'other.db')))
+        self.assertEqual(told, [1])
+        self.page.reload()
+        self.assertEqual(told, [1])
+        self.wait()
+        self.page.wipe_all()
+        self.assertEqual(told, [1, 1])
+
+    def test_table_of_measurements(self):
+        rid, _ = self.page.new_collection('Trial', self.home, purpose='research')
+        self.page.add_to_collection([self.kim, self.lee], rid)
+        self.wait()
+        self.lib.set_fields(rid, [self.kim], {'subject': 'S-10', 'group': '=1+1', 'timepoint': 'baseline'})
+        self.page.reload()
+        length, area, _arrow = self.draw(self.kim, ('measure', {'value': {'length': 12.345, 'unit': 'mm'}}),
+                                         ('polygon', {'value': self.AREA}), ('arrow', {}))
+        wide, = self.draw(self.lee, ('measure', {'value': {'length': 7.0, 'unit': 'px'}}))
+        table, book = (os.path.join(self.tmp, n) for n in ('m.csv', 'm.xlsx'))
+        uids, seen = [self.lee, self.kim], []
+        for path in (table, book):
+            with mock.patch.object(self.page, '_ask_table', side_effect=lambda _t, name, names: seen.append(
+                    (name, names)) or path):
+                self.page.measurements_dialog(uids, rid)
+            self.assertIn('3 measurements saved. The file holds patient names', self.messages[-1])
+        self.assertEqual(seen, [('Trial measurements', True)] * 2)
+        head, *rows = cells(book)
+        self.assertEqual(head, [
+            'Patient', 'ID', 'Subject no.', 'Group', 'Timepoint', 'Date', 'Description', 'Modality', 'Series no.',
+            'Series', 'Image no.', 'Frame', 'Measured with', 'Length (mm)', 'Length (px)', 'Area (mm²)', 'Area (px²)',
+            'Mean', 'SD', 'Min', 'Max', 'Unit', 'Study UID', 'SOP Instance UID'])
+        rows = {(r['Patient'], r['Measured with']): r for r in (dict(zip(head, r)) for r in rows)}
+        self.assertEqual(len(rows), 3)
+        a, b, c = rows['김영희', 'Distance'], rows['김영희', 'Polygon'], rows['이철수', 'Distance']
+        self.assertEqual([a[k] for k in ('ID', 'Subject no.', 'Group', 'Date', 'Modality', 'Series no.', 'Series',
+                                         'Image no.', 'Frame', 'Length (mm)', 'Length (px)', 'Mean', 'Study UID')],
+                         ['P1', 'S-10', '=1+1', date.today().isoformat(), 'MR', 2, 'T2', 1, '', 12.3, '', '', self.kim])
+        self.assertEqual([b[k] for k in ('Length (mm)', 'Area (mm²)', 'Area (px²)', 'Mean', 'SD', 'Min', 'Max', 'Unit')],
+                         ['', 100.0, '', -12.3, 3.0, -20.0, 5.0, 'HU'])
+        self.assertEqual((b['SOP Instance UID'], c['Length (px)'], c['Length (mm)'], c['Subject no.']),
+                         (area['image'], 7.0, '', ''))
+        with open(table, encoding='utf-8-sig', newline='') as f:
+            lines = {(r['Patient'], r['Measured with']): r for r in csv.DictReader(f)}
+        self.assertEqual(lines['김영희', 'Polygon']['Mean'], '-12.3')
+        self.assertEqual(lines['김영희', 'Distance']['Group'], "'=1+1")
+        # of a study in the list, without the entries of a collection
+        with mock.patch.object(self.page, '_ask_table', side_effect=lambda _t, name, names: seen.append(
+                (name, names)) or book):
+            self.page.measurements_dialog([self.lee])
+        self.assertEqual((seen[-1], len(cells(book)), len(cells(book)[0])), (('measurements', True), 2, 21))
+
+    def test_table_of_measurements_on_deidentified_copies(self):
+        self.draw(self.kim, ('polygon', {'value': self.AREA}))
+        rid, _ = self.page.new_collection('copies', self.home, ('HCC', hva.SHIFT), 'research')
+        self.page.add_to_collection([self.kim], rid)
+        self.wait()
+        self.assertIn('with 1 annotations and key image marks', self.messages[-1])
+        row, = self.rows_in(rid)
+        self.assertEqual(row['marks'], (1, 1, 0))
+        path = os.path.join(self.lib.root_path(rid), 'm.xlsx')               # goes with the folder
+        with mock.patch.object(self.page, '_ask_table', side_effect=lambda _t, _n, names: names or path):
+            self.page.measurements_dialog([row['study_uid']], rid)
+        self.assertNotIn('names', self.messages[-1])
+        head, one = cells(path)
+        self.assertFalse({'ID', 'Subject no.'} & set(head))
+        self.assertEqual((one[0], dict(zip(head, one))['Area (mm²)']), ('HCC-001', 100.0))
+        for secret in ('김영희', 'P1', self.kim, date.today().isoformat()):
+            self.assertNotIn(secret, str(one))
+        # what names people is not saved in there
+        rows = [(self.page.model.rows[self.page.model.row_of(self.kim)], mark, where)
+                for mark, where in self.lib.measurements(self.kim)]
+        inside = os.path.join(self.lib.root_path(rid), 'names.xlsx')
+        self.assertFalse(self.page.save_measurements(inside, rows))
+        self.assertFalse(os.path.exists(inside))
+
+    def test_measurements_from_the_menus(self):
+        rid = self.make()
+        self.page.add_to_collection([self.kim, self.lee], rid)
+        self.wait()
+        self.draw(self.kim, ('measure', {'value': {'length': 5.0, 'unit': 'mm'}}))
+        self.draw(self.lee, ('arrow', {}))
+        seen = []
+
+        def choose(menu, _pos):
+            action = next(a for a in menu.actions() if a.text() == 'Save measurements…')
+            seen.append(action.isEnabled())
+            return action
+        table = self.page.table
+        with mock.patch.object(hv_library_ui.QMenu, 'exec', choose), \
+                mock.patch.object(self.page, 'measurements_dialog') as ask:
+            for uid in (self.kim, self.lee):
+                self.select(uid)
+                self.page._study_menu(table.visualRect(table.currentIndex()).center())
+            self.page._source_menu(self.page.tree.visualItemRect(self.item(rid)).center())
+            self.page._source_menu(self.page.tree.visualItemRect(self.item(self.src)).center())
+        self.assertEqual(seen, [True, False, True, True])
+        self.assertEqual([c.args for c in ask.call_args_list][:2], [([self.kim], None), ([self.lee], None)])
+        self.assertEqual([(sorted(c.args[0]), c.args[1]) for c in ask.call_args_list][2:],
+                         [(sorted([self.kim, self.lee]), rid), (sorted([self.kim, self.lee]), self.src)])
+
+    def test_both_rounds_of_a_copy_count(self):
+        res = {'new': 1, 'old': 0, 'failed': 0, 'carried': 1, 'marks': 2, 'skipped': [], 'held_back': [], 'error': ''}
+        self.assertEqual(self.page._together(res, res)['marks'], 4)
+
+    def test_texts_on_images_that_stay_behind_are_listed(self):
+        self.draw(self.kim, ('text', {'text': '김영희 님'}), ('text', {'text': 'S7'}), ('key', {}))
+        rid = self.make_anonymous()
+        self.page.add_to_collection([self.kim, self.lee], rid)
+        self.wait()
+        dlg, = self.page.findChildren(_LeftOutDialog)
+        kept, = dlg.lists
+        item = kept.topLevelItem(0)
+        self.assertEqual((kept.topLevelItemCount(), item.text(0), item.text(2)), (1, 'HCC-001', 'Text on an image'))
+        self.assertIn('김영희', item.text(1))
+        self.assertTrue(any('2 annotations, 1 fields held back' in x for x in self.logged), self.logged)
+        self.assertFalse([x for x in self.logged if '김' in x])
+        dlg.accept()
 
     def test_nothing_is_added_without_the_linking_table(self):
         rid = self.make_anonymous()
@@ -632,6 +802,7 @@ class CollectionPageTests(unittest.TestCase):
             self.assertEqual(made, [])
             table.selectAll()
             table.startDrag(Qt.DropAction.CopyAction)
+        self.assertEqual(len(table.chosen()), 2)
         (uids, picture, spot, actions), = made
         self.assertEqual((sorted(uids), actions), (sorted([self.kim, self.lee]), (Qt.DropAction.CopyAction,)))
         r, image = picture.devicePixelRatio(), picture.toImage()

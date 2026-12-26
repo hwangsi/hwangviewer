@@ -24,6 +24,10 @@ How it is put together
   * `anon_set` and `anon_study` say which patient is which number in the
     collections of de-identified copies (hv_anonymize).  They are nowhere else:
     not in the collection's folder, and no rescan can bring them back.
+  * `mark` holds the annotations on images and the key images (hv_marks), by SOP
+    instance UID: whichever copy of an image is opened, they are on it.  A
+    collection has those of its studies in files of its own (_sync_marks).
+    `anon_mark` says which of them have been carried to de-identified copies.
   * Saved filters of the study list are in `meta` (see Library.filters).
   * A rescan only reads files whose size or modification time changed.
 
@@ -52,6 +56,7 @@ from hv_dicom import pydicom, _is_image_header, _NON_DICOM_EXTS, _NON_DICOM_NAME
 import hv_anonymize as hva
 import hv_collection as hvc
 import hv_export as hve
+import hv_marks as hvm
 
 SCHEMA_VERSION = 2      # 2: study_root.subdir
 # Versions whose file, series and study tables are laid out as they are now.
@@ -142,8 +147,23 @@ CREATE TABLE IF NOT EXISTS anon_study(
     patient_id   TEXT, patient_name TEXT, birth_date TEXT,
     study_date   TEXT, description  TEXT, accession  TEXT,
     PRIMARY KEY(set_id, study_uid));
+CREATE TABLE IF NOT EXISTS mark(
+    id        TEXT PRIMARY KEY,
+    study_uid TEXT    NOT NULL,
+    image     TEXT    NOT NULL,
+    frame     INTEGER NOT NULL,
+    type      TEXT    NOT NULL,     -- '' = deleted
+    changed   INTEGER NOT NULL,
+    data      TEXT    NOT NULL);
+CREATE INDEX IF NOT EXISTS mark_image ON mark(image);
+CREATE INDEX IF NOT EXISTS mark_study ON mark(study_uid);
+CREATE TABLE IF NOT EXISTS anon_mark(
+    set_id TEXT NOT NULL,
+    id     TEXT NOT NULL,
+    PRIMARY KEY(set_id, id));
 """
 
+_MARKS = "SELECT id, study_uid, image, frame, type, changed, data FROM mark"
 _UPSERT_STUDY = """
 INSERT INTO study(study_uid, patient_name, patient_id, birth_date, sex, age, study_date,
                   study_time, description, accession, institution, referring, added_at)
@@ -234,33 +254,36 @@ def read_index_record(path_str):
     try:
         ds = pydicom.dcmread(path_str, stop_before_pixels=True, force=True,
                              specific_tags=_INDEX_TAGS)
-        if not _is_image_header(ds):
-            return None
-        birth = _digits(_tag(ds, 'PatientBirthDate'), 8)
-        study_date = _digits(_tag(ds, 'StudyDate'), 8)
-        return {
-            'study_uid':       _tag(ds, 'StudyInstanceUID'),      # '' = has none: _SyntheticIds
-            'series_uid':      _tag(ds, 'SeriesInstanceUID'),
-            'sop_uid':         _tag(ds, 'SOPInstanceUID') or None,
-            'patient_name':    _person_name(_tag(ds, 'PatientName')),
-            'patient_id':      _tag(ds, 'PatientID'),
-            'birth_date':      birth,
-            'sex':             _tag(ds, 'PatientSex').upper()[:1],
-            'age':             _age_text(_tag(ds, 'PatientAge'), birth, study_date),
-            'study_date':      study_date,
-            'study_time':      _digits(_tag(ds, 'StudyTime'), 6),
-            'description':     _tag(ds, 'StudyDescription'),
-            'accession':       _tag(ds, 'AccessionNumber'),
-            'institution':     _tag(ds, 'InstitutionName'),
-            'referring':       _person_name(_tag(ds, 'ReferringPhysicianName')),
-            'modality':        _tag(ds, 'Modality').upper(),
-            'series_number':   _int(_tag(ds, 'SeriesNumber')),
-            'series_desc':     _tag(ds, 'SeriesDescription'),
-            'body_part':       _tag(ds, 'BodyPartExamined'),
-            'instance_number': _int(_tag(ds, 'InstanceNumber')),
-        }
+        return index_record(ds) if _is_image_header(ds) else None
     except Exception:
         return None
+
+
+def index_record(ds):
+    """Those tags of a header, as the study list has them."""
+    birth = _digits(_tag(ds, 'PatientBirthDate'), 8)
+    study_date = _digits(_tag(ds, 'StudyDate'), 8)
+    return {
+        'study_uid':       _tag(ds, 'StudyInstanceUID'),      # '' = has none: _SyntheticIds
+        'series_uid':      _tag(ds, 'SeriesInstanceUID'),
+        'sop_uid':         _tag(ds, 'SOPInstanceUID') or None,
+        'patient_name':    _person_name(_tag(ds, 'PatientName')),
+        'patient_id':      _tag(ds, 'PatientID'),
+        'birth_date':      birth,
+        'sex':             _tag(ds, 'PatientSex').upper()[:1],
+        'age':             _age_text(_tag(ds, 'PatientAge'), birth, study_date),
+        'study_date':      study_date,
+        'study_time':      _digits(_tag(ds, 'StudyTime'), 6),
+        'description':     _tag(ds, 'StudyDescription'),
+        'accession':       _tag(ds, 'AccessionNumber'),
+        'institution':     _tag(ds, 'InstitutionName'),
+        'referring':       _person_name(_tag(ds, 'ReferringPhysicianName')),
+        'modality':        _tag(ds, 'Modality').upper(),
+        'series_number':   _int(_tag(ds, 'SeriesNumber')),
+        'series_desc':     _tag(ds, 'SeriesDescription'),
+        'body_part':       _tag(ds, 'BodyPartExamined'),
+        'instance_number': _int(_tag(ds, 'InstanceNumber')),
+    }
 
 
 def read_index_records(path_strs):
@@ -641,25 +664,28 @@ _NOBODY = frozenset(('', 'anonymous', 'anonymized', 'anonymised', 'anon', 'unkno
                      'noname', 'no name', 'patient', 'test'))
 
 
-def _look_for_identity(plan):
-    """{field: [words]} of the texts to be carried to a de-identified copy in
+def _look_for_identity(plan, texts):
+    """{key: [words]} of the texts to be carried to a de-identified copy in
     which something was found that may say who the patient is.  All of them,
     with no words, when the originals cannot be read to know what to look for."""
-    texts = {f: text for f, text in plan['fields'].items()
-             if not (isinstance(hvc.FIELD_KINDS.get(f), tuple) and text in hvc.FIELD_KINDS[f])}
-    known, read = set(), 0
-    for path in {f['series']: f['path'] for f in plan['files']}.values() if texts else ():
-        try:                                   # one of each series: operators change
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore')         # pydicom quotes values in its warnings
-                known |= hva.text_identifiers(pydicom.dcmread(path, stop_before_pixels=True, force=True))
-            read += 1
-        except Exception:
-            continue
-    if not read:
+    if not texts:
+        return {}
+    if 'known' not in plan:
+        known, read = set(), 0
+        for path in {f['series']: f['path'] for f in plan['files']}.values():
+            try:                               # one of each series: operators change
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore')     # pydicom quotes values in its warnings
+                    known |= hva.text_identifiers(
+                        pydicom.dcmread(path, stop_before_pixels=True, force=True))
+                read += 1
+            except Exception:
+                continue
+        plan['known'] = known - _NOBODY if read else None
+    if plan['known'] is None:
         return dict.fromkeys(texts, [])
-    found = {f: hva.found_in_text(text, known - _NOBODY) for f, text in texts.items()}
-    return {f: words for f, words in found.items() if words}
+    found = {key: hva.found_in_text(text, plan['known']) for key, text in texts.items()}
+    return {key: words for key, words in found.items() if words}
 
 
 def _same_patient(a, b):
@@ -711,6 +737,7 @@ class Library:
         self._local = threading.local()
         self._online = {}                 # root id -> bool, as last seen
         self._manifest_lock = threading.RLock()     # one writer of collection.json at a time
+        self.marks_in = 0                 # goes up when annotations came in from elsewhere
         self._home = os.path.dirname(_norm_path(self.db_path))
         folder = os.path.dirname(self.db_path)
         if folder:
@@ -902,8 +929,8 @@ class Library:
             conn.execute("DELETE FROM study_root WHERE root_id=?", (root_id,))
             conn.execute("DELETE FROM study_fields WHERE root_id=?", (root_id,))   # ids are used again
             conn.execute("DELETE FROM root WHERE id=?", (root_id,))
-            conn.execute("DELETE FROM meta WHERE key IN (?, ?, ?)",
-                         (f"manifest:{root_id}", f"entries:{root_id}", f"parts:{root_id}"))
+            conn.executemany("DELETE FROM meta WHERE key=?", [
+                (f"{what}:{root_id}",) for what in ('manifest', 'entries', 'parts', 'marks')])
             self._prune(conn)
         self._online.pop(root_id, None)
 
@@ -1081,9 +1108,9 @@ class Library:
         locations is [(root id, file count)]; subdirs maps a root id to the
         folder below that root which holds the study's files ('' = the root
         itself, '/'-separated); fields maps a collection's id to what was
-        entered for the study there, {field: text}."""
+        entered for the study there, {field: text}; marks: see mark_counts."""
         conn = self._conn()
-        locations, subdirs, fields = {}, {}, {}
+        locations, subdirs, fields, marks = {}, {}, {}, self.mark_counts()
         for rid, uid, data in conn.execute("SELECT root_id, study_uid, data FROM study_fields"):
             fields.setdefault(uid, {})[rid] = json.loads(data)
         for uid, rid, n, sub in conn.execute(
@@ -1119,6 +1146,7 @@ class Library:
                 'locations': locs,
                 'subdirs': subdirs.get(uid, {}),
                 'fields': fields.get(uid, {}),
+                'marks': marks.get(uid, (0, 0, 0)),
                 'n_images': max(n for _rid, n in locs),
             })
         return out
@@ -1179,6 +1207,17 @@ class Library:
                 seen.add(sop)
             out.append(_abs(root, rel))
         return out
+
+    def study_at(self, path):
+        """UID under which the study of a file is listed, '' if the file is not."""
+        path, conn = _norm_path(path), self._conn()
+        for rid, root in conn.execute("SELECT id, path FROM root").fetchall():
+            if _is_inside(path, root):
+                row = conn.execute("SELECT se.study_uid FROM file f JOIN series se ON se.series_uid = f.series_uid "
+                                   "WHERE f.root_id=? AND f.relpath=?", (rid, _rel_to(path, root))).fetchone()
+                if row:
+                    return row[0]
+        return ''
 
     # ── what the user entered ─────────────────────────────────
     def _set_user(self, study_uids, column, value):
@@ -1264,6 +1303,157 @@ class Library:
                 "ON CONFLICT(study_uid) DO UPDATE SET opened_at=excluded.opened_at, "
                 "status=CASE WHEN status=? THEN ? ELSE status END",
                 (study_uid, STATUS_ACTIVE, time.time(), STATUS_UNREAD, STATUS_ACTIVE))
+
+    # ── annotations and key images ────────────────────────────
+    @staticmethod
+    def _mark(row):
+        """(id, study, image, frame, type, changed, data) -> a mark of hv_marks."""
+        mark = dict(zip(('id', 'study', 'image', 'frame', 'type', 'changed'), row))
+        if not mark['type']:
+            del mark['type']
+            return {**mark, 'deleted': True}
+        return {**json.loads(row[6]), **mark}
+
+    def put_marks(self, marks, now=False):
+        """Keep marks that are new, changed or deleted -> those that were taken:
+        not one of which a later version is here.  now: what the user has just
+        done, which counts even if the clock of another PC was ahead."""
+        conn = self._conn()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")      # sync_collection may be taking in others
+            return self._put_marks(conn, marks, now)
+
+    def _put_marks(self, conn, marks, now=False):
+        taken = []
+        for m in marks:
+            row = conn.execute(f"{_MARKS} WHERE id=?", (m['id'],)).fetchone()
+            if row is not None and not hvm.is_later(m, self._mark(row)):
+                if not now:
+                    continue
+                m = {**m, 'changed': row[5] + 1}
+            rest = {k: v for k, v in m.items() if k not in (
+                'id', 'study', 'image', 'frame', 'type', 'changed', 'deleted')}
+            conn.execute(
+                "INSERT OR REPLACE INTO mark(id, study_uid, image, frame, type, changed, data) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?)",
+                (m['id'], m['study'], m['image'], m['frame'], m.get('type', ''), m['changed'],
+                 json.dumps(rest, ensure_ascii=False) if rest else '{}'))
+            taken.append(m)
+        return taken
+
+    def marks_on(self, images):
+        """What is on these images (hv_marks.image_of), in the order it was made."""
+        images, conn, out = list(dict.fromkeys(images)), self._conn(), []
+        for i in range(0, len(images), 500):
+            some = images[i:i + 500]
+            out += conn.execute(f"{_MARKS} WHERE type<>'' AND image IN "
+                                f"({', '.join('?' * len(some))})", some).fetchall()
+        return [self._mark(row) for row in sorted(out)]
+
+    def marks_of(self, study_uid, with_deleted=False):
+        """What is on the images of a study."""
+        rows = self._conn().execute(f"{_MARKS} WHERE study_uid=? ORDER BY id", (study_uid,))
+        return [self._mark(row) for row in rows if row[4] or with_deleted]
+
+    def marks_by_content(self):
+        """Whether there are any on files without a UID, which have to be read
+        to be recognised (hv_marks.content_id)."""
+        return self._conn().execute("SELECT 1 FROM mark WHERE image>='x-' AND image<'x.' "
+                                    "AND type<>'' LIMIT 1").fetchone() is not None
+
+    def mark_counts(self, study_uid=None):
+        """{study UID: (annotations, how many of them are measurements, key images)}"""
+        out = {}
+        for uid, kind, n in self._conn().execute(
+                "SELECT study_uid, type, COUNT(*) FROM mark WHERE type<>'' "
+                + ("" if study_uid is None else "AND study_uid=? ") + "GROUP BY study_uid, type",
+                () if study_uid is None else (study_uid,)):
+            notes, measured, keys = out.get(uid, (0, 0, 0))
+            out[uid] = ((notes, measured, keys + n) if kind == 'key' else
+                        (notes + n, measured + n * (kind in hvm.MEASURED), keys))
+        return out
+
+    def measurements(self, study_uid):
+        """[(mark, {'number', 'series', 'modality', 'image'} of where it is)]: what
+        was measured in a study, in the order of its images."""
+        marks = [m for m in self.marks_of(study_uid) if m['type'] in hvm.MEASURED and 'value' in m]
+        where = {sop: dict(number=number, series=desc or '', modality=modality or '', image=image)
+                 for sop, number, desc, modality, image in self._conn().execute(
+                     "SELECT f.sop_uid, se.number, se.description, se.modality, f.instance_number "
+                     "FROM series se CROSS JOIN file f ON f.series_uid = se.series_uid "
+                     "WHERE se.study_uid=? AND f.sop_uid IS NOT NULL", (study_uid,))} if marks else {}
+        nowhere = dict(number=None, series='', modality='', image=None)
+        return sorted(((m, where.get(m['image'], nowhere)) for m in marks), key=hvm.in_order)
+
+    def _sync_marks(self, root_id, folder, studies):
+        """Bring the annotations on a collection's images and its files of them
+        into step.  Only those that changed on either side since the last time
+        are read; that is known from what this library remembers of both.
+        Everything is read before anything is written: the folder may be
+        write-protected."""
+        conn = self._conn()
+        known = json.loads(self.setting(f"marks:{root_id}", '{}'))
+        place = os.path.join(folder, hvm.FOLDER)
+
+        def on_disk(name):
+            st = os.stat(os.path.join(place, name))
+            return [st.st_size, st.st_mtime_ns]
+        try:
+            files = {n for n in os.listdir(place) if re.fullmatch(r'[0-9a-f]{20}\.json', n)}
+        except FileNotFoundError:
+            files = set()
+
+        def in_library():
+            return {uid: [n, total] for uid, n, total in conn.execute(
+                "SELECT study_uid, COUNT(*), SUM(changed) FROM mark GROUP BY study_uid")}
+        here = in_library()
+        names = {hvm.file_name(uid): uid for uid in studies if uid in here or files}
+        seen, damaged, to_write = {}, [], []
+        for name in sorted(files | {n for n, uid in names.items() if uid in here}):
+            uid = names.get(name)
+            state = [on_disk(name) if name in files else None, here.get(uid)]
+            if uid is not None and known.get(name) == state:
+                seen[name] = state
+                continue
+            theirs = []
+            if name in files:
+                path = os.path.join(place, name)
+                try:
+                    study, theirs = hvm.load(path)
+                    if hvm.file_name(study) != name:
+                        continue                        # not a file of ours
+                    theirs = [{**m, 'study': study} for m in theirs]
+                except ValueError:
+                    damaged.append(path)
+                    files.discard(name)
+            if theirs:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    taken = self._put_marks(conn, theirs)
+                self.marks_in += len(taken)
+            if uid is None:                             # the study's copy is gone
+                if name in files:
+                    hvc.remove_quietly(os.path.join(place, name))
+                continue
+            mine = self.marks_of(uid, with_deleted=True)
+            if name not in files and all(m.get('deleted') for m in mine):
+                continue
+            seen[name] = [state[0], [len(mine), sum(m['changed'] for m in mine)]]
+            if name not in files or {m['id']: m for m in theirs} != {m['id']: m for m in mine}:
+                to_write.append((name, uid, mine))
+        try:
+            for path in damaged:
+                os.replace(path, f"{path}.damaged-{time.strftime('%Y%m%d-%H%M%S')}")
+            while to_write:
+                name, uid, mine = to_write[0]
+                hvm.save(folder, uid, mine)
+                seen[name][0] = on_disk(name)
+                del to_write[0]
+        finally:
+            for name, *_what in to_write:               # again the next time
+                del seen[name]
+            if seen != known:
+                self.set_setting(f"marks:{root_id}", json.dumps(seen))
 
     # ── small settings ────────────────────────────────────────
     def setting(self, key, default=''):
@@ -1497,7 +1687,8 @@ class Library:
                   get_executor=None, discard_executor=None):
         """Copy studies into a collection as copy_plan laid it out -> the result
         of hv_collection.copy_studies or hv_anonymize.anonymize_studies, the
-        latter with that of _carry_fields as 'carried' and 'held_back'."""
+        latter with that of _carry_fields as 'carried' and 'held_back', and that
+        of _carry_marks as 'marks' and also in 'held_back'."""
         folder = self._collection_path(root_id)
 
         def run(work, items, stop, long):
@@ -1520,6 +1711,8 @@ class Library:
             else:
                 res = go()
             res['carried'], res['held_back'] = self._carry_fields(root_id, folder, plans)
+            res['marks'], held = self._carry_marks(root_id, folder, plans)
+            res['held_back'] += held
         if res['left']:
             known = json.loads(self.setting(f"parts:{root_id}", '[]'))
             self.set_setting(f"parts:{root_id}", json.dumps(
@@ -1750,16 +1943,63 @@ class Library:
             if (self._fields(conn, root_id, uid) is not None
                     or hvc.fields_of(entries.get(uid, {})) is not None):
                 continue
-            found = _look_for_identity(plan)
-            if 'code' not in plan:                       # all its images were there already
-                plan['code'] = (conn.execute("SELECT code FROM anon_study WHERE new_uid=?",
-                                             (uid,)).fetchone() or ('',))[0]
+            found = _look_for_identity(plan, {
+                f: text for f, text in plan['fields'].items()
+                if not (isinstance(hvc.FIELD_KINDS.get(f), tuple) and text in hvc.FIELD_KINDS[f])})
+            self._give_code(plan)
             with conn:
                 self._store_fields(conn, root_id, uid, {
                     f: text for f, text in plan['fields'].items() if f not in found})
             carried += len(found) < len(plan['fields'])
             held_back += [(plan, f, found[f]) for f in hvc.FIELD_KINDS if f in found]
         return carried, held_back
+
+    def _carry_marks(self, root_id, folder, plans):
+        """Give de-identified copies the annotations and key images of their
+        originals -> (how many, [(plan, 'annotation', words)] of the studies with
+        texts that stay behind because they may say who the patient is).
+
+        Each of them once: one that was deleted in the copy must not come back
+        when images are added to it."""
+        key, conn = self._anon_key(root_id), self._conn()
+        carried, held_back = 0, []
+        for plan in plans:
+            marks = [m for m in self.marks_of(plan['source_uid']) if m['type'] in hvm.KINDS]
+            if not marks or not plan['dir']:
+                continue
+            there = {n for _d, _dirs, names in os.walk(os.path.join(folder, plan['dir'])) for n in names}
+            new_uids = {f['source_sop']: f['sop'] for f in plan['files'] if f['sop']}
+            if any(m['image'].startswith('x-') for m in marks):         # files without a UID
+                for path in (f['path'] for f in plan['files'] if not f['sop']):
+                    try:
+                        new_uids[hvm.content_id(path)] = hva.new_uid(key['secret'], hva.sop_from_content(path))
+                    except OSError:
+                        continue
+            new_uids = {old: new for old, new in new_uids.items() if hvc.file_name(new) in there}
+            done = {i for (i,) in conn.execute("SELECT id FROM anon_mark WHERE set_id=?",
+                                               (key['set_id'],))}
+            marks = [m for m in marks if m['image'] in new_uids and m['id'] not in done]
+            found = _look_for_identity(plan, {m['id']: m['text'] for m in marks if m['type'] == 'text'})
+            new = [hvm.new(m['type'], plan['study_uid'], new_uids[m['image']], m['frame'],
+                           **{k: m[k] for k in hvm.OWN if k in m})
+                   for m in marks if m['id'] not in found]
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                self._put_marks(conn, new)
+                conn.executemany("INSERT OR IGNORE INTO anon_mark(set_id, id) VALUES(?, ?)",
+                                 [(key['set_id'], m['id']) for m in marks])
+            carried += len(new)
+            if found:
+                self._give_code(plan)
+                held_back.append((plan, 'annotation', list(dict.fromkeys(
+                    w for words in found.values() for w in words))))
+        return carried, held_back
+
+    def _give_code(self, plan):
+        if 'code' not in plan:                           # all its images were there already
+            plan['code'] = (self._conn().execute(
+                "SELECT code FROM anon_study WHERE new_uid=?", (plan['study_uid'],)).fetchone()
+                or ('',))[0]
 
     def originals(self, root_id):
         """{study UID of a de-identified copy: the original's} for a collection."""
@@ -1854,8 +2094,11 @@ class Library:
                     sub = hvc.entry_dir(man['studies'][uid])
                     if not sub or not os.path.isdir(os.path.join(folder, sub)):
                         del man['studies'][uid]          # its copy is gone
-                if not digest or json.dumps(man, sort_keys=True) != before:
-                    self._agree(root_id, man, hvc.save_manifest(folder, man))
+                try:
+                    if not digest or json.dumps(man, sort_keys=True) != before:
+                        self._agree(root_id, man, hvc.save_manifest(folder, man))
+                finally:            # what others drew comes in also where nothing can be written
+                    self._sync_marks(root_id, folder, man['studies'])
             return True
         except (OSError, ValueError):
             return False
@@ -1906,9 +2149,12 @@ class Library:
 
     def trash_list(self, root_id, study_uid):
         """What to send to the recycle bin to take a study out of a collection:
-        its folder when nothing else is in it, otherwise its files one by one."""
+        its folder when nothing else is in it, otherwise its files one by one,
+        and the file with its annotations."""
         folder = self._collection_path(root_id)
         conn = self._conn()
+        marks = os.path.join(folder, hvm.FOLDER, hvm.file_name(study_uid))
+        marks = [marks] if os.path.lexists(marks) else []
         rels = {rel for (rel,) in conn.execute(
             f"SELECT f.relpath {_FILES_OF_STUDY}", (study_uid, root_id))}
         row = conn.execute("SELECT subdir FROM study_root WHERE root_id=? AND study_uid=?",
@@ -1920,8 +2166,8 @@ class Library:
                        for d, _dirs, names in os.walk(top) for n in names
                        if not hvc.is_clutter(n)}
             if on_disk <= rels:
-                return [top] if os.path.isdir(top) else []
-        return [p for p in (_abs(folder, rel) for rel in sorted(rels)) if os.path.lexists(p)]
+                return ([top] if os.path.isdir(top) else []) + marks
+        return [p for p in (_abs(folder, rel) for rel in sorted(rels)) if os.path.lexists(p)] + marks
 
     def forget_copy(self, root_id, study_uid):
         """Drop a study's rows for a collection once its files are gone."""
@@ -2007,7 +2253,7 @@ class Library:
 
         Returns {'roots': ids of the folders added, 'scan': ids of every
         folder it touched (scan them), 'entries': number of studies whose
-        status/star/memo/tags or fields came in or changed}."""
+        status/star/memo/tags, fields or annotations came in or changed}."""
         src_path = _norm_path(src_path)
         if os.path.normcase(src_path) == os.path.normcase(_norm_path(self.db_path)):
             raise ValueError("that is the library in use")
@@ -2054,6 +2300,7 @@ class Library:
                 if outcome in ('added', 'exists') and (kind or 'folder') != 'folder':
                     entries |= self._merge_fields(src, src_id, rid, purpose)
             entries |= self._merge_user_entries(src)
+            entries |= self._merge_marks(src)
             self._merge_linking(src)
             self._merge_filters(src, moves)
         finally:
@@ -2116,6 +2363,15 @@ class Library:
                         changed.add(uid)
         return changed
 
+    def _merge_marks(self, src):
+        """Bring in annotations and key images -> the studies changed."""
+        if not src.execute("SELECT 1 FROM sqlite_master WHERE name='mark'").fetchone():
+            return set()
+        taken = self.put_marks([m for m in map(hvm.clean, map(self._mark, src.execute(_MARKS)))
+                                if m is not None])
+        self.marks_in += len(taken)
+        return {m['study'] for m in taken}
+
     def _merge_filters(self, src, moves):
         """Bring in the saved filters that are not here yet, under another
         name if theirs is taken."""
@@ -2134,7 +2390,7 @@ class Library:
         """Bring in who is who in the collections of de-identified copies."""
         conn = self._conn()
         with conn:
-            for table in ('anon_set', 'anon_study'):
+            for table in ('anon_set', 'anon_study', 'anon_mark'):
                 if src.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
                     cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
                     conn.executemany(
@@ -2176,6 +2432,7 @@ class Library:
         if row is not None and old_uid != new_uid:
             cls._merge_entries(conn, [(new_uid,) + tuple(row)])
             conn.execute("DELETE FROM study_user WHERE study_uid=?", (old_uid,))
+        conn.execute("UPDATE mark SET study_uid=? WHERE study_uid=?", (new_uid, old_uid))
 
     # ── maintenance ───────────────────────────────────────────
     def clear_index(self):
@@ -2194,7 +2451,7 @@ class Library:
         conn = self._conn()
         with conn:
             for t in _INDEX_TABLES + ('root', 'study_user', 'study_fields',
-                                      'anon_set', 'anon_study'):
+                                      'anon_set', 'anon_study', 'mark', 'anon_mark'):
                 conn.execute(f"DELETE FROM {t}")
             conn.execute("DELETE FROM meta WHERE key<>'schema_version'")
         self._online.clear()

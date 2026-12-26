@@ -39,7 +39,7 @@ except ImportError:
     PYDICOM_OK = False
 
 APP_NAME    = "HwangViewer"
-APP_VERSION = "4.8.1"
+APP_VERSION = "4.9.0"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -50,7 +50,7 @@ APP_VERSION = "4.8.1"
 from hv_dicom import (
     _read_dicom_header, _read_dicom_headers, _read_pixel_array, _pixel_args,
     _thumbnail, _collect_dicom_candidates, _tag, _fmt_date,
-    _end_with_parent, images_of, image_starts, image_key, is_clip, is_colour, is_slow, is_video,
+    _end_with_parent, images_of, image_starts, image_key, still, is_clip, is_colour, is_slow, is_video,
     header_window, windowed, luminance, scale_between, AS_STORED,
 )
 
@@ -299,12 +299,15 @@ try:
     )
     from PyQt6.QtCore import (
         Qt, QObject, pyqtSignal, QSize, QEvent, QRect, QPoint, QTimer, QSignalBlocker,
-        QTranslator, QSaveFile
+        QTranslator, QSaveFile, QPointF
     )
     from PyQt6.QtGui import (
         QImage, QPixmap, QPainter, QPen, QColor,
-        QFont, QFontMetrics, QPalette, QAction, QKeySequence, QCursor, QIcon, QImageWriter
+        QFont, QFontMetrics, QPalette, QAction, QKeySequence, QCursor, QIcon, QImageWriter,
+        QPolygonF
     )
+    import hv_marks as hvm
+    import sqlite3
     from hv_library import Library, PORTABLE_NAME, _person_name
     from hv_library_ui import LibraryPage, as_image, STRINGS as _LIBRARY_STRINGS
     PYQT_OK = True
@@ -383,11 +386,16 @@ _SHORTCUTS_HTML = {
 </table>
 <h3>✏️ Annotation</h3>
 <table cellpadding='4'>
-<tr><td><b>Measure / Arrow / Text / ROI</b></td><td>툴바 또는 Annotation 메뉴에서 선택 후 영상 위에 작성</td></tr>
+<tr><td><b>Measure / Arrow / Text / ROI / Polygon</b></td><td>툴바 또는 Annotation 메뉴에서 선택 후 영상 위에 작성<br><span style='color:#888;'>저장되어 다음에 열 때도 나옵니다. 지우려면 우클릭</span></td></tr>
+<tr><td><b>Polygon</b></td><td>윤곽을 끌어서 따라 그리거나, 한 점씩 클릭<br><span style='color:#888;'>닫기: 더블클릭, 첫 점 클릭, 우클릭, Enter · 한 점 취소: Backspace · 그만두기: Esc</span></td></tr>
 <tr><td><b>ESC</b></td><td>현재 annotation tool 종료</td></tr>
 <tr><td><b>기존 annotation 드래그</b></td><td>툴 선택 없이도 위치 수정<br><span style='color:#888;'>ROI/선/화살표/text를 잡아 이동, ROI는 이동 후 통계 재계산</span></td></tr>
 <tr><td><b>측정값 박스 드래그</b></td><td>ROI 통계나 length 라벨 박스 위치만 이동</td></tr>
-<tr><td><b>CLR Ann / CLR All Ann</b></td><td>활성 패널 또는 전체 패널 annotation 삭제</td></tr>
+<tr><td><b>Delete</b></td><td>마지막 annotation 삭제</td></tr>
+<tr><td><b>Ctrl+Z</b></td><td>annotation 되돌리기</td></tr>
+<tr><td><b>CLR Ann / CLR All Ann</b></td><td>활성 패널의 시리즈 또는 이 탭 전체의 annotation 삭제</td></tr>
+<tr><td><b>K</b></td><td>대표 영상으로 표시 / 해제</td></tr>
+<tr><td><b>Shift+K</b></td><td>대표 영상만 보기 / 원래 시리즈로</td></tr>
 </table>
 <h3>⌨ Navigation</h3>
 <table cellpadding='4'>
@@ -459,11 +467,16 @@ Smooth: 1px per 4px mouse</span></td></tr>
 </table>
 <h3>✏️ Annotation</h3>
 <table cellpadding='4'>
-<tr><td><b>Measure / Arrow / Text / ROI</b></td><td>Select from toolbar or Annotation menu, then draw on the image</td></tr>
+<tr><td><b>Measure / Arrow / Text / ROI / Polygon</b></td><td>Select from toolbar or Annotation menu, then draw on the image<br><span style='color:#888;'>Kept, and there again when the study is opened. Right-click to delete one</span></td></tr>
+<tr><td><b>Polygon</b></td><td>Drag along the outline, or click point by point<br><span style='color:#888;'>Close it: double-click, click the first point, right-click, Enter · One point back: Backspace · Cancel: Esc</span></td></tr>
 <tr><td><b>ESC</b></td><td>Exit the current annotation tool</td></tr>
 <tr><td><b>Drag existing annotation</b></td><td>Edit position without selecting a tool<br><span style='color:#888;'>Move ROI, line, arrow, or text directly; ROI statistics are recalculated after move</span></td></tr>
 <tr><td><b>Drag value box</b></td><td>Move only the ROI statistics or length label box</td></tr>
-<tr><td><b>CLR Ann / CLR All Ann</b></td><td>Delete annotations in the active panel or all panels</td></tr>
+<tr><td><b>Delete</b></td><td>Delete the last annotation</td></tr>
+<tr><td><b>Ctrl+Z</b></td><td>Undo the last change to the annotations</td></tr>
+<tr><td><b>CLR Ann / CLR All Ann</b></td><td>Delete the annotations in the series of the active panel, or in the whole tab</td></tr>
+<tr><td><b>K</b></td><td>Mark as a key image / unmark</td></tr>
+<tr><td><b>Shift+K</b></td><td>Key images only / back to the series</td></tr>
 </table>
 <h3>⌨ Navigation</h3>
 <table cellpadding='4'>
@@ -533,6 +546,19 @@ Suave: 1px por cada 4px de ratón</span></td></tr>
 <tr><td><b>Arrastrar der.</b></td><td>W/L (↕) &amp; W/W (↔)</td></tr>
 <tr><td><b>Clic izq. (Cross-ref ON)</b></td><td>Establecer posición cruzada</td></tr>
 </table>
+<h3>✏️ Annotation</h3>
+<table cellpadding='4'>
+<tr><td><b>Measure / Arrow / Text / ROI / Polygon</b></td><td>Elegir en la barra o en el menú Annotation y dibujar sobre la imagen<br><span style='color:#888;'>Se guardan y aparecen al volver a abrir el estudio. Clic derecho para eliminar una</span></td></tr>
+<tr><td><b>Polygon</b></td><td>Arrastrar siguiendo el contorno, o hacer clic punto por punto<br><span style='color:#888;'>Cerrar: doble clic, clic en el primer punto, clic derecho, Intro · Un punto atrás: Retroceso · Cancelar: Esc</span></td></tr>
+<tr><td><b>ESC</b></td><td>Salir de la herramienta actual</td></tr>
+<tr><td><b>Arrastrar una anotación</b></td><td>Moverla sin elegir herramienta; las estadísticas se recalculan</td></tr>
+<tr><td><b>Arrastrar el cuadro de valores</b></td><td>Mover solo el cuadro</td></tr>
+<tr><td><b>Supr</b></td><td>Eliminar la última anotación</td></tr>
+<tr><td><b>Ctrl+Z</b></td><td>Deshacer el último cambio en las anotaciones</td></tr>
+<tr><td><b>CLR Ann / CLR All Ann</b></td><td>Eliminar las anotaciones de la serie del panel activo o de toda la pestaña</td></tr>
+<tr><td><b>K</b></td><td>Marcar como imagen clave / desmarcar</td></tr>
+<tr><td><b>Mayús+K</b></td><td>Solo imágenes clave / volver a la serie</td></tr>
+</table>
 <h3>⌨ Navigation</h3>
 <table cellpadding='4'>
 <tr><td><b>↑ / ←</b></td><td>Corte anterior</td></tr>
@@ -601,6 +627,19 @@ Suave: 1px por cada 4px de ratón</span></td></tr>
 <tr><td><b>右ドラッグ</b></td><td>W/L (↕) &amp; W/W (↔)</td></tr>
 <tr><td><b>左クリック (Cross-ref ON)</b></td><td>クロス位置を指定</td></tr>
 </table>
+<h3>✏️ Annotation</h3>
+<table cellpadding='4'>
+<tr><td><b>Measure / Arrow / Text / ROI / Polygon</b></td><td>ツールバーまたは Annotation メニューで選び、画像の上に描く<br><span style='color:#888;'>保存され、次に開いたときも表示されます。右クリックで削除</span></td></tr>
+<tr><td><b>Polygon</b></td><td>輪郭をドラッグしてなぞるか、1点ずつクリック<br><span style='color:#888;'>閉じる: ダブルクリック、最初の点をクリック、右クリック、Enter · 1点戻す: Backspace · 中止: Esc</span></td></tr>
+<tr><td><b>ESC</b></td><td>現在のツールを終了</td></tr>
+<tr><td><b>注釈をドラッグ</b></td><td>ツールを選ばずに移動 (統計は再計算)</td></tr>
+<tr><td><b>計測値の枠をドラッグ</b></td><td>枠だけを移動</td></tr>
+<tr><td><b>Delete</b></td><td>最後の注釈を削除</td></tr>
+<tr><td><b>Ctrl+Z</b></td><td>注釈の変更を元に戻す</td></tr>
+<tr><td><b>CLR Ann / CLR All Ann</b></td><td>アクティブパネルのシリーズ、またはタブ全体の注釈を削除</td></tr>
+<tr><td><b>K</b></td><td>代表画像にする / 外す</td></tr>
+<tr><td><b>Shift+K</b></td><td>代表画像だけを表示 / 元のシリーズへ</td></tr>
+</table>
 <h3>⌨ Navigation</h3>
 <table cellpadding='4'>
 <tr><td><b>↑ / ←</b></td><td>前のスライス</td></tr>
@@ -668,6 +707,19 @@ Suave: 1px por cada 4px de ratón</span></td></tr>
 <tr><td><b>左键拖动 (平移ON)</b></td><td>移动图像</td></tr>
 <tr><td><b>右键拖动</b></td><td>W/L (↕) &amp; W/W (↔)</td></tr>
 <tr><td><b>左键单击 (交叉参考ON)</b></td><td>设置交叉位置</td></tr>
+</table>
+<h3>✏️ Annotation</h3>
+<table cellpadding='4'>
+<tr><td><b>Measure / Arrow / Text / ROI / Polygon</b></td><td>在工具栏或 Annotation 菜单中选择后在图像上绘制<br><span style='color:#888;'>会保存，下次打开时仍然显示。右键可删除</span></td></tr>
+<tr><td><b>Polygon</b></td><td>沿轮廓拖动描绘，或逐点单击<br><span style='color:#888;'>闭合: 双击、单击第一个点、右键、Enter · 退回一点: Backspace · 取消: Esc</span></td></tr>
+<tr><td><b>ESC</b></td><td>退出当前工具</td></tr>
+<tr><td><b>拖动已有标注</b></td><td>无需选择工具即可移动 (统计值会重新计算)</td></tr>
+<tr><td><b>拖动数值框</b></td><td>仅移动数值框</td></tr>
+<tr><td><b>Delete</b></td><td>删除最后一个标注</td></tr>
+<tr><td><b>Ctrl+Z</b></td><td>撤销标注的更改</td></tr>
+<tr><td><b>CLR Ann / CLR All Ann</b></td><td>删除当前面板序列或整个标签页的标注</td></tr>
+<tr><td><b>K</b></td><td>标记为关键图像 / 取消</td></tr>
+<tr><td><b>Shift+K</b></td><td>仅看关键图像 / 返回原序列</td></tr>
 </table>
 <h3>⌨ Navigation</h3>
 <table cellpadding='4'>
@@ -738,6 +790,22 @@ _TRANSLATIONS = {
         'tab_close_all':        "모든 탭 닫기",
         'tab_close_one':        "이 환자만 닫기",
         'tab_close_every':      "모든 환자 닫기 ({n})",
+        'mark_deleted':         "주석을 지웠습니다. Ctrl+Z로 되돌립니다.",
+        'mark_cleared':         "주석 {n}개를 지웠습니다. Ctrl+Z로 되돌립니다.",
+        'mark_clear_title':     "주석 지우기",
+        'mark_clear_ask':       "주석 {n}개를 지울까요? 저장된 것도 지워집니다.\n\n잠시 감추기만 하려면 T를 누르세요. 한 번에 태그, 두 번에 주석까지 꺼집니다.",
+        'mark_none':            "지울 주석이 없습니다.",
+        'mark_undone':          "되돌렸습니다.",
+        'mark_no_undo':         "되돌릴 것이 없습니다.",
+        'mark_not_saved':       "주석을 저장하지 못했습니다({error}). 다음에 주석을 고칠 때 다시 시도합니다.",
+        'mark_outline':         "윤곽을 끌어서 따라 그리거나, 한 점씩 클릭하고 더블클릭으로 닫습니다.  Backspace: 한 점 취소  Esc: 그만두기",
+        'key_on':               "대표 영상으로 표시했습니다.  Shift+K: 대표 영상만 보기",
+        'key_off':              "대표 영상 표시를 지웠습니다.",
+        'key_none':             "이 스터디에 대표 영상이 없습니다. 영상에서 K를 누르면 표시됩니다.",
+        'key_shown':            "대표 영상 {n}장만 봅니다.  Shift+K: 원래 시리즈로",
+        'key_back':             "원래 시리즈로 돌아왔습니다.",
+        'key_button':           "★ 대표 영상 {n}",
+        'key_button_tip':       "대표 영상만 넘겨 보기 / 원래 시리즈로 (Shift+K)",
         'btn_ok':               "확인",
         'btn_yes':              "예(&Y)",
         'btn_no':               "아니요(&N)",
@@ -806,6 +874,22 @@ _TRANSLATIONS = {
         'tab_close_all':        "Close all tabs",
         'tab_close_one':        "Close this patient only",
         'tab_close_every':      "Close all patients ({n})",
+        'mark_deleted':         "Annotation deleted. Ctrl+Z brings it back.",
+        'mark_cleared':         "{n} annotations deleted. Ctrl+Z brings them back.",
+        'mark_clear_title':     "Delete annotations",
+        'mark_clear_ask':       "Delete {n} annotations? What was saved is deleted, too.\n\nTo hide them for now, press T: once for the tags, twice for the annotations as well.",
+        'mark_none':            "There are no annotations to delete.",
+        'mark_undone':          "Undone.",
+        'mark_no_undo':         "There is nothing to undo.",
+        'mark_not_saved':       "The annotations could not be saved ({error}). This is tried again with the next one.",
+        'mark_outline':         "Drag along the outline, or click point by point and double-click to close it.  Backspace: one point back  Esc: cancel",
+        'key_on':               "Marked as a key image.  Shift+K: key images only",
+        'key_off':              "No longer a key image.",
+        'key_none':             "This study has no key images. Press K on an image to mark it.",
+        'key_shown':            "Showing the {n} key images only.  Shift+K: back to the series",
+        'key_back':             "Back in the series.",
+        'key_button':           "★ Key images {n}",
+        'key_button_tip':       "Key images only / back to the series (Shift+K)",
         'btn_ok':               "OK",
         'btn_yes':              "&Yes",
         'btn_no':               "&No",
@@ -874,6 +958,22 @@ _TRANSLATIONS = {
         'tab_close_all':        "Cerrar todas las pestañas",
         'tab_close_one':        "Cerrar solo este paciente",
         'tab_close_every':      "Cerrar todos los pacientes ({n})",
+        'mark_deleted':         "Anotación eliminada. Ctrl+Z la recupera.",
+        'mark_cleared':         "{n} anotaciones eliminadas. Ctrl+Z las recupera.",
+        'mark_clear_title':     "Eliminar anotaciones",
+        'mark_clear_ask':       "¿Eliminar {n} anotaciones? También se elimina lo guardado.\n\nPara ocultarlas por ahora, pulse T: una vez oculta los datos DICOM, dos veces también las anotaciones.",
+        'mark_none':            "No hay anotaciones que eliminar.",
+        'mark_undone':          "Deshecho.",
+        'mark_no_undo':         "No hay nada que deshacer.",
+        'mark_not_saved':       "No se pudieron guardar las anotaciones ({error}). Se intentará de nuevo con la próxima.",
+        'mark_outline':         "Arrastre siguiendo el contorno, o haga clic punto por punto y doble clic para cerrarlo.  Retroceso: un punto atrás  Esc: cancelar",
+        'key_on':               "Marcada como imagen clave.  Mayús+K: solo imágenes clave",
+        'key_off':              "Ya no es una imagen clave.",
+        'key_none':             "Este estudio no tiene imágenes clave. Pulse K en una imagen para marcarla.",
+        'key_shown':            "Solo se muestran las {n} imágenes clave.  Mayús+K: volver a la serie",
+        'key_back':             "De vuelta en la serie.",
+        'key_button':           "★ Imágenes clave {n}",
+        'key_button_tip':       "Solo imágenes clave / volver a la serie (Mayús+K)",
         'btn_ok':               "Aceptar",
         'btn_yes':              "&Sí",
         'btn_no':               "&No",
@@ -942,6 +1042,22 @@ _TRANSLATIONS = {
         'tab_close_all':        "すべてのタブを閉じる",
         'tab_close_one':        "この患者だけ閉じる",
         'tab_close_every':      "すべての患者を閉じる ({n})",
+        'mark_deleted':         "注釈を削除しました。Ctrl+Zで元に戻せます。",
+        'mark_cleared':         "注釈{n}個を削除しました。Ctrl+Zで元に戻せます。",
+        'mark_clear_title':     "注釈の削除",
+        'mark_clear_ask':       "注釈{n}個を削除しますか？保存されたものも削除されます。\n\n一時的に隠すだけなら T を押してください。1回でタグ、2回で注釈も消えます。",
+        'mark_none':            "削除する注釈がありません。",
+        'mark_undone':          "元に戻しました。",
+        'mark_no_undo':         "元に戻すものがありません。",
+        'mark_not_saved':       "注釈を保存できませんでした({error})。次に注釈を変更したときに再試行します。",
+        'mark_outline':         "輪郭をドラッグしてなぞるか、1点ずつクリックしてダブルクリックで閉じます。  Backspace: 1点戻す  Esc: 中止",
+        'key_on':               "代表画像にしました。  Shift+K: 代表画像だけを表示",
+        'key_off':              "代表画像の印を外しました。",
+        'key_none':             "この検査に代表画像はありません。画像の上で K を押すと印が付きます。",
+        'key_shown':            "代表画像{n}枚だけを表示しています。  Shift+K: 元のシリーズへ",
+        'key_back':             "元のシリーズに戻りました。",
+        'key_button':           "★ 代表画像 {n}",
+        'key_button_tip':       "代表画像だけを表示 / 元のシリーズへ (Shift+K)",
         'btn_ok':               "OK",
         'btn_yes':              "はい(&Y)",
         'btn_no':               "いいえ(&N)",
@@ -1010,6 +1126,22 @@ _TRANSLATIONS = {
         'tab_close_all':        "关闭所有标签页",
         'tab_close_one':        "仅关闭此患者",
         'tab_close_every':      "关闭所有患者 ({n})",
+        'mark_deleted':         "已删除标注。按 Ctrl+Z 恢复。",
+        'mark_cleared':         "已删除 {n} 个标注。按 Ctrl+Z 恢复。",
+        'mark_clear_title':     "删除标注",
+        'mark_clear_ask':       "要删除 {n} 个标注吗？已保存的也会被删除。\n\n如果只想暂时隐藏，请按 T：按一次隐藏标签，按两次连标注一起隐藏。",
+        'mark_none':            "没有可删除的标注。",
+        'mark_undone':          "已撤销。",
+        'mark_no_undo':         "没有可撤销的操作。",
+        'mark_not_saved':       "无法保存标注（{error}）。下次修改标注时会再试。",
+        'mark_outline':         "沿轮廓拖动描画，或逐点单击并双击闭合。  Backspace：退回一点  Esc：取消",
+        'key_on':               "已标为关键图像。  Shift+K：只看关键图像",
+        'key_off':              "已取消关键图像标记。",
+        'key_none':             "此检查没有关键图像。在图像上按 K 即可标记。",
+        'key_shown':            "只显示 {n} 张关键图像。  Shift+K：回到原序列",
+        'key_back':             "已回到原序列。",
+        'key_button':           "★ 关键图像 {n}",
+        'key_button_tip':       "只看关键图像 / 回到原序列 (Shift+K)",
         'btn_ok':               "确定",
         'btn_yes':              "是(&Y)",
         'btn_no':               "否(&N)",
@@ -1600,6 +1732,9 @@ class _ClipBar(QWidget):
             self.panel.player.release('capture')
         self.place()
 
+    def is_captured(self):
+        return self._captured
+
     def place(self):
         box = self.panel.letterbox()
         if (box is None or box.width() < 140 or self._captured or not self.panel.show_tags
@@ -1684,6 +1819,146 @@ class _ClipBar(QWidget):
         p.end()
 
 
+# ─────────────────────────────────────────────────────────────
+#  Annotations and key images
+# ─────────────────────────────────────────────────────────────
+class _Marks(QObject):
+    """The annotations and key images on all images that are open (hv_marks).
+
+    There is one set for an image, whichever panels and tabs show it.  A change
+    goes to the library at once; without one they last as long as the program."""
+    changed = pyqtSignal()
+    edited  = pyqtSignal(object)        # the UIDs of the studies, once it is in the library
+    failed  = pyqtSignal(str)
+    _UNDO_MAX = 100
+
+    def __init__(self, library, study_of, parent=None):
+        """library: function -> Library or None; study_of: (path, header) -> study UID"""
+        super().__init__(parent)
+        self._library, self._study_of = library, study_of
+        self._on = {}            # (image UID, frame) -> {id: mark}
+        self._ids = {}           # path of a file without a UID -> what stands for it
+        self._unsaved = {}       # id -> mark
+        self._done = []          # for undo: [[(mark before or None, mark after)]]
+
+    def key(self, image, make=False):
+        """(image UID, frame) of a (path, header), or None: the file has no UID.
+        make: work out something that stands for it; this reads the file."""
+        uid, frame = hvm.image_of(image)
+        if not uid:
+            path = str(image[0])
+            if make and path not in self._ids:
+                try:
+                    self._ids[path] = hvm.content_id(path)
+                except OSError:
+                    pass
+            uid = self._ids.get(path)
+        return (uid, frame) if uid else None
+
+    def on(self, key):
+        """What is on an image, the oldest first."""
+        return list(self._on.get(key, {}).values())
+
+    def load(self, images):
+        """These have been opened: get what the library has on them."""
+        library = self._library()
+        if library is None:
+            return
+        try:
+            make = library.marks_by_content()
+            uids = {key[0] for key in (self.key(image, make) for image in images) if key}
+            marks = library.marks_on(uids)
+        except sqlite3.Error as exc:
+            self.failed.emit(str(exc))
+            return
+        for m in marks:
+            if m['type'] in hvm.KINDS:
+                self._on.setdefault((m['image'], m['frame']), {})[m['id']] = m
+
+    def name_studies(self, images):
+        """These have just been opened.  What was drawn on files without UIDs
+        that the library did not have has no study yet; now it may."""
+        self.put([{**m, 'study': study, 'changed': hvm.stamp(m)} for image in images
+                  if (marks := [m for m in self.on(self.key(image)) if not m['study']])
+                  and (study := self._study_of(image)) for m in marks], undoable=False)
+
+    def reload(self, images):
+        """The library got some from elsewhere, or is another one now."""
+        if self._library() is not None:
+            self._on = {}
+            self.load(images)
+            for m in self._unsaved.values():
+                self._place(m)
+        self.changed.emit()
+
+    def make(self, kind, image, **rest):
+        """A new mark on an image, not yet put -> it, or None."""
+        key = self.key(image, make=True)
+        return hvm.new(kind, self._study_of(image), *key, **rest) if key else None
+
+    def _place(self, mark):
+        """-> what was in its place"""
+        here = self._on.setdefault((mark['image'], mark['frame']), {})
+        before = here.get(mark['id'])
+        if mark.get('deleted'):
+            here.pop(mark['id'], None)
+        else:
+            here[mark['id']] = mark
+        return before
+
+    def put(self, marks, undoable=True):
+        """New, changed or deleted marks, as one step for undo."""
+        marks = [m for m in marks if m is not None]
+        if not marks:
+            return
+        done = [(self._place(m), m) for m in marks]
+        if undoable:
+            self._done = [*self._done[1 - self._UNDO_MAX:], done]
+        self._unsaved.update((m['id'], m) for m in marks)
+        self.save()
+        self.changed.emit()
+
+    def save(self):
+        library = self._library()
+        if library is None or not self._unsaved:
+            return
+        try:
+            library.put_marks(self._unsaved.values(), now=True)
+        except sqlite3.Error as exc:            # locked or write-protected: with the next one
+            self.failed.emit(str(exc))
+            return
+        studies = {m['study'] for m in self._unsaved.values()}
+        self._unsaved = {}
+        self.edited.emit(studies)
+
+    def undo(self, images):
+        """Take the last step on one of these images back -> the key of the
+        image, or None if there was none."""
+        keys = {self.key(image) for image in images}
+        step = next((n for n in reversed(range(len(self._done)))
+                     if any((after['image'], after['frame']) in keys for _before, after in self._done[n])), None)
+        if step is None:
+            return None
+        back = []
+        for before, after in self._done.pop(step):
+            now = self._on.get((after['image'], after['frame']), {}).get(after['id'], after)
+            back.append(hvm.deleted(now) if before is None else {**before, 'changed': hvm.stamp(now)})
+        self.put(back, undoable=False)
+        return next(at for at in ((m['image'], m['frame']) for m in back) if at in keys)
+
+    def toggle_key(self, image, window):
+        """Make an image a key image, or an ordinary one again -> whether it is one now."""
+        now = next((m for m in self.on(self.key(image)) if m['type'] == 'key'), None)
+        new = self.make('key', image, window=[round(v, 2) for v in window]) if now is None else None
+        self.put([hvm.deleted(now) if now is not None else new])
+        return new is not None
+
+    def key_images(self, images):
+        """Those of a list that are marked, each as an image by itself."""
+        keys = {at for at, marks in self._on.items() if any(m['type'] == 'key' for m in marks.values())}
+        return [still(image) for image in images if self.key(image) in keys] if keys else []
+
+
 # ?????????????????????????????????????????????????????????????
 #  ?⑥씪 DICOM ?⑤꼸
 # ?????????????????????????????????????????????????????????????
@@ -1737,10 +2012,10 @@ class DicomPanel(QWidget):
         self._pan_offset_x = 0
         self._pan_offset_y = 0
         self._pan_wanted   = None      # during a drag: without the pull of the edges nearby
-        self._annotations = []
-        self._ann_drag = None
-        self._ann_label_drag = None
-        self._ann_item_drag = None
+        self._drawing  = None      # see "Annotations" below
+        self._ann_press = False    # the button that is down was pressed for them
+        self.keys      = False     # shows the key images of a study, not a series
+        self._windows, self._window_of = {}, None       # see _follow_window
         self._starts   = []        # where each image of the series begins (a clip is one image)
         self._grey_idx = None      # first image with more than 256 shades of grey: W/L is for these
         self.player    = _ClipPlayer(self)
@@ -1760,12 +2035,15 @@ class DicomPanel(QWidget):
     # self.series: [(filepath, header_ds), ...]  ???ㅻ뜑留?蹂댁쑀
     # self._pixel_cache: {idx: np.ndarray}       ???쎌? 罹먯떆 (理쒓렐 N??
 
-    def load_series(self, file_header_pairs, start_idx=None):
+    def load_series(self, file_header_pairs, start_idx=None, keys=False):
         """
+        keys: these are the key images of a study.
         file_header_pairs: [(Path, header_ds), ...]
         header_ds ??stop_before_pixels=True 濡??쎌? ?ㅻ뜑 ?꾩슜 ds.
         """
         self.player.stop()
+        self._drawing      = None
+        self.keys, self._windows, self._window_of = keys, {}, None
         self.series        = file_header_pairs
         self._index_images()
         self._reset_pixel_cache()
@@ -1781,19 +2059,16 @@ class DicomPanel(QWidget):
         self._build_dwi_info()
         self._build_position_cache()
         self._setup_bvalue_overlay()
-        self._annotations = []
-        self._ann_drag = None
-        self._ann_label_drag = None
-        self._ann_item_drag = None
         self._render()
 
-    def adopt(self, series, idx, wl, ww, zoom, initial_wl, initial_ww, annotations, playing=False):
+    def adopt(self, series, idx, wl, ww, zoom, initial_wl, initial_ww, keys=False, playing=False):
         """Go on showing what another panel showed (Space: 1x1 <-> layout)."""
         self.player.stop()
+        self._drawing = None
+        self.keys, self._windows, self._window_of = keys, {}, idx
         self.series, self.idx = series, idx
         self.wl, self.ww, self.zoom = wl, ww, zoom
         self.initial_wl, self.initial_ww = initial_wl, initial_ww
-        self._annotations = annotations[:]
         self._index_images()
         self._reset_pixel_cache()
         self._active_bval_filter = None
@@ -1844,10 +2119,8 @@ class DicomPanel(QWidget):
         self._series_normal      = None
         self._slice_centers      = []
         self._slice_projections  = []
-        self._annotations        = []
-        self._ann_drag           = None
-        self._ann_label_drag     = None
-        self._ann_item_drag      = None
+        self._drawing            = None
+        self.keys                = False
         self._teardown_bvalue_overlay()
         self._clip_bar.place()
         self.update()
@@ -2023,6 +2296,21 @@ class DicomPanel(QWidget):
             window = float((p5 + p95) / 2), max(1.0, float(p95 - p5))
         self.wl, self.ww = window
 
+    def _follow_window(self):
+        """Key images come from different series: each has a window of its own,
+        the one it was marked with or was given here since."""
+        if not self.keys or self._window_of == self.idx:
+            return
+        if self._window_of is not None:
+            self._windows[self._window_of] = self.wl, self.ww
+        self._window_of = self.idx
+        self._auto_wl()
+        mark = self.key_mark()
+        if mark is not None and 'window' in mark:
+            self.wl, self.ww = mark['window']
+        self.initial_wl, self.initial_ww = self.wl, self.ww
+        self.wl, self.ww = self._windows.get(self.idx, (self.wl, self.ww))
+
     def _get_array(self):
         return self._get_pixel(self.idx)
 
@@ -2032,6 +2320,7 @@ class DicomPanel(QWidget):
     # ── Rendering ─────────────────────────────────────────────
     def _render(self):
         try:
+            self._follow_window()
             arr = self._get_array()
             if arr is None:
                 self._blank()
@@ -2286,11 +2575,7 @@ class DicomPanel(QWidget):
 
         if self.show_annotations:
             self._paint_annotations(painter)
-
-    def _slice_key(self):
-        if not self.series or self.idx < 0 or self.idx >= len(self.series):
-            return None
-        return image_key(self.series[self.idx])
+            self._paint_key_badge(painter, cx, cy, cw)
 
     def _image_to_screen(self, row_f, col_f):
         if self._raw_pix is None or self._disp_pix is None:
@@ -2305,124 +2590,99 @@ class DicomPanel(QWidget):
         oy = (self.height() - dh) // 2 + self._paint_offset_y + self._pan_offset_y
         return (ox + col_f * dw / iw, oy + row_f * dh / ih)
 
-    def _annotation_unit(self):
-        ds = self._get_ds()
-        modality = str(getattr(ds, 'Modality', '') or '').upper() if ds else ''
-        return 'HU' if modality == 'CT' else 'SI'
+    # ── Annotations ───────────────────────────────────────────
+    # They belong to the image, not to the panel: _Marks has them, and every
+    # panel that shows the image draws them.  What is being drawn or dragged is
+    # in self._drawing until the button is let go:
+    #   what     'new' (measure, arrow, roi), 'outline' (polygon), 'move', 'box'
+    #   mark     as it looks now; for 'move' and 'box' a copy of the one in _Marks
+    #   key      of its image (_Marks.key)
+    @property
+    def _store(self):
+        return getattr(self.window(), 'marks', None)
 
-    def _format_length(self, p1, p2):
-        r1, c1 = p1
-        r2, c2 = p2
-        row_sp, col_sp = scale_between(self._get_ds(), p1, p2)
-        if row_sp is not None and col_sp is not None:
-            mm = math.hypot((r2 - r1) * row_sp, (c2 - c1) * col_sp)
-            return f"{mm:.1f} mm"
-        return f"{math.hypot(r2 - r1, c2 - c1):.1f} px"
-
-    def _roi_stats(self, p1, p2):
-        arr = luminance(self._get_array())
-        if arr is None:
+    def mark_key(self):
+        """What names the image on screen in _Marks, or None."""
+        if not self.series or self._store is None:
             return None
-        h, w = arr.shape[:2]
-        r1, c1 = p1
-        r2, c2 = p2
-        rmin = max(0, int(math.floor(min(r1, r2))))
-        rmax = min(h - 1, int(math.ceil(max(r1, r2))))
-        cmin = max(0, int(math.floor(min(c1, c2))))
-        cmax = min(w - 1, int(math.ceil(max(c1, c2))))
-        if rmax <= rmin or cmax <= cmin:
-            return None
-        cy = (r1 + r2) / 2.0
-        cx = (c1 + c2) / 2.0
-        ry = max(0.5, abs(r2 - r1) / 2.0)
-        rx = max(0.5, abs(c2 - c1) / 2.0)
-        yy, xx = np.ogrid[rmin:rmax + 1, cmin:cmax + 1]
-        mask = ((yy - cy) / ry) ** 2 + ((xx - cx) / rx) ** 2 <= 1.0
-        vals = arr[rmin:rmax + 1, cmin:cmax + 1][mask]
-        if vals.size == 0:
-            return None
-        row_sp, col_sp = scale_between(self._get_ds(), p1, p2)
-        area = (f"{vals.size * row_sp * col_sp:.1f} mm2"
-                if row_sp is not None and col_sp is not None
-                else f"{vals.size} px2")
-        return {
-            'area': area,
-            'mean': float(np.mean(vals)),
-            'min': float(np.min(vals)),
-            'max': float(np.max(vals)),
-            'sd': float(np.std(vals)),
-            'unit': self._annotation_unit(),
-        }
+        return self._store.key(self.series[self.idx])
 
-    def _sync_roi_to_group(self, src_item):
-        """Ctrl-그룹 선택 패널들에 DICOM 좌표 기준으로 ROI를 동기화."""
-        sm = self.sync_manager
-        if sm is None or not sm.is_active or not getattr(self, '_sync_selected', False):
-            return
-        ds_src = self._get_ds()
-        if ds_src is None or not _has_position_tags(ds_src):
-            return
-        p1_w = _pixel_to_world(ds_src, *src_item['p1'])
-        p2_w = _pixel_to_world(ds_src, *src_item['p2'])
-        if p1_w is None or p2_w is None:
-            return
-        for panel in list(sm._sync_set):
-            if panel is self or not panel.series:
-                continue
-            # DWI 패널은 현재 b-value를 유지하는 슬라이스 찾기 (set_crosshair_from_world 동일 방식)
-            best_i = panel._nearest_slice(p1_w)
-            ds_tgt = panel.series[best_i][1]
-            if not _has_position_tags(ds_tgt):
-                continue
-            tgt_p1 = _world_to_pixel(ds_tgt, p1_w)
-            tgt_p2 = _world_to_pixel(ds_tgt, p2_w)
-            if tgt_p1 is None or tgt_p2 is None:
-                continue
-            saved_wl, saved_ww = panel.wl, panel.ww   # WL/WW 절대 변경 금지
-            panel.idx = best_i
-            key = image_key(panel.series[best_i])
-            tgt_item = {'type': 'roi', 'slice': key, 'p1': tgt_p1, 'p2': tgt_p2}
-            stats = panel._roi_stats(tgt_p1, tgt_p2)
-            if stats is not None:
-                tgt_item['stats'] = stats
-            panel._annotations.append(tgt_item)
-            panel.wl, panel.ww = saved_wl, saved_ww   # 복원
-            panel._render()
+    def annotations(self):
+        """Those on the image on screen, the oldest first; [] while they are hidden."""
+        key = self.mark_key() if self.show_annotations else None
+        if key is None:
+            return []
+        moving = self._drawing['mark'] if self._drawing and self._drawing['what'] in ('move', 'box') else None
+        return [moving if moving is not None and m['id'] == moving['id'] else m
+                for m in self._store.on(key) if m['type'] != 'key']
 
-    def _propagate_roi_within_dwi(self, src_item):
-        """Multi-b-value DWI: 현재 b-value에서 그린 ROI를 같은 패널의 모든 b-value에 복제."""
+    def key_mark(self):
+        """The mark that makes the image on screen a key image, or None."""
+        key = self.mark_key()
+        return next((m for m in self._store.on(key) if m['type'] == 'key'), None) if key else None
+
+    def _measured(self, kind, points, idx=None):
+        """-> what `value` of a mark is on an image of the series, or None: no
+        pixel is inside, or the image cannot be read."""
+        idx = self.idx if idx is None else idx
+        ds = self.series[idx][1]
+        rows, columns = zip(*points)
+        spacing = scale_between(ds, (min(rows), min(columns)), (max(rows), max(columns)))
+        if kind == 'measure':
+            return hvm.length(*points, spacing)
+        pixels = luminance(self._get_pixel(idx))
+        if pixels is None:
+            return None
+        unit = 'HU' if str(ds.get('Modality') or '').upper() == 'CT' else 'SI'
+        return hvm.region(kind, points, pixels, spacing, unit)
+
+    def _new_mark(self, kind, points, idx=None, **rest):
+        """A mark on an image of the series, measured -> it, or None if there is
+        nothing to measure or the image has nothing to be recognised by."""
+        idx = self.idx if idx is None else idx
+        points = hvm.rounded(points)
+        if kind in hvm.MEASURED:
+            rest['value'] = self._measured(kind, points, idx)
+            if rest['value'] is None:
+                return None
+        return self._store.make(kind, self.series[idx], points=points, **rest)
+
+    def _with_copies(self, mark):
+        """A region that was drawn, and the same one on the other b-values of a
+        DWI and on the images of a synchronised group."""
+        kind, points = mark['type'], mark['points']
+        out = [mark]
         di = self.dwi_info
-        if di is None:
-            return
-        src_idx = self.idx
-        src_pidx = (di['slice_pidx'][src_idx]
-                    if src_idx < len(di['slice_pidx']) else None)
-        if src_pidx is None:
-            return
-        src_bval = (di['slice_bval'][src_idx]
-                    if src_idx < len(di['slice_bval']) else None)
-        for bv in di['b_values']:
-            if bv == src_bval:
-                continue
-            tgt_idx = di['table'].get((src_pidx, bv))
-            if tgt_idx is None:
-                continue
-            key = image_key(self.series[tgt_idx])
-            tgt_item = {
-                'type': 'roi',
-                'slice': key,
-                'p1': src_item['p1'],
-                'p2': src_item['p2'],
-            }
-            # 같은 위치의 다른 b-value 슬라이스로 임시 이동해 통계 계산
-            self.idx = tgt_idx
-            stats = self._roi_stats(src_item['p1'], src_item['p2'])
-            self.idx = src_idx
-            if stats is not None:
-                tgt_item['stats'] = stats
-            self._annotations.append(tgt_item)
+        here = di['slice_pidx'][self.idx] if di is not None and self.idx < len(di['slice_pidx']) else None
+        if here is not None:
+            for bval in di['b_values']:
+                i = di['table'].get((here, bval))
+                if i is not None and bval != di['slice_bval'][self.idx]:
+                    out.append(self._new_mark(kind, points, i))
+        sm, ds = self.sync_manager, self._get_ds()
+        if sm is not None and sm.is_active and self._sync_selected and _has_position_tags(ds):
+            # (An annotation counts from the corner of a pixel, DICOM from its centre.)
+            world = [_pixel_to_world(ds, r - 0.5, c - 0.5) for r, c in points]
+            for panel in list(sm._sync_set) if None not in [w if w is None else 1 for w in world] else ():
+                if panel is self or not panel.series:
+                    continue
+                # On a DWI the image of the b-value that is on screen.
+                i = panel._nearest_slice(world[0])
+                there = panel.series[i][1]
+                if not _has_position_tags(there):
+                    continue
+                to = [_world_to_pixel(there, w) for w in world]
+                if any(at is None for at in to):
+                    continue
+                panel.show_frame(i)
+                out.append(panel._new_mark(kind, [(r + 0.5, c + 0.5) for r, c in to]))
+        return [m for m in out if m is not None]
 
-    def _annotation_label_rect(self, x, y, lines, item=None):
+    # drawing
+    _MARK_COLOURS = {'arrow': QColor(255, 145, 0), 'text': QColor(255, 255, 255),
+                     'roi': QColor(0, 255, 170), 'polygon': QColor(0, 255, 170)}
+
+    def _annotation_label_rect(self, x, y, lines, label=None):
         if not lines:
             return None
         font = QFont("Consolas")
@@ -2431,30 +2691,16 @@ class DicomPanel(QWidget):
         pad = 4
         width = max(fm.horizontalAdvance(line) for line in lines) + pad * 2
         height = len(lines) * (fm.height() + 1) + pad * 2
-        offset = item.get('label_offset', (8, -height - 8)) if item else (8, -height - 8)
-        rx = int(x + offset[0])
-        ry = int(y + offset[1])
-        if ry < 2:
+        dx, dy = label or (8, -height - 8)
+        rx = int(x + dx)
+        ry = int(y + dy)
+        # Inside the part of the panel in which the image is drawn: the rest is cut off.
+        room = self.rect().intersected(self.letterbox() or self.rect()).adjusted(2, 2, -2, -2)
+        if ry < room.top():
             ry = int(y + 8)
-        rx = max(2, min(rx, max(2, self.width() - width - 2)))
-        ry = max(2, min(ry, max(2, self.height() - height - 2)))
+        rx = max(room.left(), min(rx, room.right() + 1 - width))
+        ry = max(room.top(), min(ry, room.bottom() + 1 - height))
         return QRect(rx, ry, width, height)
-
-    def _draw_annotation_label(self, painter, x, y, lines, color, item=None):
-        rect = self._annotation_label_rect(x, y, lines, item)
-        if rect is None:
-            return
-        font = QFont("Consolas")
-        font.setPixelSize(12)
-        painter.setFont(font)
-        fm = QFontMetrics(font)
-        pad = 4
-        rx = rect.x()
-        ry = rect.y()
-        painter.fillRect(rect, QColor(0, 0, 0, 170))
-        painter.setPen(color)
-        for i, line in enumerate(lines):
-            painter.drawText(rx + pad, ry + pad + fm.ascent() + i * (fm.height() + 1), line)
 
     def _draw_arrow_head(self, painter, x1, y1, x2, y2, color):
         angle = math.atan2(y2 - y1, x2 - x1)
@@ -2465,103 +2711,92 @@ class DicomPanel(QWidget):
             py = y2 + math.sin(a) * size
             painter.drawLine(int(x2), int(y2), int(px), int(py))
 
-    def _paint_one_annotation(self, painter, item, preview=False):
-        kind = item.get('type')
-        color = QColor(0, 255, 170) if kind == 'roi' else QColor(255, 210, 0)
-        if kind == 'arrow':
-            color = QColor(255, 145, 0)
-        elif kind == 'text':
-            color = QColor(255, 255, 255)
-        painter.setPen(QPen(color, 2, Qt.PenStyle.DashLine if preview else Qt.PenStyle.SolidLine))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
+    def _on_screen(self, mark):
+        """Its points in the panel, [] if there is no image to place them on."""
+        at = [self._image_to_screen(*p) for p in mark['points']]
+        return [] if None in at else at
 
+    def _label_of(self, mark):
+        """-> (where its box hangs, what it says, QRect of the box); the last is
+        None when it has none."""
+        at, lines = self._on_screen(mark), hvm.lines(mark)
+        if not at or not lines:
+            return None, lines, None
+        xs, ys = zip(*at)
+        anchor = {'measure': (sum(xs) / 2, sum(ys) / 2), 'text': at[0]}.get(
+            mark['type'], (max(xs), min(ys)))
+        return anchor, lines, self._annotation_label_rect(*anchor, lines, mark.get('label'))
+
+    def _paint_annotation(self, painter, mark, unfinished=False):
+        kind, at = mark['type'], self._on_screen(mark)
+        if not at:
+            return
+        color = self._MARK_COLOURS.get(kind, QColor(255, 210, 0))
+        painter.setPen(QPen(color, 2, Qt.PenStyle.DashLine if unfinished else Qt.PenStyle.SolidLine))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         if kind in ('measure', 'arrow'):
-            a = self._image_to_screen(*item['p1'])
-            b = self._image_to_screen(*item['p2'])
-            if a is None or b is None:
-                return
-            x1, y1 = a
-            x2, y2 = b
+            (x1, y1), (x2, y2) = at
             painter.drawLine(int(x1), int(y1), int(x2), int(y2))
             if kind == 'arrow':
                 self._draw_arrow_head(painter, x1, y1, x2, y2, color)
+        elif kind == 'roi':
+            (x1, y1), (x2, y2) = at
+            painter.drawEllipse(int(min(x1, x2)), int(min(y1, y2)), int(abs(x2 - x1)), int(abs(y2 - y1)))
+        elif kind == 'polygon':
+            shape = QPolygonF([QPointF(x, y) for x, y in at])
+            if unfinished:
+                painter.drawPolyline(shape)
+                if len(at) > 2:             # a click here closes it
+                    painter.drawEllipse(QPointF(*at[0]), 4, 4)
             else:
-                label = item.get('label') or self._format_length(item['p1'], item['p2'])
-                self._draw_annotation_label(painter, (x1 + x2) / 2, (y1 + y2) / 2,
-                                            [label], color, item)
+                painter.drawPolygon(shape)
+        _anchor, lines, rect = self._label_of(mark)
+        if rect is None:
             return
+        font = QFont("Consolas")
+        font.setPixelSize(12)
+        painter.setFont(font)
+        fm = QFontMetrics(font)
+        painter.fillRect(rect, QColor(0, 0, 0, 170))
+        painter.setPen(color)
+        for i, line in enumerate(lines):
+            painter.drawText(rect.x() + 4, rect.y() + 4 + fm.ascent() + i * (fm.height() + 1), line)
 
-        if kind == 'roi':
-            a = self._image_to_screen(*item['p1'])
-            b = self._image_to_screen(*item['p2'])
-            if a is None or b is None:
-                return
-            x1, y1 = a
-            x2, y2 = b
-            painter.drawEllipse(int(min(x1, x2)), int(min(y1, y2)),
-                                int(abs(x2 - x1)), int(abs(y2 - y1)))
-            stats = item.get('stats')
-            if stats:
-                unit = stats.get('unit', '')
-                lines = [
-                    f"ROI {stats['area']}",
-                    f"Mean {stats['mean']:.1f} {unit}",
-                    f"Min {stats['min']:.1f}  Max {stats['max']:.1f}",
-                    f"SD {stats['sd']:.1f}",
-                ]
-                self._draw_annotation_label(painter, max(x1, x2), min(y1, y2), lines, color, item)
+    def _paint_annotations(self, painter):
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for mark in self.annotations():
+            self._paint_annotation(painter, mark)
+        drawing = self._drawing
+        if drawing is None or drawing['what'] not in ('new', 'outline') or drawing['key'] != self.mark_key():
             return
+        mark = drawing['mark']
+        if drawing['what'] == 'outline':
+            mark = {**mark, 'points': [*mark['points'], drawing['at']]}
+        elif mark['type'] == 'measure':
+            mark = {**mark, 'value': self._measured('measure', mark['points'])}
+        self._paint_annotation(painter, mark, unfinished=True)
 
-        if kind == 'text':
-            a = self._image_to_screen(*item['pos'])
-            if a is not None:
-                self._draw_annotation_label(painter, a[0], a[1], [item.get('text', '')], color, item)
+    def _paint_key_badge(self, painter, cx, cy, cw):
+        """This is a key image: for the reader, not in a picture that is copied."""
+        if self._clip_bar.is_captured() or self.key_mark() is None:
+            return
+        font = QFont(self._overlay_font(cw)[0])
+        font.setBold(True)
+        painter.setFont(font)
+        text = "★ KEY"
+        width = QFontMetrics(font).horizontalAdvance(text) + 12
+        box = QRect(cx + (cw - width) // 2, cy + 6, width, QFontMetrics(font).height() + 4)
+        painter.fillRect(box, QColor(0, 0, 0, 170))
+        painter.setPen(QColor(255, 205, 60))
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
 
-    def _annotation_label_info(self, item):
-        kind = item.get('type')
-        if kind == 'measure':
-            a = self._image_to_screen(*item['p1'])
-            b = self._image_to_screen(*item['p2'])
-            if a is None or b is None:
-                return None, None
-            label = item.get('label') or self._format_length(item['p1'], item['p2'])
-            return ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), [label]
-        if kind == 'roi':
-            a = self._image_to_screen(*item['p1'])
-            b = self._image_to_screen(*item['p2'])
-            stats = item.get('stats')
-            if a is None or b is None or not stats:
-                return None, None
-            x1, y1 = a
-            x2, y2 = b
-            unit = stats.get('unit', '')
-            lines = [
-                f"ROI {stats['area']}",
-                f"Mean {stats['mean']:.1f} {unit}",
-                f"Min {stats['min']:.1f}  Max {stats['max']:.1f}",
-                f"SD {stats['sd']:.1f}",
-            ]
-            return (max(x1, x2), min(y1, y2)), lines
-        if kind == 'text':
-            a = self._image_to_screen(*item['pos'])
-            if a is None:
-                return None, None
-            return a, [item.get('text', '')]
-        return None, None
-
+    # finding
     def _annotation_label_at(self, pos):
-        key = self._slice_key()
-        if key is None:
-            return None, None, None
-        for item in reversed(self._annotations):
-            if item.get('slice') != key:
-                continue
-            anchor, lines = self._annotation_label_info(item)
-            if anchor is None or not lines:
-                continue
-            rect = self._annotation_label_rect(anchor[0], anchor[1], lines, item)
+        """-> (annotation whose box is here, where the box hangs, its QRect)"""
+        for mark in reversed(self.annotations()):
+            anchor, _lines, rect = self._label_of(mark)
             if rect is not None and rect.adjusted(-4, -4, 4, 4).contains(pos):
-                return item, anchor, rect
+                return mark, anchor, rect
         return None, None, None
 
     def _distance_to_segment(self, px, py, ax, ay, bx, by):
@@ -2578,242 +2813,222 @@ class DicomPanel(QWidget):
         return math.hypot(px - cx, py - cy)
 
     def _annotation_body_at(self, pos):
-        key = self._slice_key()
-        if key is None:
-            return None
-        px = pos.x()
-        py = pos.y()
-        for item in reversed(self._annotations):
-            if item.get('slice') != key:
+        """The annotation whose line is here.  An ellipse can also be taken hold
+        of inside, unless a tool is chosen: then something is to be drawn there."""
+        px, py = pos.x(), pos.y()
+        for mark in reversed(self.annotations()):
+            at = self._on_screen(mark)
+            if not at:
                 continue
-            kind = item.get('type')
-            if kind in ('measure', 'arrow'):
-                a = self._image_to_screen(*item['p1'])
-                b = self._image_to_screen(*item['p2'])
-                if a is None or b is None:
-                    continue
-                if self._distance_to_segment(px, py, a[0], a[1], b[0], b[1]) <= 7:
-                    return item
-            elif kind == 'roi':
-                a = self._image_to_screen(*item['p1'])
-                b = self._image_to_screen(*item['p2'])
-                if a is None or b is None:
-                    continue
-                x1, y1 = a
-                x2, y2 = b
-                cx = (x1 + x2) / 2.0
-                cy = (y1 + y2) / 2.0
-                rx = max(4.0, abs(x2 - x1) / 2.0)
-                ry = max(4.0, abs(y2 - y1) / 2.0)
-                norm = ((px - cx) / rx) ** 2 + ((py - cy) / ry) ** 2
-                if norm <= 1.12:
-                    return item
-            elif kind == 'text':
-                anchor, lines = self._annotation_label_info(item)
-                if anchor is None or not lines:
-                    continue
-                rect = self._annotation_label_rect(anchor[0], anchor[1], lines, item)
-                if rect is not None and rect.adjusted(-4, -4, 4, 4).contains(pos):
-                    return item
+            if mark['type'] in ('measure', 'arrow'):
+                if self._distance_to_segment(px, py, *at[0], *at[1]) <= 7:
+                    return mark
+            elif mark['type'] == 'roi':
+                (x1, y1), (x2, y2) = at
+                rx, ry = max(4.0, abs(x2 - x1) / 2), max(4.0, abs(y2 - y1) / 2)
+                far = math.hypot((px - (x1 + x2) / 2) / rx, (py - (y1 + y2) / 2) / ry)
+                near = 7 / min(rx, ry)
+                if far <= 1.06 and self._annotation_tool() == 'none' or abs(far - 1) <= near:
+                    return mark
+            elif mark['type'] == 'polygon':
+                if any(self._distance_to_segment(px, py, *a, *b) <= 7
+                       for a, b in zip(at, at[1:] + at[:1])):
+                    return mark
         return None
 
-    def _start_annotation_item_drag(self, item, row, col):
-        saved = {'type': item.get('type'), 'slice': item.get('slice')}
-        for key in ('p1', 'p2', 'pos', 'label_offset'):
-            if key in item:
-                value = item[key]
-                saved[key] = tuple(value) if isinstance(value, (list, tuple)) else value
-        self._ann_item_drag = {
-            'item': item,
-            'row': row,
-            'col': col,
-            'saved': saved,
-        }
-
-    def _move_annotation_item(self, pos):
-        if self._ann_item_drag is None:
-            return False
-        row, col = self._screen_to_image(pos.x(), pos.y())
-        if row is None:
-            return True
-        drag = self._ann_item_drag
-        item = drag['item']
-        saved = drag['saved']
-        dr = row - drag['row']
-        dc = col - drag['col']
-        if 'p1' in saved and 'p2' in saved:
-            item['p1'] = (saved['p1'][0] + dr, saved['p1'][1] + dc)
-            item['p2'] = (saved['p2'][0] + dr, saved['p2'][1] + dc)
-        if 'pos' in saved:
-            item['pos'] = (saved['pos'][0] + dr, saved['pos'][1] + dc)
-        if 'label_offset' in saved:
-            item['label_offset'] = saved['label_offset']
-        self.update()
-        return True
-
-    def _paint_annotations(self, painter):
-        key = self._slice_key()
-        if key is None:
-            return
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        for item in self._annotations:
-            if item.get('slice') == key:
-                self._paint_one_annotation(painter, item)
-        if self._ann_drag is not None and self._ann_drag.get('slice') == key:
-            self._paint_one_annotation(painter, self._ann_drag, preview=True)
+    def _annotation_at(self, pos):
+        return self._annotation_label_at(pos)[0] or self._annotation_body_at(pos)
 
     def _annotation_tool(self):
         return getattr(self.window(), '_annotation_tool', 'none')
 
     def _annotation_error(self, exc):
-        import traceback
         traceback.print_exc()
-        self._ann_drag = None
+        self._drawing = None
         win = self.window()
         if hasattr(win, 'statusBar'):
             win.statusBar().showMessage(f"Annotation error: {exc}", 5000)
         self.update()
 
+    # the mouse
     def _annotation_press(self, pos):
+        """A press of the left button -> whether it was for the annotations."""
         self.player.stop()              # what is drawn belongs to one frame
+        self._ann_press = self._begin_drawing(pos)
+        return self._ann_press
+
+    def _begin_drawing(self, pos):
         try:
             tool = self._annotation_tool()
-            item, anchor, rect = self._annotation_label_at(pos)
-            if item is not None:
-                self._ann_label_drag = {
-                    'item': item,
-                    'anchor': anchor,
-                    'grab_dx': pos.x() - rect.x(),
-                    'grab_dy': pos.y() - rect.y(),
-                }
-                return True
             row, col = self._screen_to_image(pos.x(), pos.y())
+            if self._drawing is not None and self._drawing['what'] == 'outline':
+                if self._drawing['key'] == self.mark_key():
+                    if row is not None:
+                        self._add_corner(pos, (row, col))
+                    return True
+                self._drawing = None
+            mark, anchor, rect = self._annotation_label_at(pos)
+            if mark is not None:
+                self._drawing = {'what': 'box', 'key': self.mark_key(), 'mark': dict(mark), 'was': mark,
+                                 'grab': (pos.x() - rect.x() + anchor[0], pos.y() - rect.y() + anchor[1])}
+                return True
             if row is None:
                 return False
-            key = self._slice_key()
+            mark = self._annotation_body_at(pos)
+            if mark is not None:
+                self._drawing = {'what': 'move', 'key': self.mark_key(), 'mark': dict(mark), 'was': mark,
+                                 'from': (row, col)}
+                return True
+            if tool == 'none' or not self.series or self._store is None:
+                return False
+            key = self._store.key(self.series[self.idx], make=True)
             if key is None:
                 return False
-            item = self._annotation_body_at(pos)
-            if item is not None:
-                self._start_annotation_item_drag(item, row, col)
-                return True
             if tool == 'text':
                 text, ok = QInputDialog.getText(self, "Text Annotation", "Text:")
-                if ok and text:
-                    self._annotations.append({'type': 'text', 'slice': key, 'pos': (row, col), 'text': text})
-                    self.update()
+                if ok and text.strip():
+                    self._store.put([self._new_mark('text', [(row, col)], text=text.strip())])
                 return True
-            if tool in ('measure', 'arrow', 'roi'):
-                self._ann_drag = {'type': tool, 'slice': key, 'p1': (row, col), 'p2': (row, col)}
-                return True
-            return False
+            if tool == 'polygon':
+                for panel in getattr(self.parentWidget(), 'panels', ()):
+                    panel.stop_drawing()            # one that was left unfinished
+                self._drawing = {'what': 'outline', 'key': key, 'at': (row, col), 'pressed': True,
+                                 'traced': 0, 'mark': {'type': 'polygon', 'points': [(row, col)]}}
+            else:
+                self._drawing = {'what': 'new', 'key': key,
+                                 'mark': {'type': tool, 'points': [(row, col), (row, col)]}}
+            return True
         except Exception as exc:
             self._annotation_error(exc)
             return True
 
     def _annotation_move(self, pos):
+        """The mouse has moved -> whether that was for the annotations."""
+        drawing = self._drawing
+        if drawing is None:
+            return False
         try:
-            if self._ann_item_drag is not None:
-                return self._move_annotation_item(pos)
-            if self._ann_label_drag is not None:
-                item = self._ann_label_drag['item']
-                ax, ay = self._ann_label_drag['anchor']
-                dx = pos.x() - self._ann_label_drag['grab_dx'] - ax
-                dy = pos.y() - self._ann_label_drag['grab_dy'] - ay
-                item['label_offset'] = (dx, dy)
+            mark = drawing['mark']
+            if drawing['what'] == 'box':
+                mark['label'] = [pos.x() - drawing['grab'][0], pos.y() - drawing['grab'][1]]
                 self.update()
                 return True
-            if self._ann_drag is None:
-                return False
             row, col = self._screen_to_image(pos.x(), pos.y())
-            if row is not None:
-                self._ann_drag['p2'] = (row, col)
-                self.update()
-            return True
-        except Exception as exc:
-            self._annotation_error(exc)
-            return True
-
-    def _annotation_release(self, pos):
-        try:
-            if self._ann_item_drag is not None:
-                self._move_annotation_item(pos)
-                item = self._ann_item_drag['item']
-                self._ann_item_drag = None
-                if item.get('type') == 'measure':
-                    item['label'] = self._format_length(item['p1'], item['p2'])
-                elif item.get('type') == 'roi':
-                    stats = self._roi_stats(item['p1'], item['p2'])
-                    if stats is not None:
-                        item['stats'] = stats
-                self.update()
-                return True
-            if self._ann_label_drag is not None:
-                self._annotation_move(pos)
-                self._ann_label_drag = None
-                return True
-            if self._ann_drag is None:
-                return False
-            row, col = self._screen_to_image(pos.x(), pos.y())
-            item = self._ann_drag
-            self._ann_drag = None
             if row is None:
-                self.update()
                 return True
-            item['p2'] = (row, col)
-            r1, c1 = item['p1']
-            if math.hypot(row - r1, col - c1) < 2:
-                self.update()
-                return True
-            if item['type'] == 'measure':
-                item['label'] = self._format_length(item['p1'], item['p2'])
-            elif item['type'] == 'roi':
-                stats = self._roi_stats(item['p1'], item['p2'])
-                if stats is None:
-                    self.update()
-                    return True
-                item['stats'] = stats
-            self._annotations.append(item)
-            if item.get('type') == 'roi':
-                self._propagate_roi_within_dwi(item)
-                self._sync_roi_to_group(item)
+            if drawing['what'] == 'move':
+                dr, dc = row - drawing['from'][0], col - drawing['from'][1]
+                mark['points'] = [[r + dr, c + dc] for r, c in drawing['was']['points']]
+            elif drawing['what'] == 'new':
+                mark['points'][1] = (row, col)
+            else:
+                drawing['at'] = (row, col)
+                (x0, y0) = self._image_to_screen(*mark['points'][-1])
+                far, last = math.hypot(pos.x() - x0, pos.y() - y0), mark['points'][-1]
+                if drawing['pressed'] and far >= (2 if drawing['traced'] else 5) and math.hypot(
+                        row - last[0], col - last[1]) >= 0.3:
+                    mark['points'].append((row, col))
+                    drawing['traced'] += 1
             self.update()
             return True
         except Exception as exc:
             self._annotation_error(exc)
             return True
 
-    def delete_last_annotation(self):
-        key = self._slice_key()
-        for i in range(len(self._annotations) - 1, -1, -1):
-            if self._annotations[i].get('slice') == key:
-                del self._annotations[i]
+    def _annotation_release(self, pos):
+        """The left button was let go -> whether that was for the annotations."""
+        drawing = self._drawing
+        if drawing is None:
+            return False
+        try:
+            if drawing['what'] == 'outline':
+                self._annotation_move(pos)
+                drawing['pressed'] = False
+                # Traced from the start: letting go closes it.  Else more points follow.
+                if drawing['traced'] > 2 and drawing['traced'] + 1 == len(drawing['mark']['points']):
+                    self.finish_outline()
+                return True
+            self._annotation_move(pos)
+            self._drawing = None
+            mark = drawing['mark']
+            if drawing['what'] == 'box':
+                changed = mark if mark.get('label') != drawing['was'].get('label') else None
+            elif drawing['what'] == 'move':
+                changed = None
+                if mark['points'] != drawing['was']['points']:
+                    mark['points'] = hvm.rounded(mark['points'])
+                    if mark['type'] in hvm.MEASURED:
+                        mark['value'] = self._measured(mark['type'], mark['points'])
+                    if mark.get('value', True) is not None:     # else it is off the image: back again
+                        changed = mark
+            else:
+                a, b = mark['points']
+                if self._screen_to_image(pos.x(), pos.y())[0] is not None and math.hypot(
+                        b[0] - a[0], b[1] - a[1]) >= 2:
+                    self._keep(self._new_mark(mark['type'], mark['points']))
                 self.update()
                 return True
-        return False
+            if changed is not None:
+                self._store.put([{**changed, 'changed': hvm.stamp(drawing['was'])}])
+            self.update()
+            return True
+        except Exception as exc:
+            self._annotation_error(exc)
+            return True
 
-    def delete_annotation(self, item):
-        try:
-            self._annotations.remove(item)
-        except ValueError:
-            return False
-        self._ann_drag = None
-        self._ann_label_drag = None
-        self._ann_item_drag = None
+    def _keep(self, mark):
+        """Something has been drawn: keep it, a region also where it has copies."""
+        if mark is not None:
+            self._store.put(self._with_copies(mark) if mark['type'] in ('roi', 'polygon') else [mark])
+
+    # an outline, traced or point by point
+    def _add_corner(self, pos, at):
+        points = self._drawing['mark']['points']
+        first = self._image_to_screen(*points[0])
+        if len(points) > 2 and math.hypot(pos.x() - first[0], pos.y() - first[1]) <= 8:
+            self.finish_outline()
+            return
+        points.append(at)
+        self._drawing.update(at=at, pressed=True)
         self.update()
+
+    def is_outlining(self):
+        return self._drawing is not None and self._drawing['what'] == 'outline'
+
+    def finish_outline(self):
+        points, self._drawing = self._drawing['mark']['points'], None
+        points = [p for i, p in enumerate(points) if i == 0 or p != points[i - 1]]
+        if len(points) > 2:
+            self._keep(self._new_mark('polygon', points))
+        self.update()
+
+    def undo_corner(self):
+        points = self._drawing['mark']['points']
+        points.pop()
+        if not points:
+            self._drawing = None
+        self.update()
+
+    def stop_drawing(self):
+        if self._drawing is not None:
+            self._drawing = None
+            self.update()
+
+    def delete_last_annotation(self):
+        """The one made last on the image on screen -> whether there was one."""
+        marks = self.annotations()
+        return bool(marks) and self.delete_annotation(marks[-1])
+
+    def delete_annotation(self, mark):
+        self._drawing = None
+        self._store.put([hvm.deleted(mark)])
         return True
-
-    def clear_annotations(self):
-        self._annotations = []
-        self._ann_drag = None
-        self._ann_label_drag = None
-        self._ann_item_drag = None
-        self.update()
 
     # ?? 留덉슦?????????????????????????????????????????????????
     def mousePressEvent(self, event):
         # 媛?以꾩엫/?ㅻ쾭???곹깭?먯꽌 z-order 湲곕컲?쇰줈 吏꾩쭨 蹂댁씠???⑤꼸??李얠븘 ?꾩엫.
         # QMouseEvent ?ъ깮?깆? PyQt 踰꾩쟾 媛??쒓렇?덉쿂 李⑥씠濡??꾪뿕 ??吏곸젒 ?곹깭留??뗭뾽.
+        self._ann_press = False
         vg   = self.parentWidget()
         real = self
         r    = None      # panel whose letterbox contains the click (or None)
@@ -2850,21 +3065,21 @@ class DicomPanel(QWidget):
         if (event.button() == Qt.MouseButton.LeftButton
                 and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier)):
             ann_pos = QPoint(gx - real.x(), gy - real.y()) if real is not self else event.pos()
-            label_item, _anchor, _rect = real._annotation_label_at(ann_pos)
-            body_item = real._annotation_body_at(ann_pos)
-            if (label_item is not None or body_item is not None) and real._annotation_press(ann_pos):
+            if (real.is_outlining() or real._annotation_at(ann_pos)) and real._annotation_press(ann_pos):
                 if vg is not None and hasattr(vg, '_activate'):
                     vg._activate(real)
-                if real is not self:
+                if real is not self and real._drawing is not None:
                     real.grabMouse()
                 event.accept()
                 return
 
         if event.button() == Qt.MouseButton.RightButton:
             ann_pos = QPoint(gx - real.x(), gy - real.y()) if real is not self else event.pos()
-            label_item, _anchor, _rect = real._annotation_label_at(ann_pos)
-            body_item = real._annotation_body_at(ann_pos)
-            item = label_item or body_item
+            if real.is_outlining():
+                real.finish_outline()
+                event.accept()
+                return
+            item = real._annotation_at(ann_pos)
             if item is not None:
                 if vg is not None and hasattr(vg, '_activate'):
                     vg._activate(real)
@@ -2875,7 +3090,7 @@ class DicomPanel(QWidget):
                 if chosen is delete_action and real.delete_annotation(item):
                     win = real.window()
                     if hasattr(win, 'statusBar'):
-                        win.statusBar().showMessage("Annotation deleted", 2500)
+                        win.statusBar().showMessage(tr('mark_deleted'), 5000)
                 event.accept()
                 return
 
@@ -2889,7 +3104,7 @@ class DicomPanel(QWidget):
             else:
                 ann_pos = event.pos()
             if real._annotation_press(ann_pos):
-                if real is not self:
+                if real is not self and real._drawing is not None:
                     real.grabMouse()
                 event.accept()
                 return
@@ -2940,7 +3155,9 @@ class DicomPanel(QWidget):
         self.clicked.emit(self)
 
     def mouseReleaseEvent(self, event):
-        if self._annotation_release(event.pos()):
+        if event.button() == Qt.MouseButton.LeftButton and (
+                self._annotation_release(event.pos()) or self._ann_press):
+            self._ann_press = False
             if QWidget.mouseGrabber() is self:
                 self.releaseMouse()
             event.accept()
@@ -2976,13 +3193,22 @@ class DicomPanel(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             return
         # z-order ???⑤꼸濡??꾩엫 (?쒖꽦 ?⑤꼸??洹??⑤꼸濡?留뚮벀)
-        vg = self.parentWidget()
+        vg, real = self.parentWidget(), self
         if vg is not None and hasattr(vg, '_panel_at_global'):
             gx = self.x() + event.pos().x()
             gy = self.y() + event.pos().y()
             real = vg._panel_at_global(gx, gy)
             if real is not None and real is not self:
                 vg._activate(real)
+        if self._annotation_tool() != 'none':
+            # Two quick clicks while drawing: the end of an outline, or the next
+            # measurement begun close to where the last one was.
+            if real is not None and real.is_outlining():
+                real.finish_outline()
+                self._ann_press = True
+            else:
+                self.mousePressEvent(event)
+            return
         win = self.window()
         if hasattr(win, '_toggle_panel_zoom'):
             win._toggle_panel_zoom()
@@ -3026,13 +3252,11 @@ class DicomPanel(QWidget):
         DWI ?쒕━利덈뒗 ?꾩옱 b-value瑜??좎???梨??대??숈쟻 ?꾩튂留??대룞."""
         if not self.series:
             return
-        _wl, _ww = self.wl, self.ww          # guard: cross-link must never change W/L
         best_i = self._nearest_slice(world)
         self.idx = best_i
         ds = self.series[best_i][1]
         self._crosshair = _world_to_pixel(ds, world) if _has_position_tags(ds) else None
         self._render()
-        self.wl, self.ww = _wl, _ww          # restore in case any future code path modifies them
 
     def clear_crosshair(self):
         self._crosshair = None
@@ -3044,7 +3268,7 @@ class DicomPanel(QWidget):
     def _build_dwi_info(self):
         """Scan series headers for multi-b-value DWI and build position/b-value tables."""
         self.dwi_info = None
-        if not self.series:
+        if not self.series or self.keys:
             return
         slice_bvals = _of_each(self.series, _get_bvalue)
         unique_bvals = sorted({b for b in slice_bvals if b is not None})
@@ -3099,7 +3323,7 @@ class DicomPanel(QWidget):
         self._series_normal     = None
         self._slice_centers     = []     # 3-D center of each slice (np.array), or None
         self._slice_projections = []     # dot(IPP, series_normal) per slice, or None
-        if not self.series:
+        if not self.series or self.keys:
             return
         # Determine series normal from the first slice that has IOP
         normal = None
@@ -3229,7 +3453,6 @@ class DicomPanel(QWidget):
         pool = di['b_value_slices'].get(bval, [])
         if not pool:
             return
-        _wl, _ww = self.wl, self.ww
         self._active_bval_filter = bval
         # 현재 z-위치(pidx) 보존: 같은 해부학적 위치의 새 b-value 슬라이스로 이동
         cur_pidx = (di['slice_pidx'][self.idx]
@@ -3237,15 +3460,14 @@ class DicomPanel(QWidget):
         same_pos = di['table'].get((cur_pidx, bval)) if cur_pidx is not None else None
         self.idx = same_pos if same_pos is not None else pool[0]
         self._render()
-        self.wl, self.ww = _wl, _ww
 
     # ?? slice navigation (respects active b-value filter pool) ??
 
     def _navigate_slice(self, step, images=False):
         """Go step slices or frames on, within the b-value that is shown if one
         is.  images: whole images, a clip being one; it goes on playing."""
-        if not self.series:
-            return
+        if not self.series or self._drawing is not None:
+            return                         # (a drawing belongs to the image it was begun on)
         playing = self.player.on
         self.player.stop()
         new_idx = self._index_after(step, images)
@@ -3524,8 +3746,16 @@ class DicomPanel(QWidget):
             self.window()._toggle_panel_zoom()
         elif key == Qt.Key.Key_X:
             self.window()._toggle_cross_link()
+        elif self.is_outlining() and key == Qt.Key.Key_Backspace:
+            self.undo_corner()
+        elif self.is_outlining() and key == Qt.Key.Key_Escape:
+            self.stop_drawing()
+        elif self.is_outlining() and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.finish_outline()
         elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
-            if not self.delete_last_annotation():
+            if self.delete_last_annotation():
+                self.window().statusBar().showMessage(tr('mark_deleted'), 5000)
+            else:
                 super().keyPressEvent(event)
         elif key == Qt.Key.Key_Escape:
             if hasattr(self.window(), '_set_annotation_tool'):
@@ -3742,7 +3972,7 @@ class ViewerGrid(QWidget):
         n_panels   = rows * cols
 
         old_series   = [p.series[:] for p in self.panels]
-        old_annotations = [getattr(p, '_annotations', [])[:] for p in self.panels]
+        old_keys     = [p.keys for p in self.panels]
         old_tags     = self.panels[0].show_tags if self.panels else True
         old_ann_vis  = self.panels[0].show_annotations if self.panels else True
         old_crosslnk = self.panels[0].cross_link if self.panels else False
@@ -3776,11 +4006,10 @@ class ViewerGrid(QWidget):
 
             if n_panels > 1 and all_same and single_series:
                 # 媛숈? ?쒕━利덈? N媛??⑤꼸??洹좊벑 遺꾨같
-                p.load_series(single_series, start_idx=self._spread(single_series, i, n_panels))
+                p.load_series(single_series, start_idx=self._spread(single_series, i, n_panels),
+                              keys=any(old_keys))
             elif i < len(old_series) and old_series[i]:
-                p.load_series(old_series[i])
-                if i < len(old_annotations):
-                    p._annotations = old_annotations[i][:]
+                p.load_series(old_series[i], keys=old_keys[i])
 
             p.show()
             self.panels.append(p)
@@ -4038,7 +4267,7 @@ class ViewerGrid(QWidget):
         """?꾩옱 multi-panel ?곹깭(layout + ?⑤꼸蹂?series, idx, wl, ww, zoom + active) ???"""
         self._saved_multi = [
             (p.series[:], p.idx, p.wl, p.ww, p.zoom, p.initial_wl, p.initial_ww,
-             getattr(p, '_annotations', [])[:], p.show_tags, p.show_annotations, p.player.on)
+             p.keys, p.show_tags, p.show_annotations, p.player.on)
             for p in self.panels
         ]
         self._saved_multi_mode = self._mode
@@ -4061,10 +4290,10 @@ class ViewerGrid(QWidget):
                 break
             p = self.panels[i]
             (series, idx, wl, ww, zoom, initial_wl, initial_ww,
-             annotations, show_tags, show_annotations, playing) = saved
+             keys, show_tags, show_annotations, playing) = saved
             if series:
                 p.show_tags, p.show_annotations = show_tags, show_annotations
-                p.adopt(series, idx, wl, ww, zoom, initial_wl, initial_ww, annotations, playing)
+                p.adopt(series, idx, wl, ww, zoom, initial_wl, initial_ww, keys, playing)
         active_i = getattr(self, '_saved_multi_active', 0)
         active_i = min(max(active_i, 0), len(self.panels) - 1)
         self._activate(self.panels[active_i])
@@ -4089,11 +4318,13 @@ class ViewerGrid(QWidget):
 
     def hide_diagnosis(self, on):
         """A teaching case whose diagnosis is hidden in the library: do not show
-        what the examination was called either."""
+        what the examination was called either, nor what was drawn on the images
+        until somebody asks for it (T)."""
         if on != self.hiding:
             self.hiding = on
             for p in self.panels:
                 p.hiding = on
+                p.show_annotations = not on
                 p._refresh_overlay_visibility()
 
     def tag_state(self):
@@ -4486,6 +4717,21 @@ class SeriesSidebar(QWidget):
         layout.addWidget(self._tip_label)
 
         # ???꾨줈 ?ㅽ겕濡?踰꾪듉 (紐⑸줉 ?꾩そ)
+        self.key_btn = QPushButton()
+        self.key_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.key_btn.setStyleSheet("""
+            QPushButton {
+                background:#1a1a1a; color:#ffcd3c; border:none;
+                border-bottom:1px solid #2a2a2a; padding:7px;
+                font-size:15px;
+            }
+            QPushButton:hover   { background:#2a2a2a; }
+            QPushButton:pressed { background:#004a8f; }
+        """)
+        self.key_btn.hide()
+        layout.addWidget(self.key_btn)
+        self._n_keys = 0
+
         self.up_btn = QPushButton("^")
         self.up_btn.setStyleSheet("""
             QPushButton {
@@ -4610,9 +4856,17 @@ class SeriesSidebar(QWidget):
     def clear_all(self):
         self.lw.clear()
         self.study_info.setText("")
+        self.set_key_images(0)
+
+    def set_key_images(self, n):
+        self._n_keys = n
+        self.key_btn.setText(tr('key_button').format(n=n))
+        self.key_btn.setToolTip(tr('key_button_tip'))
+        self.key_btn.setVisible(n > 0)
 
     def retranslate(self):
         self._tip_label.setText(tr('sidebar_tip'))
+        self.set_key_images(self._n_keys)
 
 
 class LoadingWindow(QWidget):
@@ -4813,10 +5067,15 @@ class _ViewerSession:
             grid.set_layout(old._mode)
             self.layout_chosen = True
         tags, annotations = old.overlay_state()
+        annotations = annotations or old.hiding      # (hidden there for another reason)
         for p in grid.panels:
             p.show_tags, p.show_annotations = tags, annotations
         if old.cross_link_state():
             grid.set_cross_link(True)
+
+    def images(self):
+        """All there is to page through: [(path, header), ...]."""
+        return [image for _label, pairs in self.series_list for image in pairs]
 
     def release_pixels(self):
         """Free decoded slices while the tab is in the background.  What is on
@@ -4850,6 +5109,12 @@ class DicomViewer(QMainWindow):
         self._annotation_tool = 'none'
         self._annotation_actions = {}
         self._build_annotation_actions()
+        self.marks = _Marks(lambda: self.library_page.library() if self.library_page is not None else None,
+                            self._study_of, self)
+        self.marks.changed.connect(self._on_marks_changed)
+        self.marks.edited.connect(self._on_marks_edited)
+        self.marks.failed.connect(lambda why: self.statusBar().showMessage(
+            tr('mark_not_saved').format(error=why), 15000))
 
         self._build_ui()
         self._loading_show("Building menus", 35, 100)
@@ -4928,6 +5193,7 @@ class DicomViewer(QMainWindow):
             self.library_page.open_files.connect(self._open_from_library)
             self.library_page.copies_leaving.connect(self._close_sources)
             self.library_page.hiding_changed.connect(self._on_hiding_changed)
+            self.library_page.marks_changed.connect(self._reload_marks)
             self.library_page.message.connect(
                 lambda m: self.statusBar().showMessage(m, 8000))
             self._stack.addWidget(self.library_page)
@@ -5020,11 +5286,18 @@ class DicomViewer(QMainWindow):
         self._act(vm, "Fill Grid with Series", "", self._fill_grid_with_series)
 
         am = mb.addMenu("Annotation")
-        for tool in ('measure', 'arrow', 'text', 'roi'):
+        for tool in ('measure', 'arrow', 'text', 'roi', 'polygon'):
             am.addAction(self._annotation_actions[tool])
         am.addSeparator()
+        am.addAction(self._key_action)
+        self._act(am, "Show Key Images", "Shift+K", self._show_key_images)
+        am.addSeparator()
+        self._act(am, "Undo Annotation", "Ctrl+Z", self._undo_annotation)
         am.addAction(self._clear_annotation_action)
         am.addAction(self._clear_all_annotation_action)
+        am.addSeparator()
+        self._act(am, "Save Measurements...", "", self._save_measurements).setEnabled(
+            self.library_page is not None)
         self._viewer_menus = (fm, em, vm, am)
         self._always_actions = keep
 
@@ -5159,6 +5432,13 @@ class DicomViewer(QMainWindow):
             font.setPixelSize(13)
             painter.setFont(font)
             painter.drawText(QRect(7, 7, 18, 18), Qt.AlignmentFlag.AlignCenter, "O")
+        elif kind == 'polygon':
+            painter.setPen(QPen(ok, 2))
+            painter.drawPolygon([QPoint(7, 12), QPoint(16, 6), QPoint(26, 11), QPoint(22, 24), QPoint(10, 25)])
+        elif kind == 'key':
+            painter.setPen(QPen(warn, 2))
+            painter.drawPolygon([QPoint(*at) for at in (
+                (16, 5), (19, 13), (27, 13), (21, 18), (23, 26), (16, 21), (9, 26), (11, 18), (5, 13), (13, 13))])
         elif kind == 'clear':
             painter.setPen(QPen(danger, 2))
             painter.drawLine(8, 8, 24, 24)
@@ -5179,7 +5459,8 @@ class DicomViewer(QMainWindow):
         return action
 
     def _build_annotation_actions(self):
-        labels = {'measure': 'Measure', 'arrow': 'Arrow', 'text': 'Text', 'roi': 'ROI'}
+        labels = {'measure': 'Measure', 'arrow': 'Arrow', 'text': 'Text', 'roi': 'ROI',
+                  'polygon': 'Polygon'}
         self._annotation_actions = {}
         for tool, label in labels.items():
             action = QAction(self._make_icon(tool), label, self)
@@ -5190,6 +5471,9 @@ class DicomViewer(QMainWindow):
         self._clear_annotation_action.triggered.connect(self._clear_active_annotations)
         self._clear_all_annotation_action = QAction(self._make_icon('clear_all'), "CLR All Ann", self)
         self._clear_all_annotation_action.triggered.connect(self._clear_all_annotations)
+        self._key_action = QAction(self._make_icon('key'), "Key Img", self)
+        self._key_action.setShortcut(QKeySequence("K"))
+        self._key_action.triggered.connect(self._toggle_key_image)
 
     def _show_layout_picker(self):
         picker = _LayoutPicker(self)
@@ -5412,6 +5696,8 @@ class DicomViewer(QMainWindow):
             self._annotation_actions['arrow'],
             self._annotation_actions['text'],
             self._annotation_actions['roi'],
+            self._annotation_actions['polygon'],
+            self._key_action,
             self._clear_annotation_action,
             self._clear_all_annotation_action,
         ]
@@ -5885,6 +6171,10 @@ class DicomViewer(QMainWindow):
         _log(f"[TIMER] 3단계 썸네일 생성:   {_t1-_t0:.3f}s  "
               f"({n_series}개 시리즈, 평균 {((_t1-_t0)/max(1,n_series)):.3f}s/시리즈)")
 
+        self.marks.load(session.images())
+        self.marks.name_studies(session.images())
+        self._offer_key_images(session)
+
         # ?ъ씠?쒕컮
         self.sidebar.set_study(file_headers[0][1])
         self.sidebar.populate(self._series_list, thumbs)
@@ -5956,6 +6246,7 @@ class DicomViewer(QMainWindow):
     def _new_session(self):
         session = _ViewerSession()
         session.sidebar.series_double_clicked.connect(self._on_series_double_click)
+        session.sidebar.key_btn.clicked.connect(self._show_key_images)
         self._stack.addWidget(session.page)
         self._sessions.append(session)
         with QSignalBlocker(self._tabs):
@@ -6132,8 +6423,7 @@ class DicomViewer(QMainWindow):
     def _ask_close_tabs(self):
         """C: a small popup under the current tab -- close this study (C again,
         or Enter) or every open study (A).  It asks every time, even for a
-        single tab: a closed tab takes its annotations and measurements with
-        it, and C is one key away from X."""
+        single tab: C is one key away from X."""
         session = self._session
         if (self._loading or session.source is None
                 or self._stack.currentWidget() is not session.page):
@@ -6276,6 +6566,7 @@ class DicomViewer(QMainWindow):
 
     def _shutdown_library(self):
         if self.library_page is not None:
+            self.marks.save()             # what could not be saved so far
             self.library_page.shutdown()
 
     @staticmethod
@@ -6463,7 +6754,7 @@ class DicomViewer(QMainWindow):
             if active and active.series:
                 self.viewer_grid.save_multi_state()        # ???곹깭 ???
                 state = (active.series[:], active.idx, active.wl, active.ww, active.zoom,
-                         active.initial_wl, active.initial_ww, active._annotations[:],
+                         active.initial_wl, active.initial_ww, active.keys,
                          active.player.on)
                 self.viewer_grid.set_layout('1x1')
                 self.viewer_grid.panels[0].adopt(*state)
@@ -6492,26 +6783,134 @@ class DicomViewer(QMainWindow):
             action.blockSignals(True)
             action.setChecked(name == tool)
             action.blockSignals(False)
+        for p in self.viewer_grid.panels:
+            p.stop_drawing()
         if tool != 'none':
             self._pan_mode = False
             for p in self.viewer_grid.panels:
                 p.setCursor(Qt.CursorShape.CrossCursor)
-            self.statusBar().showMessage(f"Annotation: {tool}")
+                if not p.show_annotations:            # nobody can draw unseen
+                    p.set_overlay_visibility(p.show_tags, True)
+            self.statusBar().showMessage(
+                tr('mark_outline') if tool == 'polygon' else f"Annotation: {tool}")
         else:
             for p in self.viewer_grid.panels:
                 p.setCursor(Qt.CursorShape.ArrowCursor)
             self.statusBar().showMessage("Annotation off")
 
+    # ── Annotations and key images ────────────────────────────
+    def _study_of(self, image):
+        """UID of the study a (path, header) belongs to: of files without one,
+        that under which the library lists them."""
+        path, ds = image
+        uid = str(ds.get('StudyInstanceUID') or '').strip()
+        if uid or self.library_page is None:
+            return uid
+        try:
+            return self.library_page._library.study_at(path)
+        except sqlite3.Error:
+            return ''
+
+    def _on_marks_changed(self):
+        for p in self.viewer_grid.panels:
+            p.update()
+        for session in self._sessions:
+            self._offer_key_images(session)
+
+    def _on_marks_edited(self, studies):
+        if self.library_page is not None:
+            self.library_page.marks_edited(studies)
+
+    def _reload_marks(self):
+        self.marks.reload([image for session in self._sessions for image in session.images()])
+
+    def _offer_key_images(self, session):
+        session.sidebar.set_key_images(len(self.marks.key_images(session.images())))
+
+    def _undo_annotation(self):
+        """In this tab: what has changed in another one would not be seen."""
+        for p in self.viewer_grid.panels:
+            if p.is_outlining():
+                p.undo_corner()
+                return
+        at = self.marks.undo(self._session.images())
+        text = tr('mark_no_undo' if at is None else 'mark_undone')
+        for _label, pairs in self._series_list if at is not None else ():
+            n = next((n for n, image in enumerate(pairs) if self.marks.key(image) == at), None)
+            if n is not None:                        # it may not be the one on the screen
+                number = pairs[n][1].get('SeriesNumber')
+                text += f"  (Series #{number}, Img {n + 1} / {len(pairs)})"
+                break
+        self.statusBar().showMessage(text, 6000)
+
     def _clear_active_annotations(self):
         p = self.viewer_grid.active_panel
         if p is not None:
-            p.clear_annotations()
-            self.statusBar().showMessage("Annotations cleared")
+            p.stop_drawing()
+            self._clear_annotations(p.series)
 
     def _clear_all_annotations(self):
         for p in self.viewer_grid.panels:
-            p.clear_annotations()
-        self.statusBar().showMessage("All annotations cleared")
+            p.stop_drawing()
+        self._clear_annotations(self._session.images())
+
+    def _clear_annotations(self, images):
+        """Those on these images, key images stay what they are."""
+        keys = dict.fromkeys(self.marks.key(image) for image in images)
+        found = [m for key in keys if key for m in self.marks.on(key) if m['type'] != 'key']
+        if len(found) > 1 and QMessageBox.question(
+                self, tr('mark_clear_title'), tr('mark_clear_ask').format(n=len(found)),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+            return
+        self.marks.put([hvm.deleted(m) for m in found])
+        self.statusBar().showMessage(
+            tr('mark_cleared').format(n=len(found)) if found else tr('mark_none'), 6000)
+
+    def _toggle_key_image(self):
+        p = self.viewer_grid.active_panel
+        if p is None or not p.series:
+            return
+        p.player.stop()
+        on = self.marks.toggle_key(p.series[p.idx], (p.wl, p.ww))
+        self.statusBar().showMessage(tr('key_on' if on else 'key_off'), 4000)
+
+    def _show_key_images(self):
+        """Only the key images of the study in the active panel, or the series
+        that the one on screen is from again."""
+        p = self.viewer_grid.active_panel
+        if p is None:
+            return
+        now = image_key(p.series[p.idx]) if p.series else None
+        if p.keys:
+            for _label, pairs in self._series_list:
+                i = next((i for i, image in enumerate(pairs) if image_key(image) == now), None)
+                if i is not None:
+                    p.load_series(pairs, start_idx=i)
+                    break
+            self.statusBar().showMessage(tr('key_back'), 4000)
+            return
+        images = self.marks.key_images(self._session.images())
+        if not images:
+            self.statusBar().showMessage(tr('key_none'), 8000)
+            return
+        p.load_series(images, keys=True, start_idx=next(
+            (i for i, image in enumerate(images) if image_key(image) == now), 0))
+        p.setFocus()
+        self.statusBar().showMessage(tr('key_shown').format(n=len(images)), 8000)
+
+    def _save_measurements(self):
+        """What was measured in the study of this tab, as a table."""
+        rows = []
+        for _label, pairs in self._series_list:
+            seen = set()                            # (the same image may be there twice)
+            for image in pairs:
+                key = self.marks.key(image)
+                if key and key not in seen:
+                    seen.add(key)
+                    rows += [(m, image[1]) for m in self.marks.on(key)
+                             if m['type'] in hvm.MEASURED and 'value' in m]
+        self.library_page.measured_dialog(self._session.source, rows)
 
     def _toggle_pan_mode(self):
         if self._annotation_tool != 'none':

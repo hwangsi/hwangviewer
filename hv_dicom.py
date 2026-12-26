@@ -230,6 +230,12 @@ def image_key(image):
     return f"{path}#{ds.frame}" if isinstance(ds, Frame) else str(path)
 
 
+def still(image):
+    """A frame of a clip as an image by itself, which can be in a list with others."""
+    path, ds = image
+    return (path, Frame(ds.ds, ds.frame, ds.frames, ds.own, ds.source)) if is_clip(ds) else image
+
+
 def frame_rate(ds):
     """Frames per second at which a clip is meant to be seen, or None if the file does not say."""
     times = ds.get('FrameTimeVector')

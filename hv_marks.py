@@ -1,0 +1,301 @@
+"""Annotations and key images: how they are kept, and what is measured.
+
+A *mark* is a dict, the same in the viewer, in the library (table `mark`) and in
+a collection, which has a file for each study that has any
+(annotations/<hash of the study UID>.json):
+
+    id       made once; ids sort by when they were made.  That of a key image
+             follows from the image: marked on two PCs it is still one mark
+    study    StudyInstanceUID
+    image    SOPInstanceUID, or 'x-' and a hash where the file has none
+    frame    1, 2, ... in a multi-frame file, 0 where the file is one image
+    type     measure, arrow, text, roi (an ellipse), polygon, or key: a key image
+    points   [[row, column], ...] in pixels, counted from the outer corner of the
+             first pixel; its centre is at 0.5, 0.5.
+             measure, arrow: both ends; text: one point; roi: opposite corners
+             of the box around it
+    text     what a text says
+    value    what was measured, as it was on the screen (see length and region)
+    label    [dx, dy]: where the box with the values was moved to, on the screen
+    window   [level, width] with which a key image was marked
+    changed  ms since 1970
+    deleted  true: then only id, study, image, frame and changed are left
+
+Two versions of a mark, here and in a collection's file or another library, are
+settled by `changed`: the later one counts, a deletion like any other change.
+So it does not matter in which order things are brought together.  Types and
+keys that this version does not know are kept.
+
+No Qt and no database here.
+"""
+
+import hashlib
+import json
+import math
+import os
+import secrets
+import time
+
+import numpy as np
+
+import hv_collection as hvc
+from hv_dicom import Frame
+
+FOLDER  = 'annotations'                 # in a collection
+_FORMAT = 'hwangviewer-annotations'
+_VERSION = 1
+
+MEASURED = ('measure', 'roi', 'polygon')            # those that have a value
+_POINTS = {'measure': (2, 2), 'arrow': (2, 2), 'text': (1, 1), 'roi': (2, 2),
+           'polygon': (3, 20000), 'key': (0, 0)}    # how many: at least, at most
+KINDS = tuple(_POINTS)
+_HEAD = ('id', 'study', 'image', 'frame', 'changed')
+OWN = ('points', 'text', 'value', 'label', 'window')
+
+
+# ─────────────────────────────────────────────────────────────
+#  Which image
+# ─────────────────────────────────────────────────────────────
+def image_of(image):
+    """(SOP instance UID or '', frame) of what the viewer pages through."""
+    _path, ds = image
+    frame = ds.frame + 1 if isinstance(ds, Frame) and ds.frames > 1 else 0
+    return str(ds.get('SOPInstanceUID') or '').strip(), frame
+
+
+def content_id(path):
+    """What stands for the UID of a file that has none: its size, its first and
+    its last megabyte.  A copy of the file has the same."""
+    size, sha = os.path.getsize(path), hashlib.sha1()
+    with open(path, 'rb') as f:
+        sha.update(f"{size}".encode())
+        sha.update(f.read(1 << 20))
+        f.seek(max(0, size - (1 << 20)))
+        sha.update(f.read(1 << 20))
+    return 'x-' + sha.hexdigest()
+
+
+# ─────────────────────────────────────────────────────────────
+#  Making and settling
+# ─────────────────────────────────────────────────────────────
+_last = [0]
+
+
+def stamp(old=None):
+    """`changed` for a new version of a mark: later than any made here before,
+    and than the old one even if the clock of the PC that made it was ahead."""
+    _last[0] = max(time.time_ns() // 1_000_000, _last[0] + 1)
+    return max(_last[0], old['changed'] + 1) if old else _last[0]
+
+
+def new(kind, study, image, frame, **rest):
+    now = stamp()
+    mid = (f"key-{hvc._hash(f'{image}#{frame}', 24)}" if kind == 'key'
+           else f"{now:012x}{secrets.token_hex(6)}")
+    return {'id': mid, 'study': study, 'image': image, 'frame': frame, 'type': kind,
+            'changed': now, **rest}
+
+
+def deleted(mark):
+    return {**{k: mark[k] for k in _HEAD}, 'changed': stamp(mark), 'deleted': True}
+
+
+def rounded(points):
+    """To hundredths of a pixel.  Before anything is measured, so that the
+    values are those of the points that are kept."""
+    return [[round(float(r), 2), round(float(c), 2)] for r, c in points]
+
+
+def is_later(a, b):
+    """Whether version a of a mark counts, not b.  Made in the same millisecond,
+    both sides have to choose the same one."""
+    if a['changed'] != b['changed']:
+        return a['changed'] > b['changed']
+    return json.dumps(a, sort_keys=True) > json.dumps(b, sort_keys=True)
+
+
+def merged(mine, theirs):
+    """{id: mark} from two lists."""
+    out = {m['id']: m for m in mine}
+    for m in theirs:
+        if m['id'] not in out or is_later(m, out[m['id']]):
+            out[m['id']] = m
+    return out
+
+
+def _finite(values, n=None):
+    return (isinstance(values, (list, tuple)) and (n is None or len(values) == n) and all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e9 for v in values))
+
+
+def _is_value(kind, value):
+    if not isinstance(value, dict) or not isinstance(value.get('unit'), str):
+        return False
+    if kind == 'measure':
+        return value['unit'] in ('mm', 'px') and _finite([value.get('length')])
+    return value.get('area_unit') in ('mm2', 'px2') and _finite(
+        [value.get(k) for k in ('area', 'mean', 'sd', 'min', 'max')])
+
+
+def clean(mark):
+    """A mark read from a file, which may have been edited by hand or made by a
+    later version -> one that can be shown and kept, or None."""
+    if not isinstance(mark, dict):
+        return None
+    texts = [mark.get(k) for k in ('id', 'image', 'study')]
+    numbers = [mark.get(k) for k in ('frame', 'changed')]
+    if not all(isinstance(t, str) and len(t) <= 200 for t in texts) or not all(texts[:2]) or not all(
+            isinstance(n, int) and not isinstance(n, bool) and 0 <= n < 1 << 53 for n in numbers):
+        return None
+    if mark.get('deleted') is True:
+        return {**{k: mark[k] for k in _HEAD}, 'deleted': True}
+    kind = mark.get('type')
+    if not isinstance(kind, str) or not kind:
+        return None
+    if kind not in _POINTS:
+        return mark
+    points = mark.get('points', [])
+    least, most = _POINTS[kind]
+    if (not isinstance(points, list) or not least <= len(points) <= most
+            or not all(_finite(p, 2) for p in points)
+            or kind == 'text' and not isinstance(mark.get('text'), str)):
+        return None
+    mark = dict(mark)
+    if 'value' in mark and not (kind in MEASURED and _is_value(kind, mark['value'])):
+        del mark['value']
+    for key in ('label', 'window'):
+        if key in mark and not (_finite(mark[key], 2) and (key == 'label' or mark[key][1] > 0)):
+            del mark[key]
+    return mark
+
+
+# ─────────────────────────────────────────────────────────────
+#  A study's file in a collection
+# ─────────────────────────────────────────────────────────────
+def file_name(study):
+    return hvc._hash(study, 20) + '.json'
+
+
+def load(path):
+    """-> (study UID, [marks]).  OSError when it cannot be read, ValueError when
+    it is not what it should be."""
+    with open(path, 'rb') as f:
+        raw = f.read()
+    try:
+        data = json.loads(raw.decode('utf-8-sig'))
+        if data['format'] != _FORMAT or not isinstance(data['study'], str):
+            raise ValueError
+        items = data['marks']
+        if not isinstance(items, list):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise ValueError(os.path.basename(path)) from None
+    return data['study'], [m for m in map(clean, items) if m is not None]
+
+
+def save(collection, study, marks):
+    """Write a study's file in one step.  A line for each mark, in the order of
+    their ids: the same marks give the same file on every PC."""
+    folder = os.path.join(collection, FOLDER)
+    if not os.path.isdir(folder):
+        os.mkdir(folder)                # not makedirs: the collection may just have gone
+    head = json.dumps({'format': _FORMAT, 'version': _VERSION, 'study': study}, ensure_ascii=False)
+    lines = [json.dumps(m, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+             for m in sorted(marks, key=lambda m: m['id'])]
+    hvc.write_whole(folder, file_name(study),
+                    (head[:-1] + ', "marks": [\n' + ',\n'.join(lines) + '\n]}\n').encode('utf-8'))
+
+
+# ─────────────────────────────────────────────────────────────
+#  Measuring
+# ─────────────────────────────────────────────────────────────
+def length(p1, p2, spacing):
+    """spacing: (mm from row to row, from column to column); (None, None) = not known"""
+    down, across = p2[0] - p1[0], p2[1] - p1[1]
+    if None in spacing:
+        return {'length': math.hypot(down, across), 'unit': 'px'}
+    return {'length': math.hypot(down * spacing[0], across * spacing[1]), 'unit': 'mm'}
+
+
+def _crossings(points, y):
+    """Where a horizontal line crosses an outline, from left to right."""
+    out = []
+    r0, c0 = points[-1]
+    for r1, c1 in points:
+        if (r0 <= y) != (r1 <= y):
+            out.append(c0 + (y - r0) * (c1 - c0) / (r1 - r0))
+        r0, c0 = r1, c1
+    return sorted(out)
+
+
+def inside(kind, points, shape):
+    """Which pixels are in an ellipse or a polygon -> (first row, first column,
+    mask), or None if there are none.  A pixel is in it if its centre is."""
+    rs, cs = zip(*points)
+    r0, r1 = max(0, math.floor(min(rs))), min(shape[0], math.ceil(max(rs)))
+    c0, c1 = max(0, math.floor(min(cs))), min(shape[1], math.ceil(max(cs)))
+    if r1 <= r0 or c1 <= c0:
+        return None
+    if kind == 'roi':
+        y, x = np.ogrid[r0:r1, c0:c1]
+        ry, rx = max(0.5, (max(rs) - min(rs)) / 2), max(0.5, (max(cs) - min(cs)) / 2)
+        mask = (((y + 0.5 - (min(rs) + max(rs)) / 2) / ry) ** 2
+                + ((x + 0.5 - (min(cs) + max(cs)) / 2) / rx) ** 2) <= 1.0
+    else:
+        mask = np.zeros((r1 - r0, c1 - c0), bool)
+        for i, row in enumerate(mask):
+            edges = _crossings(points, r0 + i + 0.5)
+            for a, b in zip(edges[::2], edges[1::2]):       # from here to there it is in
+                row[max(0, math.ceil(a - 0.5) - c0):max(0, math.ceil(b - 0.5) - c0)] = True
+    return (r0, c0, mask) if mask.any() else None
+
+
+def region(kind, points, pixels, spacing, unit):
+    """What is in an ellipse or a polygon, or None if no pixel is.  Its area is
+    that of the pixels the other values are of."""
+    found = inside(kind, points, pixels.shape)
+    if found is None:
+        return None
+    r0, c0, mask = found
+    values = pixels[r0:r0 + mask.shape[0], c0:c0 + mask.shape[1]][mask]
+    known = None not in spacing
+    return {'area': float(values.size * (spacing[0] * spacing[1] if known else 1)),
+            'area_unit': 'mm2' if known else 'px2',
+            'mean': float(np.mean(values)), 'sd': float(np.std(values)),
+            'min': float(np.min(values)), 'max': float(np.max(values)), 'unit': unit}
+
+
+def lines(mark):
+    """What the box beside a mark says."""
+    if mark['type'] == 'text':
+        return [mark['text']]
+    v = mark.get('value')
+    if v is None:
+        return []
+    if mark['type'] == 'measure':
+        return [f"{v['length']:.1f} {v['unit']}"]
+    if mark['type'] not in MEASURED:
+        return []
+    return [f"ROI {v['area']:.{int(v['area_unit'] == 'mm2')}f} {v['area_unit']}",
+            f"Mean {v['mean']:.1f} {v['unit']}",
+            f"Min {v['min']:.1f}  Max {v['max']:.1f}",
+            f"SD {v['sd']:.1f}"]
+
+
+def in_order(item):
+    """To sort [(mark, {'number', 'image'} of its series and image)]."""
+    mark, where = item
+    return (*((n is None, n or 0) for n in (where['number'], where['image'])),
+            mark['image'], mark['frame'], mark['id'])
+
+
+def cells(mark):
+    """The values for a table: length in mm, length in pixels, area in mm2, area
+    in pixels, mean, SD, min, max, unit.  As many digits as on the screen."""
+    v = mark['value']
+    if mark['type'] == 'measure':
+        n = round(v['length'], 1)
+        return [n if v['unit'] == 'mm' else '', n if v['unit'] == 'px' else ''] + [''] * 7
+    mm = v['area_unit'] == 'mm2'
+    return ['', '', round(v['area'], 1) if mm else '', '' if mm else int(round(v['area'])),
+            *(round(v[k], 1) for k in ('mean', 'sd', 'min', 'max')), v['unit']]

@@ -731,7 +731,7 @@ class ClipTests(unittest.TestCase):
     # ── annotations and distances ──
     def test_what_is_drawn_on_a_frame_stays_on_it(self):
         panel = self.clip(frames=4)
-        panel._annotations.append({'type': 'measure', 'slice': panel._slice_key(), 'p1': (10, 10), 'p2': (20, 20)})
+        panel._keep(panel._new_mark('measure', [(10, 10), (20, 20)]))
         middle = QPoint(*(int(v) for v in panel._image_to_screen(15, 15)))
         self.assertIsNotNone(panel._annotation_body_at(middle))
         panel._navigate_slice(1)
@@ -744,16 +744,19 @@ class ClipTests(unittest.TestCase):
         left = region(0, 0, 79, 119, 0.05, 0.02)
         self.series(dict(regions=[left]), dict(regions=[left], frames=3), {}, tags={})
         panel = self.open()[0]
-        self.assertEqual(panel._format_length((10, 10), (10, 50)), '20.0 mm')
-        self.assertEqual(panel._format_length((10, 10), (60, 10)), '10.0 mm')
-        self.assertEqual(panel._format_length((10, 10), (10, 110)), '100.0 px')       # out of the region
-        self.assertEqual(panel._format_length((10, 90), (10, 110)), '20.0 px')
-        self.assertTrue(panel._roi_stats((10, 10), (40, 40))['area'].endswith(' mm2'))
-        self.assertTrue(panel._roi_stats((10, 60), (40, 100))['area'].endswith(' px2'))
-        area = float(panel._roi_stats((10, 10), (50, 50))['area'].split()[0])
+
+        def length(*points):
+            return dv.hvm.lines(panel._new_mark('measure', points))[0]
+        self.assertEqual(length((10, 10), (10, 50)), '20.0 mm')
+        self.assertEqual(length((10, 10), (60, 10)), '10.0 mm')
+        self.assertEqual(length((10, 10), (10, 110)), '100.0 px')       # out of the region
+        self.assertEqual(length((10, 90), (10, 110)), '20.0 px')
+        self.assertEqual(panel._measured('roi', ((10, 10), (40, 40)))['area_unit'], 'mm2')
+        self.assertEqual(panel._measured('roi', ((10, 60), (40, 100)))['area_unit'], 'px2')
+        area = panel._measured('roi', ((10, 10), (50, 50)))['area']
         self.assertAlmostEqual(area, 3.14159 * 20 * 20 * 0.5 * 0.2, delta=2)
         panel._navigate_slice(1, images=True)                   # not calibrated
-        self.assertEqual(panel._format_length((10, 10), (10, 50)), '40.0 px')
+        self.assertEqual(length((10, 10), (10, 50)), '40.0 px')
 
     def test_no_scale_for_the_whole_image_where_regions_have_their_own(self):
         tags = {'PixelSpacing': [0.3, 0.3]}

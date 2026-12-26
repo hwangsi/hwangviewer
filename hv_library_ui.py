@@ -43,11 +43,12 @@ from PyQt6.QtWidgets import (
 from hv_dicom import _thumbnail
 from hv_library import (
     Library, NoLinkingKey, STATUS_UNREAD, STATUS_ACTIVE, STATUS_DONE, PORTABLE_NAME,
-    _is_inside, anon_prefix,
+    _is_inside, anon_prefix, index_record,
 )
 import hv_anonymize as hva
 import hv_collection as hvc
 import hv_export as hve
+import hv_marks as hvm
 import hv_xlsx
 from hv_review_ui import ReviewDialog
 
@@ -151,14 +152,14 @@ STRINGS = {
         'lib_import_title':   "가져올 라이브러리 파일",
         'lib_msg_exported':   "라이브러리를 내보냈습니다: {path}",
         'lib_msg_export_failed': "라이브러리를 내보내지 못했습니다: {error}",
-        'lib_msg_imported':   "라이브러리를 가져왔습니다  —  폴더 {n}개 추가, 상태·메모 {entries}건 반영",
+        'lib_msg_imported':   "라이브러리를 가져왔습니다  —  폴더 {n}개 추가, 상태·메모·주석이 바뀐 검사 {entries}개",
         'lib_msg_import_failed': "라이브러리를 가져오지 못했습니다: {error}",
         'lib_msg_same_file':  "지금 사용 중인 라이브러리 파일입니다.",
         'lib_msg_portable_failed': "프로그램 옆의 라이브러리 파일을 열 수 없어 이 PC의 라이브러리를 사용합니다.",
         'lib_msg_switched':   "이제 프로그램 옆의 라이브러리 파일을 사용합니다: {path}",
         'lib_db_file':        "라이브러리 파일: {path}",
         'lib_wipe':           "라이브러리 데이터 모두 지우기…",
-        'lib_wipe_confirm':   "폴더 목록, 색인, 상태·메모·태그, 익명화 컬렉션의 연결표, 썸네일을 이 PC에서 모두 지웁니다.\n되돌릴 수 없습니다.\n\nDICOM 파일은 지워지지 않습니다. 컬렉션 폴더도 그 안의 복사본·메모와 함께 디스크에 남습니다. 계속할까요?",
+        'lib_wipe_confirm':   "폴더 목록, 색인, 상태·메모·태그·주석, 익명화 컬렉션의 연결표, 썸네일을 이 PC에서 모두 지웁니다.\n되돌릴 수 없습니다.\n\nDICOM 파일은 지워지지 않습니다. 컬렉션 폴더도 그 안의 복사본·메모·주석과 함께 디스크에 남습니다. 계속할까요?",
         'lib_offline':        "오프라인",
         'lib_scan_listing':   "파일 확인 중: {name}",
         'lib_scan_reading':   "색인 중: {name}  {done} / {total}",
@@ -224,7 +225,7 @@ STRINGS = {
         'lib_an_remove':      "모두 지우기",
         'lib_an_shift_about': "환자마다 다른 일수만큼 옮깁니다. 검사 사이의 간격과 촬영 시각은 그대로입니다.",
         'lib_an_remove_about':"날짜와 시각을 모두 지웁니다. 시기별 촬영 간격이나 PET SUV를 계산할 수 없게 됩니다.",
-        'lib_an_about':       "컬렉션에 넣은 검사는 이름, 등록번호, 병원, 의사 등 누구인지 알 수 있는 정보를 지운 새 파일로 복사됩니다. 원본은 바뀌지 않습니다.\n\n초음파는 영상 바깥의 글자를 지운 결과를 보여 드리고, 확인한 영상만 넣습니다. 그 밖에 글자가 찍혀 있을 수 있는 영상(캡처 화면, 선량 보고서 등)은 빼고 목록으로 알려 드립니다.\n\n어느 번호가 누구인지는 이 라이브러리에만 남고 컬렉션 폴더에는 들어가지 않습니다.",
+        'lib_an_about':       "컬렉션에 넣은 검사는 이름, 등록번호, 병원, 의사 등 누구인지 알 수 있는 정보를 지운 새 파일로 복사됩니다. 원본은 바뀌지 않습니다.\n\n초음파는 영상 바깥의 글자를 지운 결과를 보여 드리고, 확인한 영상만 넣습니다. 그 밖에 글자가 찍혀 있을 수 있는 영상(캡처 화면, 선량 보고서 등)은 빼고 목록으로 알려 드립니다.\n\n영상에 그린 주석과 대표 표시도 함께 들어갑니다. 이름, 번호, 날짜가 든 글자 주석은 옮기지 않고 목록으로 알려 드립니다.\n\n어느 번호가 누구인지는 이 라이브러리에만 남고 컬렉션 폴더에는 들어가지 않습니다.",
         'lib_an_mark':        "[익명] {name}",
         'lib_an_from':        "익명화 사본 만들기…",
         'lib_an_from_name':   "{name} 익명",
@@ -277,7 +278,7 @@ STRINGS = {
         'lib_an_carry':       "원본 컬렉션에 적은 내용도 사본에 함께 넣습니다 (대상자 번호, 태그, 메모는 제외). 이름, 번호, 날짜가 든 칸은 옮기지 않고 목록으로 알려 드립니다.",
         'lib_an_carried':     "적어 둔 내용도 옮겼습니다 (검사 {n}개)",
         'lib_an_kept_title':  "옮기지 않은 내용",
-        'lib_an_kept':        "아래 {n}칸은 환자가 누구인지 알 수 있는 글자가 있어서 '{name}' 컬렉션으로 옮기지 않았습니다. 필요하면 그 부분을 빼고 사본에 직접 적어 주세요. 원본 컬렉션의 내용은 그대로 있습니다.",
+        'lib_an_kept':        "아래 {n}건은 환자가 누구인지 알 수 있는 글자가 있어서 '{name}' 컬렉션으로 옮기지 않았습니다. 필요하면 그 부분을 빼고 사본에 직접 적어 주세요. 원본에 적은 내용은 그대로 있습니다.",
         'lib_an_kept_head':   "번호|검사|칸|걸린 글자",
         'lib_an_kept_unread': "(원본 파일을 읽지 못해 확인하지 못함)",
         'lib_an_look_text':   "사본을 건네기 전에 옮긴 내용도 한 번 읽어 보세요. 별명, 직업, 사는 곳, 다른 사람이나 다른 병원의 이름, 영상 정보와 다르게 적은 이름은 프로그램이 알아보지 못합니다.",
@@ -326,9 +327,9 @@ STRINGS = {
         'lib_v_nuclear':     "핵의학",
         'lib_v_other':       "기타",
         'lib_f_mixed':       "(서로 다름)",
-        'lib_f_private':     "여기에 적은 내용과 태그, 메모는 컬렉션 폴더에 저장되어 사본과 함께 전달됩니다. 환자 이름이나 등록번호를 적지 마세요.",
+        'lib_f_private':     "여기에 적은 내용과 태그, 메모, 영상 위의 주석은 컬렉션 폴더에 저장되어 사본과 함께 전달됩니다. 환자 이름이나 등록번호를 적지 마세요.",
         'lib_q_hide':        "진단 가리기",
-        'lib_q_tip':         "제목, 소견, 진단, 감별진단, 토의, 검사명, 태그, 메모를 목록과 뷰어에서 가립니다. 가린 내용은 검색에도 나오지 않습니다. 컬렉션 이름과 시리즈 이름은 그대로 보이고, '전체 스터디' 같은 다른 보기에서는 가리지 않습니다.",
+        'lib_q_tip':         "제목, 소견, 진단, 감별진단, 토의, 검사명, 태그, 메모를 목록과 뷰어에서 가립니다. 가린 내용은 검색에도 나오지 않습니다. 영상 위의 주석도 가린 채로 열리고, 뷰어에서 T를 누르면 나옵니다. 컬렉션 이름과 시리즈 이름은 그대로 보이고, '전체 스터디' 같은 다른 보기에서는 가리지 않습니다.",
         'lib_q_show':        "답 보기",
         'lib_q_cover':       "답 가리기",
         'lib_cl_unwritten':  "검사 {n}개에 적은 내용을 아직 컬렉션 폴더에 저장하지 못했습니다. 드라이브가 연결되지 않았거나 쓸 수 없는 상태입니다. 지금 진행하면 그 내용은 사라집니다.",
@@ -391,6 +392,20 @@ STRINGS = {
         'lib_ex_r_tilt':     "갠트리가 기울어진 CT",
         'lib_ex_r_nouid':    "검사·시리즈·영상의 고유 번호(UID)가 없음",
         'lib_ex_r_private':  "제조사 전용 형식",
+        'lib_marks':        "주석 {n}",
+        'lib_keys':         "대표 영상 {n}",
+        'lib_f_annotation': "영상 위의 글자 주석",
+        'lib_an_marks':     "주석과 대표 표시 {n}개도 옮겼습니다",
+        'lib_ms_menu':      "측정값 저장…",
+        'lib_ms_title':     "측정값을 저장할 파일",
+        'lib_ms_name':      "{name} 측정값",
+        'lib_ms_none':      "저장할 측정값이 없습니다. 거리, 타원, 다각형으로 잰 것이 표에 들어갑니다.",
+        'lib_ms_done':      "측정값 {n}개를 저장했습니다: {path}",
+        'lib_ms_names':     "측정값 {n}개를 저장했습니다. 환자 이름과 ID가 들어 있습니다: {path}",
+        'lib_ms_head':      "환자|ID|검사일|검사명|종류|시리즈 번호|시리즈|영상 번호|프레임|측정|길이 (mm)|길이 (px)|면적 (mm²)|면적 (px²)|평균|표준편차|최소|최대|단위|Study UID|SOP Instance UID",
+        'lib_ms_measure':   "거리",
+        'lib_ms_roi':       "타원",
+        'lib_ms_polygon':   "다각형",
     },
     'en': {
         'lib_quick':          "Quick views",
@@ -447,14 +462,14 @@ STRINGS = {
         'lib_import_title':   "Library file to import",
         'lib_msg_exported':   "Library exported: {path}",
         'lib_msg_export_failed': "The library could not be exported: {error}",
-        'lib_msg_imported':   "Library imported  —  {n} folder(s) added, {entries} status/memo entries merged",
+        'lib_msg_imported':   "Library imported  —  {n} folder(s) added, {entries} studies with new status, memo or annotations",
         'lib_msg_import_failed': "The library could not be imported: {error}",
         'lib_msg_same_file':  "That is the library file in use.",
         'lib_msg_portable_failed': "The library file next to the program could not be opened; this PC's own library is in use.",
         'lib_msg_switched':   "Now using the library file next to the program: {path}",
         'lib_db_file':        "Library file: {path}",
         'lib_wipe':           "Erase all library data…",
-        'lib_wipe_confirm':   "This erases the folder list, the index, every status, memo and tag, the linking tables of de-identified collections, and the thumbnails from this PC.\nIt cannot be undone.\n\nDICOM files are not deleted. Collection folders stay on disk too, with their copies and memos. Continue?",
+        'lib_wipe_confirm':   "This erases the folder list, the index, every status, memo, tag and annotation, the linking tables of de-identified collections, and the thumbnails from this PC.\nIt cannot be undone.\n\nDICOM files are not deleted. Collection folders stay on disk too, with their copies, memos and annotations. Continue?",
         'lib_offline':        "Offline",
         'lib_scan_listing':   "Checking files: {name}",
         'lib_scan_reading':   "Indexing: {name}  {done} / {total}",
@@ -520,7 +535,7 @@ STRINGS = {
         'lib_an_remove':      "Remove",
         'lib_an_shift_about': "Each patient's dates move by a different number of days. The intervals between studies and the times of day stay.",
         'lib_an_remove_about':"All dates and times go. The timing of dynamic phases and PET SUV can then no longer be worked out.",
-        'lib_an_about':       "Studies added to the collection are copied into new files without the name, ID, hospital, physicians and whatever else tells who it is. The originals are not changed.\n\nUltrasound images are shown to you with everything around the image erased; those you have looked at go in. Others that may have text burned in (screen captures, dose reports) are left out, and you get a list of them.\n\nWhich number is which patient stays in this library only, not in the collection's folder.",
+        'lib_an_about':       "Studies added to the collection are copied into new files without the name, ID, hospital, physicians and whatever else tells who it is. The originals are not changed.\n\nUltrasound images are shown to you with everything around the image erased; those you have looked at go in. Others that may have text burned in (screen captures, dose reports) are left out, and you get a list of them.\n\nAnnotations and key image marks go in, too. Texts among them with a name, a number or a date stay out, and you get a list of them.\n\nWhich number is which patient stays in this library only, not in the collection's folder.",
         'lib_an_mark':        "[De-ID] {name}",
         'lib_an_from':        "Make a de-identified copy…",
         'lib_an_from_name':   "{name} de-identified",
@@ -573,7 +588,7 @@ STRINGS = {
         'lib_an_carry':       "What was entered in the original collection goes into the copies too, except subject numbers, tags and memos. Fields with a name, a number or a date in them stay behind and are listed.",
         'lib_an_carried':     "with what was entered for {n} of the studies",
         'lib_an_kept_title':  "Text not carried over",
-        'lib_an_kept':        "{n} field(s) did not go into '{name}' because something in them may tell who the patient is. Enter them in the copy without it if you need them. The original collection still has them.",
+        'lib_an_kept':        "{n} item(s) did not go into '{name}' because something in them may tell who the patient is. Enter them in the copy without it if you need them. They are still there in the original.",
         'lib_an_kept_head':   "Number|Study|Field|Found",
         'lib_an_kept_unread': "(could not be checked: the original files cannot be read)",
         'lib_an_look_text':   "Read the texts that were carried over, too, before you pass the copies on. The program does not recognise nicknames, occupations, places, names of other people and hospitals, or a name spelled differently from the one in the images.",
@@ -622,9 +637,9 @@ STRINGS = {
         'lib_v_nuclear':     "Nuclear medicine",
         'lib_v_other':       "Other",
         'lib_f_mixed':       "(different)",
-        'lib_f_private':     "What is entered here, and the tags and memo, is stored in the collection's folder and goes along with the copies. Do not enter patient names or IDs.",
+        'lib_f_private':     "What is entered here, and the tags, memo and annotations, is stored in the collection's folder and goes along with the copies. Do not enter patient names or IDs.",
         'lib_q_hide':        "Hide diagnosis",
-        'lib_q_tip':         "Hides title, findings, diagnosis, differential, discussion, study description, tags and memo in the list and in the viewer. A search does not find them either. The names of the collection and of the series stay visible, and nothing is hidden in other views such as 'All studies'.",
+        'lib_q_tip':         "Hides title, findings, diagnosis, differential, discussion, study description, tags and memo in the list and in the viewer. A search does not find them either. Annotations on the images are hidden, too, until T is pressed in the viewer. The names of the collection and of the series stay visible, and nothing is hidden in other views such as 'All studies'.",
         'lib_q_show':        "Show answer",
         'lib_q_cover':       "Hide answer",
         'lib_cl_unwritten':  "What was entered for {n} of its studies has not been saved in the collection's folder: the drive is not connected, or cannot be written to. If you go on now, it is lost.",
@@ -687,6 +702,20 @@ STRINGS = {
         'lib_ex_r_tilt':     "CT with a tilted gantry",
         'lib_ex_r_nouid':    "No unique identifiers (UIDs) in the file",
         'lib_ex_r_private':  "The manufacturer's own format",
+        'lib_marks':        "Annotations {n}",
+        'lib_keys':         "Key images {n}",
+        'lib_f_annotation': "Text on an image",
+        'lib_an_marks':     "with {n} annotations and key image marks",
+        'lib_ms_menu':      "Save measurements…",
+        'lib_ms_title':     "File for the measurements",
+        'lib_ms_name':      "{name} measurements",
+        'lib_ms_none':      "There is nothing to save. The table holds distances, ellipses and polygons.",
+        'lib_ms_done':      "{n} measurements saved: {path}",
+        'lib_ms_names':     "{n} measurements saved. The file holds patient names and IDs: {path}",
+        'lib_ms_head':      "Patient|ID|Date|Description|Modality|Series no.|Series|Image no.|Frame|Measured with|Length (mm)|Length (px)|Area (mm²)|Area (px²)|Mean|SD|Min|Max|Unit|Study UID|SOP Instance UID",
+        'lib_ms_measure':   "Distance",
+        'lib_ms_roi':       "Ellipse",
+        'lib_ms_polygon':   "Polygon",
     },
     'es': {
         'lib_quick':          "Vistas rápidas",
@@ -743,14 +772,14 @@ STRINGS = {
         'lib_import_title':   "Archivo de biblioteca para importar",
         'lib_msg_exported':   "Biblioteca exportada: {path}",
         'lib_msg_export_failed': "No se pudo exportar la biblioteca: {error}",
-        'lib_msg_imported':   "Biblioteca importada  —  {n} carpeta(s) añadidas, {entries} estados/notas combinados",
+        'lib_msg_imported':   "Biblioteca importada  —  {n} carpeta(s) añadidas, {entries} estudios con estados, notas o anotaciones nuevos",
         'lib_msg_import_failed': "No se pudo importar la biblioteca: {error}",
         'lib_msg_same_file':  "Ese es el archivo de biblioteca en uso.",
         'lib_msg_portable_failed': "No se pudo abrir el archivo de biblioteca junto al programa; se usa la biblioteca de este PC.",
         'lib_msg_switched':   "Ahora se usa el archivo de biblioteca junto al programa: {path}",
         'lib_db_file':        "Archivo de biblioteca: {path}",
         'lib_wipe':           "Borrar todos los datos de la biblioteca…",
-        'lib_wipe_confirm':   "Se borrarán de este PC la lista de carpetas, el índice, todos los estados, notas y etiquetas, las tablas de correspondencia de las colecciones anonimizadas y las miniaturas.\nNo se puede deshacer.\n\nLos archivos DICOM no se eliminan. Las carpetas de colecciones también se conservan en el disco, con sus copias y notas. ¿Continuar?",
+        'lib_wipe_confirm':   "Se borrarán de este PC la lista de carpetas, el índice, todos los estados, notas, etiquetas y anotaciones, las tablas de correspondencia de las colecciones anonimizadas y las miniaturas.\nNo se puede deshacer.\n\nLos archivos DICOM no se eliminan. Las carpetas de colecciones también se conservan en el disco, con sus copias, notas y anotaciones. ¿Continuar?",
         'lib_offline':        "Sin conexión",
         'lib_scan_listing':   "Comprobando archivos: {name}",
         'lib_scan_reading':   "Indexando: {name}  {done} / {total}",
@@ -816,7 +845,7 @@ STRINGS = {
         'lib_an_remove':      "Quitar",
         'lib_an_shift_about': "Las fechas de cada paciente se desplazan un número de días distinto. Se conservan los intervalos entre estudios y las horas.",
         'lib_an_remove_about':"Se quitan todas las fechas y horas. Ya no se podrán calcular los tiempos de las fases dinámicas ni el SUV de PET.",
-        'lib_an_about':       "Los estudios añadidos se copian en archivos nuevos sin nombre, ID, hospital, médicos ni otros datos que identifiquen al paciente. Los originales no se modifican.\n\nLas ecografías se le muestran con todo lo que rodea la imagen borrado; entran las que usted haya revisado. Las demás que pueden llevar texto grabado (capturas de pantalla, informes de dosis) se dejan fuera y se muestran en una lista.\n\nQué número corresponde a cada paciente queda solo en esta biblioteca, no en la carpeta de la colección.",
+        'lib_an_about':       "Los estudios añadidos se copian en archivos nuevos sin nombre, ID, hospital, médicos ni otros datos que identifiquen al paciente. Los originales no se modifican.\n\nLas ecografías se le muestran con todo lo que rodea la imagen borrado; entran las que usted haya revisado. Las demás que pueden llevar texto grabado (capturas de pantalla, informes de dosis) se dejan fuera y se muestran en una lista.\n\nTambién pasan las anotaciones y las marcas de imagen clave. Los textos con un nombre, un número o una fecha no se pasan y se muestran en una lista.\n\nQué número corresponde a cada paciente queda solo en esta biblioteca, no en la carpeta de la colección.",
         'lib_an_mark':        "[Anón.] {name}",
         'lib_an_from':        "Crear una copia anonimizada…",
         'lib_an_from_name':   "{name} anónima",
@@ -869,7 +898,7 @@ STRINGS = {
         'lib_an_carry':       "Lo escrito en la colección original también pasa a las copias, salvo números de sujeto, etiquetas y notas. Los campos con un nombre, un número o una fecha no se pasan y se muestran en una lista.",
         'lib_an_carried':     "con lo escrito en {n} de los estudios",
         'lib_an_kept_title':  "Texto no trasladado",
-        'lib_an_kept':        "{n} campo(s) no pasaron a '{name}' porque algo en ellos puede revelar quién es el paciente. Si los necesita, escríbalos en la copia sin ese dato. La colección original los conserva.",
+        'lib_an_kept':        "{n} elemento(s) no pasaron a '{name}' porque algo en ellos puede revelar quién es el paciente. Si los necesita, escríbalos en la copia sin ese dato. En el original se conservan.",
         'lib_an_kept_head':   "Número|Estudio|Campo|Encontrado",
         'lib_an_kept_unread': "(no se pudo comprobar: no se pueden leer los archivos originales)",
         'lib_an_look_text':   "Lea también los textos trasladados antes de entregar las copias. El programa no reconoce apodos, profesiones, lugares, nombres de otras personas u hospitales, ni un nombre escrito de forma distinta a la de las imágenes.",
@@ -918,9 +947,9 @@ STRINGS = {
         'lib_v_nuclear':     "Medicina nuclear",
         'lib_v_other':       "Otro",
         'lib_f_mixed':       "(distintos)",
-        'lib_f_private':     "Lo que escriba aquí, las etiquetas y la nota se guardan en la carpeta de la colección y se entregan con las copias. No escriba nombres ni ID de pacientes.",
+        'lib_f_private':     "Lo que escriba aquí, las etiquetas, la nota y las anotaciones se guardan en la carpeta de la colección y se entregan con las copias. No escriba nombres ni ID de pacientes.",
         'lib_q_hide':        "Ocultar diagnóstico",
-        'lib_q_tip':         "Oculta título, hallazgos, diagnóstico, diferencial, discusión, descripción del estudio, etiquetas y nota en la lista y en el visor. La búsqueda tampoco los encuentra. Los nombres de la colección y de las series siguen visibles, y en otras vistas, como 'Todos los estudios', no se oculta nada.",
+        'lib_q_tip':         "Oculta título, hallazgos, diagnóstico, diferencial, discusión, descripción del estudio, etiquetas y nota en la lista y en el visor. La búsqueda tampoco los encuentra. Las anotaciones sobre las imágenes también quedan ocultas hasta pulsar T en el visor. Los nombres de la colección y de las series siguen visibles, y en otras vistas, como 'Todos los estudios', no se oculta nada.",
         'lib_q_show':        "Ver respuesta",
         'lib_q_cover':       "Ocultar respuesta",
         'lib_cl_unwritten':  "Lo escrito en {n} de sus estudios aún no se ha guardado en la carpeta de la colección: la unidad no está conectada o no admite escritura. Si continúa ahora, se perderá.",
@@ -983,6 +1012,20 @@ STRINGS = {
         'lib_ex_r_tilt':     "TC con el gantry inclinado",
         'lib_ex_r_nouid':    "El archivo no tiene identificadores únicos (UID)",
         'lib_ex_r_private':  "Formato propio del fabricante",
+        'lib_marks':        "Anotaciones {n}",
+        'lib_keys':         "Imágenes clave {n}",
+        'lib_f_annotation': "Texto sobre una imagen",
+        'lib_an_marks':     "con {n} anotaciones y marcas de imagen clave",
+        'lib_ms_menu':      "Guardar mediciones…",
+        'lib_ms_title':     "Archivo para las mediciones",
+        'lib_ms_name':      "{name} mediciones",
+        'lib_ms_none':      "No hay nada que guardar. La tabla contiene distancias, elipses y polígonos.",
+        'lib_ms_done':      "{n} mediciones guardadas: {path}",
+        'lib_ms_names':     "{n} mediciones guardadas. El archivo contiene nombres e ID de pacientes: {path}",
+        'lib_ms_head':      "Paciente|ID|Fecha|Descripción|Modalidad|N.º de serie|Serie|N.º de imagen|Fotograma|Medido con|Longitud (mm)|Longitud (px)|Área (mm²)|Área (px²)|Media|DE|Mín.|Máx.|Unidad|Study UID|SOP Instance UID",
+        'lib_ms_measure':   "Distancia",
+        'lib_ms_roi':       "Elipse",
+        'lib_ms_polygon':   "Polígono",
     },
     'ja': {
         'lib_quick':          "クイック表示",
@@ -1039,14 +1082,14 @@ STRINGS = {
         'lib_import_title':   "読み込むライブラリファイル",
         'lib_msg_exported':   "ライブラリを書き出しました: {path}",
         'lib_msg_export_failed': "ライブラリを書き出せませんでした: {error}",
-        'lib_msg_imported':   "ライブラリを読み込みました  —  フォルダ {n} 個を追加、状態・メモ {entries} 件を反映",
+        'lib_msg_imported':   "ライブラリを読み込みました  —  フォルダ {n} 個を追加、状態・メモ・注釈が変わった検査 {entries} 件",
         'lib_msg_import_failed': "ライブラリを読み込めませんでした: {error}",
         'lib_msg_same_file':  "現在使用中のライブラリファイルです。",
         'lib_msg_portable_failed': "プログラムの隣のライブラリファイルを開けないため、この PC のライブラリを使用します。",
         'lib_msg_switched':   "プログラムの隣のライブラリファイルを使用します: {path}",
         'lib_db_file':        "ライブラリファイル: {path}",
         'lib_wipe':           "ライブラリのデータをすべて消去…",
-        'lib_wipe_confirm':   "フォルダ一覧、インデックス、状態・メモ・タグ、匿名化コレクションの対応表、サムネイルをこの PC からすべて消去します。\n元に戻せません。\n\nDICOM ファイルは削除されません。コレクションのフォルダも、中のコピーとメモと一緒にディスクに残ります。続行しますか？",
+        'lib_wipe_confirm':   "フォルダ一覧、インデックス、状態・メモ・タグ・注釈、匿名化コレクションの対応表、サムネイルをこの PC からすべて消去します。\n元に戻せません。\n\nDICOM ファイルは削除されません。コレクションのフォルダも、中のコピー、メモ、注釈と一緒にディスクに残ります。続行しますか？",
         'lib_offline':        "オフライン",
         'lib_scan_listing':   "ファイルを確認中: {name}",
         'lib_scan_reading':   "インデックス作成中: {name}  {done} / {total}",
@@ -1112,7 +1155,7 @@ STRINGS = {
         'lib_an_remove':      "すべて消す",
         'lib_an_shift_about': "患者ごとに異なる日数だけずらします。検査の間隔と撮影時刻はそのままです。",
         'lib_an_remove_about':"日付と時刻をすべて消します。ダイナミック撮影の時間間隔や PET の SUV は計算できなくなります。",
-        'lib_an_about':       "コレクションに入れた検査は、氏名、ID、病院、医師など、個人がわかる情報を消した新しいファイルとしてコピーされます。元のファイルは変わりません。\n\n超音波画像は、画像の外側の文字を消した結果を表示し、確認したものだけを入れます。そのほか文字が写り込んでいる可能性のある画像（画面キャプチャ、線量レポートなど）は除き、一覧でお知らせします。\n\nどの番号が誰なのかはこのライブラリにだけ残り、コレクションのフォルダには入りません。",
+        'lib_an_about':       "コレクションに入れた検査は、氏名、ID、病院、医師など、個人がわかる情報を消した新しいファイルとしてコピーされます。元のファイルは変わりません。\n\n超音波画像は、画像の外側の文字を消した結果を表示し、確認したものだけを入れます。そのほか文字が写り込んでいる可能性のある画像（画面キャプチャ、線量レポートなど）は除き、一覧でお知らせします。\n\n画像に付けた注釈と代表画像の印も入ります。氏名、番号、日付を含む文字の注釈は移さず、一覧でお知らせします。\n\nどの番号が誰なのかはこのライブラリにだけ残り、コレクションのフォルダには入りません。",
         'lib_an_mark':        "[匿名] {name}",
         'lib_an_from':        "匿名化コピーを作成…",
         'lib_an_from_name':   "{name} 匿名",
@@ -1165,7 +1208,7 @@ STRINGS = {
         'lib_an_carry':       "元のコレクションに入力した内容もコピーに入れます（対象者番号、タグ、メモは除く）。氏名、番号、日付を含む欄は移さず、一覧でお知らせします。",
         'lib_an_carried':     "入力した内容も移しました（検査 {n} 件）",
         'lib_an_kept_title':  "移さなかった内容",
-        'lib_an_kept':        "次の {n} 欄は、患者が誰かわかる文字が含まれているため「{name}」に移しませんでした。必要な場合は、その部分を除いてコピーに直接入力してください。元のコレクションの内容はそのまま残っています。",
+        'lib_an_kept':        "次の {n} 件は、患者が誰かわかる文字が含まれているため「{name}」に移しませんでした。必要な場合は、その部分を除いてコピーに直接入力してください。元の内容はそのまま残っています。",
         'lib_an_kept_head':   "番号|検査|欄|見つかった文字",
         'lib_an_kept_unread': "（元のファイルを読み取れず、確認できませんでした）",
         'lib_an_look_text':   "コピーを渡す前に、移した内容も一度読んでください。あだ名、職業、住んでいる場所、ほかの人や病院の名前、画像の情報と違う表記の氏名は、プログラムでは見分けられません。",
@@ -1214,9 +1257,9 @@ STRINGS = {
         'lib_v_nuclear':     "核医学",
         'lib_v_other':       "その他",
         'lib_f_mixed':       "(異なる値)",
-        'lib_f_private':     "ここに入力した内容とタグ、メモはコレクションのフォルダに保存され、コピーと一緒に渡されます。患者の氏名やIDは書かないでください。",
+        'lib_f_private':     "ここに入力した内容とタグ、メモ、画像上の注釈はコレクションのフォルダに保存され、コピーと一緒に渡されます。患者の氏名やIDは書かないでください。",
         'lib_q_hide':        "診断を隠す",
-        'lib_q_tip':         "タイトル、所見、診断、鑑別診断、考察、検査名、タグ、メモを一覧とビューアで隠します。隠した内容は検索にも出ません。コレクション名とシリーズ名はそのまま表示され、「すべての検査」などの他の表示では隠しません。",
+        'lib_q_tip':         "タイトル、所見、診断、鑑別診断、考察、検査名、タグ、メモを一覧とビューアで隠します。隠した内容は検索にも出ません。画像上の注釈も隠れた状態で開き、ビューアで T を押すと表示されます。コレクション名とシリーズ名はそのまま表示され、「すべての検査」などの他の表示では隠しません。",
         'lib_q_show':        "答えを見る",
         'lib_q_cover':       "答えを隠す",
         'lib_cl_unwritten':  "検査{n}件に入力した内容が、まだコレクションのフォルダに保存されていません。ドライブが接続されていないか、書き込めない状態です。このまま続けると、その内容は失われます。",
@@ -1279,6 +1322,20 @@ STRINGS = {
         'lib_ex_r_tilt':     "ガントリーを傾けた CT",
         'lib_ex_r_nouid':    "固有番号 (UID) がない",
         'lib_ex_r_private':  "メーカー独自の形式",
+        'lib_marks':        "注釈 {n}",
+        'lib_keys':         "代表画像 {n}",
+        'lib_f_annotation': "画像上の文字注釈",
+        'lib_an_marks':     "注釈と代表画像の印 {n} 個も移しました",
+        'lib_ms_menu':      "計測値を保存…",
+        'lib_ms_title':     "計測値を保存するファイル",
+        'lib_ms_name':      "{name} 計測値",
+        'lib_ms_none':      "保存する計測値がありません。表には距離、楕円、多角形で測ったものが入ります。",
+        'lib_ms_done':      "計測値 {n} 件を保存しました: {path}",
+        'lib_ms_names':     "計測値 {n} 件を保存しました。患者の氏名と ID が含まれています: {path}",
+        'lib_ms_head':      "患者|ID|検査日|検査名|種別|シリーズ番号|シリーズ|画像番号|フレーム|計測|長さ (mm)|長さ (px)|面積 (mm²)|面積 (px²)|平均|標準偏差|最小|最大|単位|Study UID|SOP Instance UID",
+        'lib_ms_measure':   "距離",
+        'lib_ms_roi':       "楕円",
+        'lib_ms_polygon':   "多角形",
     },
     'zh': {
         'lib_quick':          "快速查看",
@@ -1335,14 +1392,14 @@ STRINGS = {
         'lib_import_title':   "要导入的资料库文件",
         'lib_msg_exported':   "资料库已导出: {path}",
         'lib_msg_export_failed': "无法导出资料库: {error}",
-        'lib_msg_imported':   "资料库已导入  —  添加 {n} 个文件夹，合并 {entries} 条状态/备注",
+        'lib_msg_imported':   "资料库已导入  —  添加 {n} 个文件夹，{entries} 个检查的状态、备注或标注有更新",
         'lib_msg_import_failed': "无法导入资料库: {error}",
         'lib_msg_same_file':  "这是当前正在使用的资料库文件。",
         'lib_msg_portable_failed': "无法打开程序旁边的资料库文件，正在使用此电脑的资料库。",
         'lib_msg_switched':   "现在使用程序旁边的资料库文件: {path}",
         'lib_db_file':        "资料库文件: {path}",
         'lib_wipe':           "清除所有资料库数据…",
-        'lib_wipe_confirm':   "将从此电脑清除文件夹列表、索引、所有状态、备注和标签、匿名合集的对照表以及缩略图。\n此操作无法撤销。\n\nDICOM 文件不会被删除。合集文件夹及其中的副本和备注也会保留在磁盘上。是否继续？",
+        'lib_wipe_confirm':   "将从此电脑清除文件夹列表、索引、所有状态、备注、标签和标注、匿名合集的对照表以及缩略图。\n此操作无法撤销。\n\nDICOM 文件不会被删除。合集文件夹及其中的副本、备注和标注也会保留在磁盘上。是否继续？",
         'lib_offline':        "离线",
         'lib_scan_listing':   "正在检查文件: {name}",
         'lib_scan_reading':   "正在建立索引: {name}  {done} / {total}",
@@ -1408,7 +1465,7 @@ STRINGS = {
         'lib_an_remove':      "全部去除",
         'lib_an_shift_about': "每位患者移动不同的天数。检查之间的间隔和拍摄时间保持不变。",
         'lib_an_remove_about':"去除所有日期和时间。之后无法再计算动态增强各期的时间间隔和 PET SUV。",
-        'lib_an_about':       "加入合集的检查会复制为新文件，其中的姓名、ID、医院、医生等可识别身份的信息均已去除。原文件不会改变。\n\n超声图像会先擦除图像区域以外的内容并显示给您，只放入您看过的图像。其他可能带有烧录文字的图像（屏幕截图、剂量报告等）不会放入，并会列出清单。\n\n哪个编号对应哪位患者只保存在此资料库中，不会写入合集文件夹。",
+        'lib_an_about':       "加入合集的检查会复制为新文件，其中的姓名、ID、医院、医生等可识别身份的信息均已去除。原文件不会改变。\n\n超声图像会先擦除图像区域以外的内容并显示给您，只放入您看过的图像。其他可能带有烧录文字的图像（屏幕截图、剂量报告等）不会放入，并会列出清单。\n\n图像上的标注和关键图像标记也会放入。含有姓名、号码或日期的文字标注不会移入，并会列出清单。\n\n哪个编号对应哪位患者只保存在此资料库中，不会写入合集文件夹。",
         'lib_an_mark':        "[匿名] {name}",
         'lib_an_from':        "创建匿名副本…",
         'lib_an_from_name':   "{name} 匿名",
@@ -1461,7 +1518,7 @@ STRINGS = {
         'lib_an_carry':       "在原合集中填写的内容也会放入副本（受试者编号、标签和备注除外）。含有姓名、号码或日期的栏目不会移入，并会列出清单。",
         'lib_an_carried':     "填写的内容也已移入（{n} 个检查）",
         'lib_an_kept_title':  "未移入的内容",
-        'lib_an_kept':        "以下 {n} 个栏目含有可识别患者身份的文字，因此未移入“{name}”。如有需要，请去掉该部分后直接填写到副本中。原合集中的内容保持不变。",
+        'lib_an_kept':        "以下 {n} 项含有可识别患者身份的文字，因此未移入“{name}”。如有需要，请去掉该部分后直接填写到副本中。原来的内容保持不变。",
         'lib_an_kept_head':   "编号|检查|栏目|发现的文字",
         'lib_an_kept_unread': "（无法读取原文件，未能检查）",
         'lib_an_look_text':   "交出副本之前，也请阅读一遍移入的内容。程序无法识别绰号、职业、住处、其他人或其他医院的名称，以及与图像信息写法不同的姓名。",
@@ -1510,9 +1567,9 @@ STRINGS = {
         'lib_v_nuclear':     "核医学",
         'lib_v_other':       "其他",
         'lib_f_mixed':       "（不相同）",
-        'lib_f_private':     "这里填写的内容以及标签、备注保存在合集文件夹中，会随副本一起交出。请勿填写患者姓名或 ID。",
+        'lib_f_private':     "这里填写的内容以及标签、备注、图像上的标注保存在合集文件夹中，会随副本一起交出。请勿填写患者姓名或 ID。",
         'lib_q_hide':        "隐藏诊断",
-        'lib_q_tip':         "在列表和阅片器中隐藏标题、所见、诊断、鉴别诊断、讨论、检查名称、标签和备注。隐藏的内容也不会被搜索到。合集名称和序列名称仍然可见；在“全部检查”等其他视图中不隐藏。",
+        'lib_q_tip':         "在列表和阅片器中隐藏标题、所见、诊断、鉴别诊断、讨论、检查名称、标签和备注。隐藏的内容也不会被搜索到。图像上的标注打开时也是隐藏的，在阅片器中按 T 显示。合集名称和序列名称仍然可见；在“全部检查”等其他视图中不隐藏。",
         'lib_q_show':        "显示答案",
         'lib_q_cover':       "隐藏答案",
         'lib_cl_unwritten':  "有 {n} 个检查中填写的内容尚未保存到合集文件夹：驱动器未连接或无法写入。现在继续的话，这些内容将会丢失。",
@@ -1575,6 +1632,20 @@ STRINGS = {
         'lib_ex_r_tilt':     "机架倾斜的 CT",
         'lib_ex_r_nouid':    "没有唯一标识 (UID)",
         'lib_ex_r_private':  "厂商专用格式",
+        'lib_marks':        "标注 {n}",
+        'lib_keys':         "关键图像 {n}",
+        'lib_f_annotation': "图像上的文字标注",
+        'lib_an_marks':     "{n} 个标注和关键图像标记也已移入",
+        'lib_ms_menu':      "保存测量值…",
+        'lib_ms_title':     "保存测量值的文件",
+        'lib_ms_name':      "{name} 测量值",
+        'lib_ms_none':      "没有可保存的测量值。表格包含用距离、椭圆和多边形测得的值。",
+        'lib_ms_done':      "已保存 {n} 个测量值: {path}",
+        'lib_ms_names':     "已保存 {n} 个测量值，文件中含有患者姓名和 ID: {path}",
+        'lib_ms_head':      "患者|ID|检查日期|检查名称|类型|序列号|序列|图像号|帧|测量方式|长度 (mm)|长度 (px)|面积 (mm²)|面积 (px²)|平均值|标准差|最小值|最大值|单位|Study UID|SOP Instance UID",
+        'lib_ms_measure':   "距离",
+        'lib_ms_roi':       "椭圆",
+        'lib_ms_polygon':   "多边形",
     },
 }
 
@@ -2080,15 +2151,23 @@ class _StudyTable(QTableView):
         super().__init__(parent)
         self._tr = tr
 
+    def chosen(self):
+        """An index for each selected row, from the top.  (Asking the selection
+        for its rows takes Qt half a second for 20,000 of them.)"""
+        model = self.model()
+        rows = {row for part in self.selectionModel().selection()
+                for row in range(part.top(), part.bottom() + 1)}
+        return [model.index(row, 0) for row in sorted(rows)]
+
     def startDrag(self, _actions):
         """With a small label beside the mouse.  Qt would show a picture of all the
         rows, which hides the collection they are to be dropped on."""
-        indexes = self.selectedIndexes()
+        indexes = self.chosen()
         if not indexes:
             return
         drag = QDrag(self)
         drag.setMimeData(self.model().mimeData(indexes))
-        drag.setPixmap(self._label(len({i.row() for i in indexes})))
+        drag.setPixmap(self._label(len(indexes)))
         drag.setHotSpot(QPoint(0, 0))
         drag.exec(Qt.DropAction.CopyAction)
 
@@ -3002,6 +3081,7 @@ class LibraryPage(QWidget):
     # takes the futures of reads still under way)
     copies_leaving = pyqtSignal(object, object)
     hiding_changed = pyqtSignal()             # ask hides_diagnosis() again
+    marks_changed = pyqtSignal()              # the library has other annotations: read them again
     _thumb_ready = pyqtSignal(int, str, object)
 
     def __init__(self, library, tr, thumbs_dir, get_executor=None,
@@ -3013,6 +3093,7 @@ class LibraryPage(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAcceptDrops(True)
         self._library = library
+        self._marks_in = library.marks_in  # as the viewer knows them
         self._tr = tr
         self._thumbs_dir = str(thumbs_dir)
         self._roots = {}                   # id -> root dict
@@ -3270,6 +3351,12 @@ class LibraryPage(QWidget):
 
         self.d_title = _ElideLabel()
         self.d_title.setObjectName('title')
+        self.d_marks = QLabel()
+        self.d_marks.setObjectName('dim')
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        title_row.addWidget(self.d_title, 1)
+        title_row.addWidget(self.d_marks)
         self.d_sub = _ElideLabel()
         self.d_sub.setObjectName('dim')
         self._status_group = QButtonGroup(self)
@@ -3322,7 +3409,7 @@ class LibraryPage(QWidget):
         detail.setContentsMargins(12, 10, 12, 12)
         detail.setHorizontalSpacing(10)
         detail.setVerticalSpacing(8)
-        detail.addWidget(self.d_title, 0, 0, 1, 2)
+        detail.addLayout(title_row, 0, 0, 1, 2)
         detail.addWidget(self.d_sub, 1, 0, 1, 2)
         detail.addLayout(status_row, 2, 0, 1, 2)
         detail.addWidget(self.l_tags, 3, 0)
@@ -3502,6 +3589,9 @@ class LibraryPage(QWidget):
         self._restore_selection(keep, current)
         self._update_stack()
         self._select_timer.start()
+        if self._marks_in != self._library.marks_in:       # from another PC
+            self._marks_in = self._library.marks_in
+            self.marks_changed.emit()
 
     def _rebuild_sources(self):
         tr = self._tr
@@ -3767,6 +3857,13 @@ class LibraryPage(QWidget):
             row['patient_id'], row['sexage'], row['date_fmt'], row['mod_text'],
             '' if self._covers() else row['description']) if x)
 
+    def _count_marks(self, row):
+        """Beside the name: the annotations and key images of the study."""
+        notes, _measured, keys = row['marks'] if row is not None else (0, 0, 0)
+        self.d_marks.setText('  ·  '.join(x for x in (
+            self._tr('lib_marks').format(n=f"{notes:,}") if notes else '',
+            self._tr('lib_keys').format(n=f"{keys:,}") if keys else '') if x))
+
     def _visible_text(self, r, rid=None):
         """What a search goes through while diagnoses are hidden: what is seen
         in the collection the list shows, or in another."""
@@ -3888,8 +3985,7 @@ class LibraryPage(QWidget):
         return self.model.rows[self.proxy.mapToSource(proxy_index).row()]
 
     def _selected_rows(self):
-        sm = self.table.selectionModel()
-        return [self._row_at(i) for i in sm.selectedRows()]
+        return [self._row_at(i) for i in self.table.chosen()]
 
     def _selected_uids(self):
         return [r['study_uid'] for r in self._selected_rows()]
@@ -4116,6 +4212,7 @@ class LibraryPage(QWidget):
             if row is None:
                 self._detail_uid = None
                 self.d_title.setText('')
+                self._count_marks(None)
                 self.d_sub.setText(self._tr('lib_no_selection') if self._roots else '')
                 self.d_loc.setText('')
                 self.tags.clear()
@@ -4131,6 +4228,7 @@ class LibraryPage(QWidget):
             else:
                 self.d_title.setText(row['patient_name'] or '—')
             self.d_sub.setText(self._about(row))
+            self._count_marks(row if len(rows) == 1 else None)
             self.d_loc.setText(row['loc_tip'])
             if not (same and self.tags.hasFocus()):
                 self.tags.setText(row['tags'])
@@ -4162,6 +4260,22 @@ class LibraryPage(QWidget):
             self.model.touch(i)
             self._sync_later(rid for rid, _n in self.model.rows[i]['locations'])
         self._rebuild_sources()
+
+    def library(self):
+        """The library in use.  It may be another one later (use_library)."""
+        return self._library
+
+    def marks_edited(self, studies):
+        """The viewer has put annotations into the library, or changed some."""
+        for uid in studies:
+            i = self.model.row_of(uid)
+            if i < 0:
+                continue                 # not in a registered folder
+            row = self.model.rows[i]
+            row['marks'] = self._library.mark_counts(uid).get(uid, (0, 0, 0))
+            self._sync_later(rid for rid, _n in row['locations'])
+            if uid == self._detail_uid:
+                self._count_marks(row)
 
     def _sync_later(self, root_ids):
         ids = {rid for rid in root_ids if self._is_collection(rid)}
@@ -4478,6 +4592,8 @@ class LibraryPage(QWidget):
         menu.addSeparator()
         a_export = menu.addAction(tr('lib_ex_menu'))
         a_export.setEnabled(any(r['online'] for r in self._selected_rows()))
+        a_measured = menu.addAction(tr('lib_ms_menu'))
+        a_measured.setEnabled(any(r['marks'][1] for r in self._selected_rows()))
         a_reveal = menu.addAction(tr('lib_reveal'))
         a_reveal.setEnabled(row['online'])
         chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
@@ -4503,6 +4619,8 @@ class LibraryPage(QWidget):
             self.star_btn.setChecked(a_star.isChecked())
         elif chosen is a_export:
             self.export_studies_dialog(self._selected_uids())
+        elif chosen is a_measured:
+            self.measurements_dialog(self._selected_uids(), self._viewed_collection())
         elif chosen is a_reveal:
             self._reveal_current()
 
@@ -4661,11 +4779,12 @@ class LibraryPage(QWidget):
         self._copy_text = ''
         self._show_work()
         carried, held_back = res.get('carried'), res.get('held_back')
-        self._log("[LIBRARY] copy to collection #{}: {} new, {} there, {} failed{}{}{}{}{}{}".format(
+        self._log("[LIBRARY] copy to collection #{}: {} new, {} there, {} failed{}{}{}{}{}{}{}".format(
             rid, res['new'], res['old'], res['failed'],
             f", {len(res['review'])} to look at" if res.get('review') else "",
             f", {sum(n for *_x, n in res['skipped'])} left out" if res.get('skipped') else "",
             f", fields of {carried} studies" if carried else "",
+            f", {res['marks']} annotations" if res.get('marks') else "",
             f", {len(held_back)} fields held back" if held_back else "",
             "  [stopped]" if res['cancelled'] else "",
             f"  [error: {res['error']}]" if res['error'] else ""))
@@ -4724,7 +4843,8 @@ class LibraryPage(QWidget):
         """The results of the two rounds in which ultrasound images are copied."""
         if first is None:
             return second
-        none = {'new': 0, 'old': 0, 'failed': 0, 'carried': 0, 'skipped': [], 'held_back': []}
+        none = {'new': 0, 'old': 0, 'failed': 0, 'carried': 0, 'marks': 0,
+                'skipped': [], 'held_back': []}
         return {**second, **{k: first.get(k, zero) + second.get(k, zero) for k, zero in none.items()}}
 
     def _tell_copied(self, rid, res):
@@ -4746,6 +4866,8 @@ class LibraryPage(QWidget):
             warn = self.message.emit
         if carried and warn != self._warn:
             text += '  —  ' + tr('lib_an_carried').format(n=f"{carried:,}")
+        if res.get('marks') and warn != self._warn:
+            text += '  —  ' + tr('lib_an_marks').format(n=f"{res['marks']:,}")
         parts = []
         if res.get('skipped'):
             parts.append((
@@ -4907,7 +5029,7 @@ class LibraryPage(QWidget):
         else:
             self._tell(text, tr('lib_ex_title'), trouble, reveal)
 
-    # ── tables to save: who is who, and the studies of a collection ──
+    # ── tables to save: who is who, the studies of a collection, what was measured ──
     def _ask_table(self, title, name, names=True):
         """Ask where to save a table -> the path or ''.  names: it says who the
         patients are."""
@@ -5027,6 +5149,71 @@ class LibraryPage(QWidget):
                 *(_choice_text(tr, f, mine.get(f, '')) for f in fields),
                 tr(_STATUS_KEYS[r['status']]), '★' if r['flagged'] else '',
                 r['tags'], r['comment'], r['study_uid']])
+        return table
+
+    def measurements_dialog(self, uids, rid=None):
+        """Save what was measured in studies, with the entries of the
+        collection rid (or a folder, which has none) that a table needs."""
+        rows = []
+        for i in sorted(self.model.row_of(uid) for uid in uids):
+            r = self.model.rows[i] if i >= 0 else None
+            if r is not None and r['marks'][1]:
+                rows += [(r, mark, where)
+                         for mark, where in self._library.measurements(r['study_uid'])]
+        self._measured_dialog(rows, rid)
+
+    def measured_dialog(self, source, measured):
+        """The same for what is open in a tab of the viewer: [(mark, header)].
+        source: as in open_files, or a path."""
+        source = str(source or '')
+        rid = source.rpartition('@')[2] if source.startswith('study:') else ''
+        rid = int(rid) if rid.isdecimal() and int(rid) in self._roots else None
+        rows = []
+        for mark, ds in measured:
+            rec = index_record(ds)
+            rows.append(({**rec, 'study_uid': mark['study']}, mark,
+                         {'number': rec['series_number'], 'series': rec['series_desc'],
+                          'modality': rec['modality'], 'image': rec['instance_number']}))
+        self._measured_dialog(rows, rid)
+
+    def _measured_dialog(self, rows, rid):
+        tr = self._tr
+        if not rows:
+            self._tell(tr('lib_ms_none'), tr('lib_ms_menu').rstrip('…'), False)
+            return
+        name = tr('lib_ms_name').format(name=self._root_name(rid)).strip()
+        path = self._ask_table(tr('lib_ms_title'), name, names=not self._is_anonymous(rid))
+        if path:
+            self.save_measurements(path, rows, rid)
+
+    def save_measurements(self, path, rows, rid=None):
+        """Write [(study, mark, where it is)] to a file -> whether it was."""
+        self._flush_edits()
+        names = not self._is_anonymous(rid)
+        saved = self._save_table(path, self._table_of(rows, rid), names)
+        if saved:
+            self.message.emit(self._tr('lib_ms_names' if names else 'lib_ms_done')
+                              .format(n=f"{len(rows):,}", path=path))
+        return saved
+
+    def _table_of(self, rows, rid):
+        """The rows of that table, a line for each measurement.  Those of a
+        research collection say which subject it is and when."""
+        tr, anonymous = self._tr, self._is_anonymous(rid)
+        research = rid is not None and self._roots[rid]['purpose'] == 'research'
+        fields = [f for f in ('subject', 'group', 'timepoint') if research
+                  and not (anonymous and f == 'subject')]
+        patient, pid, *rest = tr('lib_ms_head').split('|')
+        table = [[patient, *([] if anonymous else [pid]), *(tr(f'lib_f_{f}') for f in fields), *rest]]
+        for study, mark, where in rows:
+            i = self.model.row_of(study['study_uid'])
+            entered = self.model.rows[i]['fields'].get(rid, {}) if i >= 0 else {}
+            table.append([
+                study['patient_name'], *([] if anonymous else [study['patient_id']]),
+                *(_choice_text(tr, f, entered.get(f, '')) for f in fields),
+                _fmt_day(study['study_date']), study['description'], where['modality'],
+                where['number'], where['series'], where['image'], mark['frame'] or None,
+                tr(f"lib_ms_{mark['type']}"), *hvm.cells(mark), mark['study'], mark['image']])
         return table
 
     def _only_here(self, rid, uids):
@@ -5263,6 +5450,8 @@ class LibraryPage(QWidget):
         inside = [r['study_uid'] for r in self.model.rows if _StudyProxy.in_view(r, view, None)]
         a_export = menu.addAction(tr('lib_ex_menu'))
         a_export.setEnabled(bool(root['online'] and inside))
+        a_measured = menu.addAction(tr('lib_ms_menu'))
+        a_measured.setEnabled(any(self.model.rows[self.model.row_of(u)]['marks'][1] for u in inside))
         a_rename = a_remove = a_anon = a_table = a_list = None
         purposes = {}
         if view[0] == 'root':                  # a subfolder is not registered itself
@@ -5298,6 +5487,8 @@ class LibraryPage(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
         elif chosen is a_export:
             self.export_studies_dialog(inside, root['id'])
+        elif chosen is a_measured:
+            self.measurements_dialog(inside, root['id'])
         elif chosen is a_rename:
             name, ok = QInputDialog.getText(self, tr('lib_rename'), tr('lib_rename_label'),
                                             text=root['name'])
@@ -5408,6 +5599,7 @@ class LibraryPage(QWidget):
         self.copier.stop(wait=True)
         self._finish_sync(15.0)
         old, self._library = self._library, library
+        self._marks_in = library.marks_in
         self.scanner._library = self.copier._library = library
         old.close()
         self.reload()
@@ -5484,6 +5676,7 @@ class LibraryPage(QWidget):
         self._view = ('quick', 'all')
         self.proxy.view = self._view
         self.reload()
+        self.marks_changed.emit()
 
     # ── scan feedback ─────────────────────────────────────────
     def _root_name(self, rid):
