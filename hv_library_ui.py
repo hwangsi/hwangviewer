@@ -28,7 +28,7 @@ from PyQt6.QtCore import (
     QItemSelectionModel, QFile, QMimeData, QStandardPaths,
 )
 from PyQt6.QtGui import (
-    QColor, QCursor, QFont, QIcon, QImage, QPainter, QPixmap, QPen, QBrush,
+    QColor, QCursor, QDrag, QFont, QIcon, QImage, QPainter, QPixmap, QPen, QBrush,
     QDesktopServices, QKeySequence, QShortcut, QFontMetricsF, QPolygonF,
 )
 from PyQt6.QtWidgets import (
@@ -123,6 +123,7 @@ STRINGS = {
         'lib_pick_all':       "모두 선택",
         'lib_pick_all_tip':   "목록의 스터디 모두 선택 (Ctrl+A)",
         'lib_sort_status':    "상태순으로 정렬",
+        'lib_dragged':        "검사 {n}개",
         'lib_status':         "상태",
         'lib_st_unread':      "미확인",
         'lib_st_active':      "진행 중",
@@ -418,6 +419,7 @@ STRINGS = {
         'lib_pick_all':       "Select all",
         'lib_pick_all_tip':   "Select all studies in the list (Ctrl+A)",
         'lib_sort_status':    "Sort by status",
+        'lib_dragged':        "Studies: {n}",
         'lib_status':         "Status",
         'lib_st_unread':      "Unread",
         'lib_st_active':      "In progress",
@@ -713,6 +715,7 @@ STRINGS = {
         'lib_pick_all':       "Seleccionar todo",
         'lib_pick_all_tip':   "Seleccionar todos los estudios de la lista (Ctrl+A)",
         'lib_sort_status':    "Ordenar por estado",
+        'lib_dragged':        "Estudios: {n}",
         'lib_status':         "Estado",
         'lib_st_unread':      "No leído",
         'lib_st_active':      "En curso",
@@ -1008,6 +1011,7 @@ STRINGS = {
         'lib_pick_all':       "すべて選択",
         'lib_pick_all_tip':   "一覧の検査をすべて選択 (Ctrl+A)",
         'lib_sort_status':    "状態で並べ替え",
+        'lib_dragged':        "検査 {n}件",
         'lib_status':         "状態",
         'lib_st_unread':      "未読",
         'lib_st_active':      "進行中",
@@ -1303,6 +1307,7 @@ STRINGS = {
         'lib_pick_all':       "全选",
         'lib_pick_all_tip':   "选择列表中的所有检查 (Ctrl+A)",
         'lib_sort_status':    "按状态排序",
+        'lib_dragged':        "{n} 项检查",
         'lib_status':         "状态",
         'lib_st_unread':      "未读",
         'lib_st_active':      "进行中",
@@ -2066,6 +2071,46 @@ class _Header(QHeaderView):
         super().mouseMoveEvent(ev)
         if ev.buttons() & Qt.MouseButton.LeftButton:
             self.dragged.emit()
+
+
+class _StudyTable(QTableView):
+    """The list of studies."""
+
+    def __init__(self, tr, parent=None):
+        super().__init__(parent)
+        self._tr = tr
+
+    def startDrag(self, _actions):
+        """With a small label beside the mouse.  Qt would show a picture of all the
+        rows, which hides the collection they are to be dropped on."""
+        indexes = self.selectedIndexes()
+        if not indexes:
+            return
+        drag = QDrag(self)
+        drag.setMimeData(self.model().mimeData(indexes))
+        drag.setPixmap(self._label(len({i.row() for i in indexes})))
+        drag.setHotSpot(QPoint(0, 0))
+        drag.exec(Qt.DropAction.CopyAction)
+
+    def _label(self, n):
+        text, font = self._tr('lib_dragged').format(n=f"{n:,}"), QFont(self.font())
+        font.setPixelSize(13)
+        font.setWeight(QFont.Weight.DemiBold)
+        box = QRectF(18, 18, math.ceil(QFontMetricsF(font).horizontalAdvance(text)) + 20, 26)
+        ratio = self.devicePixelRatioF()               # (clear above and to the left: the mouse is there)
+        pm = QPixmap(math.ceil((box.right() + 1) * ratio), math.ceil((box.bottom() + 1) * ratio))
+        pm.setDevicePixelRatio(ratio)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor('#7fb8e8'), 1))
+        p.setBrush(QColor('#004a8f'))
+        p.drawRoundedRect(box, 5, 5)
+        p.setPen(QColor('#ffffff'))
+        p.setFont(font)
+        p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+        p.end()
+        return pm
 
 
 class _StudyModel(QAbstractTableModel):
@@ -3116,7 +3161,7 @@ class LibraryPage(QWidget):
         self.model = _StudyModel(self._tr, self)
         self.proxy = _StudyProxy(self)
         self.proxy.setSourceModel(self.model)
-        self.table = QTableView()
+        self.table = _StudyTable(self._tr)
         self.table.setHorizontalHeader(_Header(self.table))
         self.table.setModel(self.proxy)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

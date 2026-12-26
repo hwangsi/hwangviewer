@@ -6654,6 +6654,7 @@ class DicomViewer(QMainWindow):
     def _save_picture(self, pix, path):
         """In the format that the name ends with.  A file that has this name is
         only replaced by a whole picture, and nothing is called saved that is not."""
+        self.statusBar().clearMessage()                # of the one before
         kind = os.path.splitext(path)[1][1:].lower()
         if kind.encode() not in [bytes(k) for k in QImageWriter.supportedImageFormats()]:
             QMessageBox.warning(self, tr('dlg_error_title'), tr('save_bad_kind').format(

@@ -618,6 +618,32 @@ class CollectionPageTests(unittest.TestCase):
         files.setUrls([QUrl.fromLocalFile(self.data)])
         self.assertFalse(self.drag(files, on_it, QDragEnterEvent).isAccepted())
 
+    def test_what_is_dragged_does_not_hide_where_it_goes(self):
+        table, made = self.page.table, []
+
+        class Drag(hv_library_ui.QDrag):
+            def exec(self, *actions):
+                made.append((self.mimeData().data(hv_library_ui._STUDIES_MIME).data().decode().split('\n'),
+                             self.pixmap(), self.hotSpot(), actions))
+                return Qt.DropAction.IgnoreAction
+        with mock.patch.object(hv_library_ui, 'QDrag', Drag):
+            table.clearSelection()
+            table.startDrag(Qt.DropAction.CopyAction)                   # nothing to drag
+            self.assertEqual(made, [])
+            table.selectAll()
+            table.startDrag(Qt.DropAction.CopyAction)
+        (uids, picture, spot, actions), = made
+        self.assertEqual((sorted(uids), actions), (sorted([self.kim, self.lee]), (Qt.DropAction.CopyAction,)))
+        r, image = picture.devicePixelRatio(), picture.toImage()
+        self.assertLess((picture.width() / r, picture.height() / r), (200, 60))
+        # Nothing of it at the mouse, above or to the left, where the line and its frame are.
+        clear = [image.pixelColor(int((spot.x() + x) * r), int((spot.y() + y) * r)).alpha()
+                 for x in range(0, 60, 3) for y in range(0, 15, 3)]
+        self.assertEqual(set(clear), {0})
+        self.assertEqual(image.pixelColor(int(26 * r), int(22 * r)).name(), '#004a8f')
+        with mock.patch.object(table, '_tr', lambda key: {'lib_dragged': '{n}' * 9}[key]):
+            self.assertGreater(table._label(1000).width(), table._label(1).width())
+
     # ── what the user enters ──────────────────────────────────
     def test_entries_reach_the_collection_and_its_name_follows(self):
         rid = self.make()

@@ -160,7 +160,7 @@ class ClipTests(unittest.TestCase):
         ways = (self.win.save_active, self.win.save_all, self.win.save_area)
 
         def save(path, way):
-            bar.clearMessage()
+            bar.showMessage('✓  of the one before')
             told.clear()
             with mock.patch.object(dv.QFileDialog, 'getSaveFileName', return_value=(path, '')), \
                     mock.patch.object(dv.QMessageBox, 'warning', lambda _p, _t, text: told.append(text)), \
