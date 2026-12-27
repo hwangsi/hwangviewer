@@ -201,6 +201,23 @@ def write_study(folder, *, series=((1, 'Axial', 4),), ext='.dcm', study_uid=None
     return study_uid, series_uids
 
 
+def write_twins(one, two, same=('series', 'sop'), n=3):
+    """Two patients whose files have the same UIDs but for the study's, as some
+    programs that de-identify leave them -> (their study UIDs, the series UID).
+    The pictures of the second are negatives of the first's."""
+    study, (series,) = write_study(one, series=((1, 'Axial', n),), patient_name='ONE', patient_id='1')
+    other = generate_uid()
+    for k in range(1, n + 1):
+        ds = pydicom.dcmread(os.path.join(one, 'S001', f'IM{k:04d}.dcm'))
+        ds.PatientName, ds.PatientID, ds.StudyInstanceUID = 'TWO', '2', other
+        if 'sop' not in same:
+            ds.SOPInstanceUID = ds.file_meta.MediaStorageSOPInstanceUID = generate_uid()
+        ds.PixelData = (4095 - ds.pixel_array).astype(np.uint16).tobytes()
+        os.makedirs(two, exist_ok=True)
+        ds.save_as(os.path.join(two, f'{k}.dcm'))
+    return study, other, series
+
+
 def write_demo(root):
     """A small made-up library: several patients, modalities and dates."""
     from datetime import date, timedelta

@@ -4,6 +4,7 @@ real main window).  Needs PyQt6; no display.
     python -m unittest discover -s tests
 """
 
+import hashlib
 import os
 import pickle
 import shutil
@@ -35,6 +36,7 @@ import numpy as np                                                       # noqa:
 import hv_dicom as hd                                                    # noqa: E402
 from make_dicom import QUARTERS, region, us_frame, write_file, write_us  # noqa: E402
 from test_jpeg import jpeg                                              # noqa: E402
+from qt_cleanup import close_viewer, stop_timer                          # noqa: E402
 import pydicom                                                           # noqa: E402
 from pydicom.encaps import encapsulate                                   # noqa: E402
 from pydicom.pixels import get_decoder                                   # noqa: E402
@@ -64,17 +66,10 @@ class ClipTests(unittest.TestCase):
         self.addCleanup(patch.stop)
         self.study = generate_uid()
         self.win = dv.DicomViewer()
+        self.addCleanup(close_viewer, self.win)
         self.win.showNormal()
         self.win.resize(1400, 900)
-        self.addCleanup(self._close)
         self.pump(0.05)
-
-    def _close(self):
-        self.win._shutdown_library()
-        self.win.close()
-        self.win.deleteLater()
-        self.pump(0.05)
-        self.win.library_page._library.close()
 
     def pump(self, seconds):
         end = time.time() + seconds
@@ -411,7 +406,6 @@ class ClipTests(unittest.TestCase):
         self.addCleanup(elsewhere.shutdown)
         workers = mock.Mock(submit=mock.Mock(side_effect=lambda f, *args: elsewhere.submit(
             f, *pickle.loads(pickle.dumps(args)))))
-        # (just used: a window of an earlier test may still look for idle workers to send home)
         with mock.patch.object(dv, '_POOL', workers), mock.patch.object(dv, '_ensure_pool_warm'), \
                 mock.patch.object(dv, '_pool_last_used', time.monotonic()):
             panel = self.open('rle')[0]
@@ -479,7 +473,7 @@ class ClipTests(unittest.TestCase):
             late.set_running_or_notify_cancel()
             timer = threading.Timer(0.8, late.set_result, [np.zeros((4, 4), np.float32)])
             timer.start()
-            self.addCleanup(timer.join)
+            self.addCleanup(stop_timer, timer)
             panel._prefetch[5] = late
             begin = time.perf_counter()
             arr = panel._get_pixel(5)
@@ -702,8 +696,7 @@ class ClipTests(unittest.TestCase):
         sizes = []
         with mock.patch.object(dv.DicomViewer, 'showMaximized', lambda win: sizes.append(win.size())):
             win = dv.DicomViewer()
-        self.addCleanup(win.library_page._library.close)
-        self.addCleanup(win._shutdown_library)
+        self.addCleanup(close_viewer, win)
         room = win.screen().availableGeometry().size()
         self.assertAlmostEqual(sizes[0].width(), room.width() * 0.8, delta=2)
         self.assertGreaterEqual(sizes[0].height(), int(room.height() * 0.8))
@@ -793,13 +786,18 @@ class ClipTests(unittest.TestCase):
         self.assertIsNotNone(panel._disp_pix)
 
     # ── the library's thumbnails ──
-    def test_library_thumbnails_are_made_again_in_colour(self):
+    def test_library_thumbnails_of_earlier_versions_are_made_again(self):
+        """Those were in shades of grey (up to v4.7), or may be of another
+        patient's series with the same UID (up to v4.9.0)."""
         uid = self.series(dict(frames=3))
         page = self.win.library_page
         grey = dv.QPixmap(144, 108)
         grey.fill(Qt.GlobalColor.gray)
         os.makedirs(page._thumbs_dir, exist_ok=True)
-        grey.save(page._thumb_file(uid, grey=True), 'PNG')      # left by v4.7
+        old = [os.path.join(page._thumbs_dir, hashlib.sha1(uid.encode()).hexdigest()[:24] + end)
+               for end in ('.png', '-c.png')]
+        for path in old:
+            grey.save(path, 'PNG')
         page.add_folders([os.path.join(self.tmp, 'us')])
         self.pump_until(lambda: not page.scanner.busy() and page.model.rowCount() == 1, 20)
         self.win._show_library(True)
@@ -810,14 +808,14 @@ class ClipTests(unittest.TestCase):
         with mock.patch('hv_library_ui._thumbnail', later):
             page.table.selectRow(0)
             self.pump_until(page.series.count)
-            icon = page.series.item(0).icon().pixmap(144, 144).toImage()     # the old one meanwhile
-            self.assertEqual(icon.pixelColor(72, 54), dv.QColor(Qt.GlobalColor.gray))
-        self.pump_until(lambda: os.path.exists(page._thumb_file(uid)))
+            icon = page.series.item(0).icon().pixmap(144, 144).toImage()     # none meanwhile
+            self.assertNotEqual(icon.pixelColor(72, 54), dv.QColor(Qt.GlobalColor.gray))
+        self.pump_until(lambda: os.path.exists(page._thumb_file(self.study, uid)))
         self.pump(0.05)
         icon = page.series.item(0).icon().pixmap(144, 144).toImage()
         c = icon.pixelColor(icon.width() // 4, icon.height() // 4)
         self.assertGreater(c.red() - c.blue(), 150)
-        self.assertFalse(os.path.exists(page._thumb_file(uid, grey=True)))
+        self.assertEqual([os.path.exists(path) for path in old], [False, False])
 
 
 if __name__ == '__main__':

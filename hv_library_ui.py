@@ -8,6 +8,7 @@ The host passes in what this module must not import from dicom_viewer.py
 (which runs as __main__): the tr() function and access to the worker pool.
 """
 
+import contextlib
 import csv
 import hashlib
 import math
@@ -74,6 +75,9 @@ _FIELD_COLS = {
 _COL_FIELDS = dict(enumerate((f for cols in _FIELD_COLS.values() for f in cols), len(_COL_KEYS)))
 _COL_KEYS += tuple(f'lib_f_{f}' for f in _COL_FIELDS.values())
 _DETAIL_WIDTH = 370         # where it stands below the list
+_MEMO_HEIGHT = 64           # at least; and always the other in a research or teaching collection
+_MEMO_HEIGHT_TYPED = 72
+_READ_NOW = 2000            # files that are read again on the spot; see LibraryPage._certain
 # Width that the values of the other columns take.  Wider where the title is.
 _WIDTHS = {C_STATUS: 58, C_PATIENT: 166, C_ID: 112, C_SEXAGE: 78, C_DATE: 102, C_MOD: 72,
            C_COUNTS: 108, **{c: cols[f] for c, f in _COL_FIELDS.items()
@@ -170,11 +174,15 @@ STRINGS = {
         'lib_indexing':       "색인 중입니다…",
         'lib_no_selection':   "검사를 선택하면 시리즈와 정보가 표시됩니다",
         'lib_n_selected':     "{n}개 검사 선택됨",
+        'lib_mixed':          "다른 환자의 파일이 섞임: {who}",
+        'lib_mixed_n':        "여러 환자의 파일이 섞인 검사: {n}건",
+        'lib_mixed_tip':      "환자 이름이나 ID가 다른 파일이 섞여 있습니다 (Study UID가 같음).\n익명화 사본에서는 모두 한 번호가 됩니다.\nUID와 영상 번호가 모두 같은 영상은 한 환자의 것만 열리고 복사됩니다.",
         'lib_n_images':       "{n}장",
         'lib_msg_added':      "폴더를 추가했습니다: {name}",
         'lib_msg_exists':     "이미 등록된 폴더입니다: {name}",
         'lib_msg_inside':     "이미 등록된 '{name}' 폴더 안에 있어 따로 추가하지 않았습니다.",
         'lib_msg_merged':     "안쪽에 등록돼 있던 폴더 {n}개를 '{name}'(으)로 합쳤습니다.",
+        'lib_msg_unread':     "이 검사의 파일을 아직 다시 읽는 중입니다.\n\n이전 버전에서는 UID가 같은 두 환자의 영상이 섞였을 수 있어, 새 버전은 그런 파일을 한 번 다시 읽습니다. 스캔이 끝난 뒤 다시 하세요.",
         'lib_msg_offline':    "드라이브가 연결되어 있지 않아 열 수 없습니다: {name}",
         'lib_msg_open_many':  "한 번에 {n}개까지 엽니다. 나머지는 열지 않았습니다.",
         'lib_msg_scan_done':  "색인 완료: {name}  —  새 파일 {added}개, 없어진 파일 {removed}개",
@@ -487,11 +495,15 @@ STRINGS = {
         'lib_indexing':       "Indexing…",
         'lib_no_selection':   "Select a study to see its series and details",
         'lib_n_selected':     "{n} studies selected",
+        'lib_mixed':          "Also files of: {who}",
+        'lib_mixed_n':        "Studies with files of several patients: {n}",
+        'lib_mixed_tip':      "Files with different patient names or IDs are mixed here (same Study UID).\nDe-identified copies would give them all one number.\nOf images whose UIDs and number are all the same, only one patient's is opened and copied.",
         'lib_n_images':       "{n} images",
         'lib_msg_added':      "Folder added: {name}",
         'lib_msg_exists':     "Folder is already in the list: {name}",
         'lib_msg_inside':     "Not added: it is inside the folder '{name}', which is already in the list.",
         'lib_msg_merged':     "{n} folder(s) inside it were merged into '{name}'.",
+        'lib_msg_unread':     "The files of these studies are still being read again.\n\nEarlier versions may have mixed up images of two patients with the same UIDs, so this version reads such files once more. Please try again when the scan has finished.",
         'lib_msg_offline':    "Cannot open: the drive is not connected ({name})",
         'lib_msg_open_many':  "Opened {n} studies; the rest of the selection was left closed.",
         'lib_msg_scan_done':  "Indexed {name}  —  {added} new files, {removed} gone",
@@ -804,11 +816,15 @@ STRINGS = {
         'lib_indexing':       "Indexando…",
         'lib_no_selection':   "Seleccione un estudio para ver sus series y detalles",
         'lib_n_selected':     "{n} estudios seleccionados",
+        'lib_mixed':          "También hay archivos de: {who}",
+        'lib_mixed_n':        "Estudios con archivos de varios pacientes: {n}",
+        'lib_mixed_tip':      "Hay archivos con nombres o ID de paciente distintos (mismo Study UID).\nEn las copias anonimizadas todos tendrían un solo número.\nDe las imágenes con todos los UID y el número iguales, solo se abre y se copia la de un paciente.",
         'lib_n_images':       "{n} imágenes",
         'lib_msg_added':      "Carpeta añadida: {name}",
         'lib_msg_exists':     "La carpeta ya está en la lista: {name}",
         'lib_msg_inside':     "No se añadió: está dentro de la carpeta '{name}', que ya está en la lista.",
         'lib_msg_merged':     "{n} carpeta(s) interiores se fusionaron en '{name}'.",
+        'lib_msg_unread':     "Los archivos de estos estudios aún se están volviendo a leer.\n\nLas versiones anteriores podían mezclar imágenes de dos pacientes con los mismos UID, por lo que esta versión lee esos archivos una vez más. Inténtelo de nuevo cuando termine el escaneo.",
         'lib_msg_offline':    "No se puede abrir: la unidad no está conectada ({name})",
         'lib_msg_open_many':  "Se abrieron {n} estudios; el resto de la selección no se abrió.",
         'lib_msg_scan_done':  "Indexado {name}  —  {added} archivos nuevos, {removed} eliminados",
@@ -1121,11 +1137,15 @@ STRINGS = {
         'lib_indexing':       "インデックス作成中…",
         'lib_no_selection':   "検査を選択するとシリーズと情報が表示されます",
         'lib_n_selected':     "{n} 件の検査を選択中",
+        'lib_mixed':          "他の患者のファイルが混在: {who}",
+        'lib_mixed_n':        "複数の患者のファイルが混在する検査: {n} 件",
+        'lib_mixed_tip':      "患者名またはIDが異なるファイルが混在しています（Study UIDが同じ）。\n匿名化コピーではすべて同じ番号になります。\nUIDと画像番号がすべて同じ画像は、1人の患者のものだけが開かれ、コピーされます。",
         'lib_n_images':       "{n} 枚",
         'lib_msg_added':      "フォルダを追加しました: {name}",
         'lib_msg_exists':     "すでに登録されているフォルダです: {name}",
         'lib_msg_inside':     "登録済みのフォルダ「{name}」の中にあるため、追加しませんでした。",
         'lib_msg_merged':     "内側に登録されていたフォルダ {n} 個を「{name}」にまとめました。",
+        'lib_msg_unread':     "この検査のファイルはまだ読み直しています。\n\n以前のバージョンでは、UIDが同じ2人の患者の画像が混ざることがあったため、新しいバージョンではそのようなファイルを一度読み直します。スキャンが終わってからもう一度お試しください。",
         'lib_msg_offline':    "ドライブが接続されていないため開けません: {name}",
         'lib_msg_open_many':  "一度に開けるのは {n} 件までです。残りは開いていません。",
         'lib_msg_scan_done':  "インデックス完了: {name}  —  新規 {added} 件、削除 {removed} 件",
@@ -1438,11 +1458,15 @@ STRINGS = {
         'lib_indexing':       "正在建立索引…",
         'lib_no_selection':   "选择检查后显示其序列和信息",
         'lib_n_selected':     "已选择 {n} 个检查",
+        'lib_mixed':          "混有其他患者的文件：{who}",
+        'lib_mixed_n':        "混有多名患者文件的检查：{n} 个",
+        'lib_mixed_tip':      "混有患者姓名或 ID 不同的文件（Study UID 相同）。\n在匿名副本中它们会得到同一个编号。\nUID 和图像编号全部相同的图像，只会打开和复制其中一名患者的。",
         'lib_n_images':       "{n} 张",
         'lib_msg_added':      "已添加文件夹: {name}",
         'lib_msg_exists':     "该文件夹已在列表中: {name}",
         'lib_msg_inside':     "未添加：它位于已在列表中的文件夹“{name}”内。",
         'lib_msg_merged':     "其中已登记的 {n} 个文件夹已合并到“{name}”。",
+        'lib_msg_unread':     "这些检查的文件仍在重新读取。\n\n以前的版本可能会混淆 UID 相同的两名患者的图像，因此新版本会将这类文件重新读取一次。请在扫描结束后重试。",
         'lib_msg_offline':    "无法打开：驱动器未连接（{name}）",
         'lib_msg_open_many':  "一次最多打开 {n} 个检查，其余未打开。",
         'lib_msg_scan_done':  "索引完成: {name}  —  新增 {added} 个文件，移除 {removed} 个",
@@ -1722,6 +1746,7 @@ _STYLE = """
 #LibraryPage QPushButton#star:checked { color:#e8c14c; border-color:#8a7430; background:#2a2412; }
 #LibraryPage QLabel#section { color:#8a8a8a; font-size:13px; font-weight:600; }
 #LibraryPage QLabel#dim { color:#8a8a8a; font-size:13px; }
+#LibraryPage QLabel#warn { color:#e0a030; font-size:13px; }
 #LibraryPage QLabel#title { color:#f0f0f0; font-size:17px; font-weight:600; }
 #LibraryPage QLabel#bigdim { color:#7a7a7a; font-size:17px; }
 #LibraryPage QFrame#pane { background:#111; border:1px solid #2a2a2a; border-radius:5px; }
@@ -1873,6 +1898,29 @@ def _status_pixmaps():
             p.end()
             out[(status, flagged)] = pm
     return out
+
+
+def _warning_pixmap():
+    """An amber triangle with an exclamation mark."""
+    pm = QPixmap(32, 32)
+    pm.setDevicePixelRatio(2.0)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(QColor('#e0a030'), 1.6, join=Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(QColor('#e0a030'))
+    p.drawPolygon(QPolygonF([QPointF(8, 2.5), QPointF(14.5, 13.5), QPointF(1.5, 13.5)]))
+    p.setPen(QPen(QColor('#1a1a1a'), 1.8, cap=Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(8, 6.2), QPointF(8, 9.4))
+    p.drawPoint(QPointF(8, 12))
+    p.end()
+    return pm
+
+
+def _mixed_text(tr, row):
+    """What is said of a study that has files of other patients as well."""
+    who = [f'{name or "—"} ({pid})' if pid else name or '—' for name, pid in row['patients']]
+    return tr('lib_mixed').format(who=', '.join(who[:4]) + (f' +{len(who) - 4}' if who[4:] else ''))
 
 
 class _ElideLabel(QLabel):
@@ -2235,6 +2283,7 @@ class _StudyModel(QAbstractTableModel):
         self.collection = None         # the one whose fields are in the columns for them
         self._index = {}
         self._pix = _status_pixmaps()
+        self._warning = _warning_pixmap()
         self._bold = QFont()
         self._bold.setBold(True)
 
@@ -2300,6 +2349,8 @@ class _StudyModel(QAbstractTableModel):
                     r['comment_line'], r['loc_text'])[c]
         if role == Qt.ItemDataRole.DecorationRole and c == C_STATUS:
             return self._pix[(r['status'], r['flagged'])]
+        if role == Qt.ItemDataRole.DecorationRole and c == C_PATIENT and r['patients']:
+            return self._warning
         if role == Qt.ItemDataRole.ForegroundRole:
             if not r['online']:
                 return QBrush(QColor('#6a6a6a'))
@@ -2319,6 +2370,8 @@ class _StudyModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             if c == C_STATUS:
                 return self._tr(_STATUS_KEYS[r['status']])
+            if c == C_PATIENT and r['patients']:
+                return f"{_mixed_text(self._tr, r)}\n\n{self._tr('lib_mixed_tip')}"
             if c == C_MEMO:
                 tip = '\n'.join(x for x in (r['comment'], r['tags']) if x)
                 return tip or None
@@ -3124,7 +3177,7 @@ class LibraryPage(QWidget):
     copies_leaving = pyqtSignal(object, object)
     hiding_changed = pyqtSignal()             # ask hides_diagnosis() again
     marks_changed = pyqtSignal()              # the library has other annotations: read them again
-    _thumb_ready = pyqtSignal(int, str, object)
+    _thumb_ready = pyqtSignal(int, object, object)
 
     def __init__(self, library, tr, thumbs_dir, get_executor=None,
                  discard_executor=None, log=None, parent=None, export_dir=None):
@@ -3135,6 +3188,7 @@ class LibraryPage(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAcceptDrops(True)
         self._library = library
+        self._closed = False
         self._marks_in = library.marks_in  # as the viewer knows them
         self._tr = tr
         self._thumbs_dir = str(thumbs_dir)
@@ -3162,6 +3216,7 @@ class LibraryPage(QWidget):
         self.scanner.changed.connect(self.reload)
         self.scanner.root_done.connect(self._on_root_done)
         self.scanner.idle.connect(self._on_scan_idle)
+        self._executors = get_executor, discard_executor
         self.copier = CollectionCopier(library, get_executor, discard_executor, self)
         self.copier.progress.connect(self._on_copy_progress)
         self.copier.job_done.connect(self._on_copied)
@@ -3318,7 +3373,7 @@ class LibraryPage(QWidget):
         hh.setSectionResizeMode(C_DESC, QHeaderView.ResizeMode.Stretch)
         self._fit_timer = QTimer(self, singleShot=True, interval=0)
         self._fit_timer.timeout.connect(self._fit_table)
-        hh.sectionResized.connect(lambda *_: self._fit_timer.start())     # by the user
+        self._resize_connection = hh.sectionResized.connect(lambda *_: self._fit_timer.start())
         hh.dragged.connect(self._fit_table)
         hh.all_wanted.connect(self._select_all)
         hh.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -3332,7 +3387,7 @@ class LibraryPage(QWidget):
         self.table.doubleClicked.connect(lambda _i: self.open_current())
         self.table.installEventFilter(self)
         self._ime_tail = ''          # text being composed on the list, shown at the end of the search box
-        self.table.selectionModel().selectionChanged.connect(
+        self._selection_connection = self.table.selectionModel().selectionChanged.connect(
             lambda *_: self._select_timer.start())
 
         self.empty_title = QLabel()
@@ -3401,6 +3456,9 @@ class LibraryPage(QWidget):
         title_row.addWidget(self.d_marks)
         self.d_sub = _ElideLabel()
         self.d_sub.setObjectName('dim')
+        self.d_mixed = _ElideLabel()
+        self.d_mixed.setObjectName('warn')
+        self.d_mixed.hide()
         self._status_group = QButtonGroup(self)
         self._status_btns = {}
         status_row = QHBoxLayout()
@@ -3425,7 +3483,7 @@ class LibraryPage(QWidget):
         self.l_memo.setObjectName('section')
         self.memo = QPlainTextEdit()
         self.memo.setTabChangesFocus(True)
-        self.memo.setMinimumHeight(64)
+        self.memo.setMinimumHeight(_MEMO_HEIGHT)
         self.memo.textChanged.connect(self._on_memo_changed)
         self._memo_timer = QTimer(self)
         self._memo_timer.setSingleShot(True)
@@ -3453,16 +3511,17 @@ class LibraryPage(QWidget):
         detail.setVerticalSpacing(8)
         detail.addLayout(title_row, 0, 0, 1, 2)
         detail.addWidget(self.d_sub, 1, 0, 1, 2)
-        detail.addLayout(status_row, 2, 0, 1, 2)
-        detail.addWidget(self.l_tags, 3, 0)
-        detail.addWidget(self.tags, 3, 1)
-        detail.addWidget(self.l_memo, 4, 0, top)
-        detail.addWidget(self.memo, 4, 1)
-        detail.addWidget(self.l_loc, 5, 0, top)
-        detail.addWidget(self.d_loc, 5, 1)
-        detail.addLayout(btn_row, 6, 0, 1, 2)
+        detail.addWidget(self.d_mixed, 2, 0, 1, 2)
+        detail.addLayout(status_row, 3, 0, 1, 2)
+        detail.addWidget(self.l_tags, 4, 0)
+        detail.addWidget(self.tags, 4, 1)
+        detail.addWidget(self.l_memo, 5, 0, top)
+        detail.addWidget(self.memo, 5, 1)
+        detail.addWidget(self.l_loc, 6, 0, top)
+        detail.addWidget(self.d_loc, 6, 1)
+        detail.addLayout(btn_row, 7, 0, 1, 2)
         detail.setColumnStretch(1, 1)
-        detail.setRowStretch(4, 1)
+        detail.setRowStretch(5, 1)
         self.detail = QFrame()
         self.detail.setObjectName('pane')
         self.detail.setLayout(detail)
@@ -3595,7 +3654,8 @@ class LibraryPage(QWidget):
         first = r['comment'].strip().split('\n', 1)[0]
         r['comment_line'] = '  ·  '.join(x for x in (first, r['tags']) if x)
         r['blob'] = ' '.join((
-            r['patient_name'], r['patient_id'], r['description'], r['accession'],
+            r['patient_name'], r['patient_id'], *(x for who in r['patients'] for x in who),
+            r['description'], r['accession'],
             r['comment'], r['tags'], r['mod_text'], r['date_fmt'], r['study_date'],
             r['institution'], r['loc_text'],
             *(_field_text(self._tr, fields, f) for fields in r['fields'].values()
@@ -3603,6 +3663,8 @@ class LibraryPage(QWidget):
 
     def reload(self):
         """Re-read folders and studies, keeping the selection."""
+        if self._closed:
+            return
         keep = self._selected_uids()
         current = self._current_uid()
         self._roots = {r['id']: r for r in self._library.roots()}
@@ -3844,8 +3906,7 @@ class LibraryPage(QWidget):
             self.table.sortByColumn(C_DATE, Qt.SortOrder.DescendingOrder)
         for w in (self.l_loc, self.d_loc):
             w.setVisible(not purpose)
-        self.memo.setMinimumHeight(72 if purpose else 64)
-        self.memo.setMaximumHeight(72 if purpose else 16777215)      # no limit
+        self._fit_memo(not self.d_mixed.isHidden())
         self.detail.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed if purpose
                                   else QSizePolicy.Policy.Preferred)
         if purpose:
@@ -3857,6 +3918,22 @@ class LibraryPage(QWidget):
         self._cover()
         self._fit_columns()
         self.right.setVisible(bool(purpose))
+
+    def _fit_memo(self, mixed):
+        """Show or hide the line that names other patients.  It takes its height
+        from the memo, or has it reserved where there is none: the window must
+        not grow for it."""
+        policy = self.d_mixed.sizePolicy()
+        policy.setRetainSizeWhenHidden(self._covers())
+        self.d_mixed.setSizePolicy(policy)
+        self.d_mixed.ensurePolished()
+        # Its own height would go by the script of the names, and differ when it is empty.
+        self.d_mixed.setFixedHeight(self.d_mixed.fontMetrics().height() + 2)
+        line = self.d_mixed.minimumHeight() + self.detail.layout().verticalSpacing() if mixed else 0
+        typed = bool(self._arranged[0])
+        self.memo.setMinimumHeight((_MEMO_HEIGHT_TYPED if typed else _MEMO_HEIGHT) - line)
+        self.memo.setMaximumHeight(_MEMO_HEIGHT_TYPED - line if typed else 16777215)        # no limit
+        self.d_mixed.setVisible(mixed)      # last: Qt fits the window to it at once
 
     # hiding the diagnoses of teaching cases
     def hides_diagnosis(self, key):
@@ -3912,7 +3989,8 @@ class LibraryPage(QWidget):
         fields = {f: text for f, text in r['fields'].get(rid or self.model.collection, {}).items()
                   if f in hvc.FIELDS['teaching'] and f not in _ANSWERS}
         return ' '.join((
-            r['patient_name'], r['patient_id'], r['mod_text'], r['date_fmt'], r['study_date'],
+            r['patient_name'], r['patient_id'], *(x for who in r['patients'] for x in who),
+            r['mod_text'], r['date_fmt'], r['study_date'],
             *(_field_text(self._tr, fields, f) for f in fields))).casefold()
 
     def _least_widths(self):
@@ -4071,6 +4149,8 @@ class LibraryPage(QWidget):
 
     # ── filters ───────────────────────────────────────────────
     def _refilter(self):
+        if self._closed:
+            return
         self.proxy.invalidate()
         self._update_stack()
         self._select_timer.start()
@@ -4243,6 +4323,10 @@ class LibraryPage(QWidget):
             self._flush_edits()
             self._answer_shown = False
         self._cover()
+        mixed = [r for r in rows if r['patients']]
+        self.d_mixed.setText('' if not mixed else _mixed_text(self._tr, mixed[0]) if len(rows) == 1
+                             else self._tr('lib_mixed_n').format(n=len(mixed)))
+        self._fit_memo(bool(mixed))
         self.fields.show_btn.setEnabled(len(rows) == 1)
         self._show_fields(rows)
         self._filling = True
@@ -4323,7 +4407,8 @@ class LibraryPage(QWidget):
         ids = {rid for rid in root_ids if self._is_collection(rid)}
         if ids:
             self._unsaved |= ids
-            self._sync_timer.start()
+            if not self._closed:               # shutdown writes pending edits itself
+                self._sync_timer.start()
 
     def _sync_collections(self):
         self._sync_timer.stop()
@@ -4442,10 +4527,10 @@ class LibraryPage(QWidget):
             self.tags.setModified(False)
 
     # ── series strip and thumbnails ───────────────────────────
-    def _thumb_file(self, series_uid, grey=False):
-        """grey: the name used up to v4.7, when all thumbnails were in shades of grey."""
-        name = hashlib.sha1(series_uid.encode('utf-8', 'replace')).hexdigest()[:24]
-        return os.path.join(self._thumbs_dir, name + ('.png' if grey else '-c.png'))
+    def _thumb_file(self, *series, kind='-c.png'):
+        """series: the UIDs of the study and the series."""
+        name = hashlib.sha1('|'.join(series).encode('utf-8', 'replace')).hexdigest()[:24]
+        return os.path.join(self._thumbs_dir, name + kind)
 
     def _set_series(self, row):
         rid, online = None, False
@@ -4455,8 +4540,9 @@ class LibraryPage(QWidget):
             online = rid is not None
             if not online:
                 rid = row['locations'][0][0]  # still list the series, from the index
+        unread = bool(row is not None and self._library.unread([row['study_uid']], rid))
         sig = None if row is None else (row['study_uid'], rid, online,
-                                        row['n_series'], row['n_images'])
+                                        row['n_series'], row['n_images'], unread)
         if sig == self._series_sig:
             return                            # same study, nothing changed
         self._series_sig = sig
@@ -4475,20 +4561,19 @@ class LibraryPage(QWidget):
             it.setToolTip(f"{label}\n{self._tr('lib_n_images').format(n=s['n_images'])}"
                           f"  {s['modality']}")
             self.series.addItem(it)
-            pix = QPixmap(self._thumb_file(s['series_uid']))      # (null if there is no such file)
-            if not pix.isNull():
+            series = (row['study_uid'], s['series_uid'])
+            pix = QPixmap(self._thumb_file(*series))              # (null if there is no such file)
+            if not s['certain']:
+                pass                          # it may be another patient's, see _certain
+            elif not pix.isNull():
                 it.setIcon(QIcon(pix))
-                continue
-            old = QPixmap(self._thumb_file(s['series_uid'], grey=True))
-            if not old.isNull():
-                it.setIcon(QIcon(old))                            # until the new one is made
-            if online:
+            elif online:
                 fut = self._thumb_pool.submit(_thumbnail, s['mid_path'])
                 fut.add_done_callback(
-                    lambda f, gen=gen, uid=s['series_uid']: self._thumb_done(f, gen, uid))
+                    lambda f, gen=gen, series=series: self._thumb_done(f, gen, series))
                 self._thumb_jobs.append(fut)
 
-    def _thumb_done(self, fut, gen, series_uid):
+    def _thumb_done(self, fut, gen, series):
         # Runs on a pool thread: only hand the bytes to the GUI thread.
         if fut.cancelled():
             return
@@ -4497,27 +4582,29 @@ class LibraryPage(QWidget):
         except Exception:
             raw = None
         try:
-            self._thumb_ready.emit(gen, series_uid, raw)
+            self._thumb_ready.emit(gen, series, raw)
         except RuntimeError:
             pass                              # page already destroyed
 
-    def _on_thumb_ready(self, gen, series_uid, raw):
-        if raw is None:
+    def _on_thumb_ready(self, gen, series, raw):
+        if self._closed or raw is None:
             return
         pix = QPixmap.fromImage(as_image(raw)).scaled(
             THUMB_PX, THUMB_PX, Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation)
         try:
             os.makedirs(self._thumbs_dir, exist_ok=True)
-            if pix.save(self._thumb_file(series_uid), 'PNG'):
-                os.remove(self._thumb_file(series_uid, grey=True))
+            pix.save(self._thumb_file(*series), 'PNG')
         except OSError:
             pass
+        for kind in ('-c.png', '.png'):         # named after the series alone, up to v4.9.0 and v4.7:
+            with contextlib.suppress(OSError):  # it may be another patient's
+                os.remove(self._thumb_file(series[1], kind=kind))
         if gen != self._thumb_gen:
             return
         for i in range(self.series.count()):
             it = self.series.item(i)
-            if it.data(Qt.ItemDataRole.UserRole) == series_uid:
+            if it.data(Qt.ItemDataRole.UserRole) == series[1]:
                 it.setIcon(QIcon(pix))
                 break
 
@@ -4545,7 +4632,8 @@ class LibraryPage(QWidget):
         self._flush_edits()
         others = [r for r in rows if r is not current]
         for row in others[:_OPEN_MANY_MAX - 1] + [current]:
-            self._open_row(row)
+            if self._open_row(row) is False:
+                return
         if len(others) > _OPEN_MANY_MAX - 1:
             self.message.emit(self._tr('lib_msg_open_many').format(n=_OPEN_MANY_MAX))
 
@@ -4556,25 +4644,51 @@ class LibraryPage(QWidget):
             self._open_row(row, series_uid)
 
     def _open_row(self, row, series_uid=''):
+        """-> False if the user has to wait before any study can be opened."""
         prefer = self._view[1] if self._view[0] in ('root', 'dir') else None
-        rid = self._library.pick_root(row['locations'], prefer)
-        if rid is not None and not self._library.check_root(rid):
-            self.reload()                     # unplugged since the last scan
-            rid = None
-        if rid is None:
-            self.message.emit(self._tr('lib_msg_offline').format(
-                name=', '.join(self._root_name(r) for r, _n in row['locations'])))
-            return
-        paths = self._library.study_files(row['study_uid'], rid)
+        uid, paths = row['study_uid'], []
+        while not paths and row['locations']:         # on, if none of the files there were its own
+            rid = self._library.pick_root(row['locations'], prefer)
+            if rid is not None and not self._library.check_root(rid):
+                self.reload()                 # unplugged since the last scan
+                rid = None
+            if rid is None:
+                self.message.emit(self._tr('lib_msg_offline').format(
+                    name=', '.join(self._root_name(r) for r, _n in row['locations'])))
+                return
+            if not self._certain([uid], rid):
+                return False
+            paths = self._library.study_files(uid, rid)
+            row = {**row, 'locations': [x for x in row['locations'] if x[0] != rid]}
         if not paths:
             return
-        uid = row['study_uid']
         self._library.mark_opened(uid)
         if row['status'] == STATUS_UNREAD:
             self._apply([uid], status=STATUS_ACTIVE)
             if uid == self._detail_uid:
                 self._check_status(STATUS_ACTIVE)
         self.open_files.emit(paths, f"study:{uid}@{rid}", series_uid)
+
+    def _certain(self, uids, rid=None):
+        """Whether these studies can be used, in one folder or in all.  After a
+        library of v4.9.0 was opened, files that may be another patient's are
+        read again first: here if they are few, otherwise the user has to wait
+        for the scan, which is started if it was stopped."""
+        for tried in (False, True):
+            files = self._library.unread(uids, rid)
+            if not files:
+                return True
+            if tried or sum(map(len, files.values())) > _READ_NOW:
+                break
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                self._library.read_again(files, *self._executors)
+            finally:
+                QApplication.restoreOverrideCursor()
+            self.reload()
+        self.rescan(list(files))
+        self._warn(self._tr('lib_msg_unread'))
+        return False
 
     def _study_folder(self, row):
         prefer = self._view[1] if self._view[0] in ('root', 'dir') else None
@@ -4783,6 +4897,8 @@ class LibraryPage(QWidget):
             self.message.emit(tr('lib_msg_root_offline').format(name=self._root_name(rid)))
             return
         self._flush_edits()                 # what was just typed goes along
+        if not self._certain(uids):
+            return
         prefer = self._viewed_root() if source is None else source
         plans, there, offline = [], False, []
         for uid in uids:
@@ -4818,6 +4934,8 @@ class LibraryPage(QWidget):
         self._show_work()
 
     def _on_copied(self, rid, res):
+        if self._closed:
+            return
         tr, name = self._tr, self._root_name(rid)
         self._copy_text = ''
         self._show_work()
@@ -4847,6 +4965,8 @@ class LibraryPage(QWidget):
 
         def done(_result):
             self._thumb_jobs += dlg.reading()
+            if self._closed:
+                return
             left = {}
             for about in dlg.left_out():
                 key = id(about['plan']), about['series']
@@ -4971,6 +5091,8 @@ class LibraryPage(QWidget):
         """Ask how and where to write studies, then do it in the background."""
         tr = self._tr
         self._flush_edits()                       # the subject number names a folder
+        if not self._certain(uids):
+            return
         source = self._viewed_root() if source is None else source
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
@@ -5021,6 +5143,8 @@ class LibraryPage(QWidget):
         self._show_work()
 
     def _on_exported(self, res):
+        if self._closed:
+            return
         tr, kind, folder = self._tr, res['kind'], res['folder']
         self._copy_text = ''
         self._show_work()
@@ -5197,6 +5321,8 @@ class LibraryPage(QWidget):
     def measurements_dialog(self, uids, rid=None):
         """Save what was measured in studies, with the entries of the
         collection rid (or a folder, which has none) that a table needs."""
+        if not self._certain(uids):
+            return
         rows = []
         for i in sorted(self.model.row_of(uid) for uid in uids):
             r = self.model.rows[i] if i >= 0 else None
@@ -5281,7 +5407,7 @@ class LibraryPage(QWidget):
 
     def take_out_dialog(self, rid, uids):
         tr = self._tr
-        if rid is None or not uids:
+        if rid is None or not uids or not self._certain(uids):
             return
         text = tr('lib_cl_take_out_confirm').format(name=self._root_name(rid), n=len(uids))
         only = self._only_here(rid, uids)
@@ -5345,6 +5471,8 @@ class LibraryPage(QWidget):
         return ok
 
     def delete_collection_dialog(self, rid):
+        if not self._certain([r['study_uid'] for r in self.model.rows if rid in dict(r['locations'])]):
+            return                            # or it cannot say what is nowhere else
         tr, root = self._tr, self._roots[rid]
         text = tr('lib_cl_delete_confirm').format(
             name=root['name'], n=root['n_studies'], path=root['path'])
@@ -5451,6 +5579,8 @@ class LibraryPage(QWidget):
     def start(self):
         """Called once after the window is up: refresh every folder's index,
         and tell what an export left behind that ended with the program."""
+        if self._closed:                       # delayed startup
+            return
         self.rescan()
         left = self._library.unfinished_exports()
         if left:
@@ -5467,14 +5597,29 @@ class LibraryPage(QWidget):
             QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes
 
     def shutdown(self):
+        # Closing the widget may change focus and selection. Worker signals
+        # already queued (including idle from stop itself) can arrive even
+        # after disconnect, so their slots also check _closed.
+        if self._closed:
+            return
+        self._closed = True
+        self.disconnect(self._selection_connection)
+        self.disconnect(self._resize_connection)
+        self.tags.editingFinished.disconnect(self._save_tags)
+        self.memo.textChanged.disconnect(self._on_memo_changed)
+        self.fields.edited.disconnect(self._on_fields_edited)
         self._select_timer.stop()
-        self._flush_edits()
-        self.scanner.stop(wait=True, timeout=3.0)
-        # The file in hand; the rest can be added again.  An export also deletes
-        # what it has made, and tries for a while if another program has it open.
-        self.copier.stop(wait=True, timeout=20.0 if self.copier.busy_exporting() else 5.0)
-        self._finish_sync(5.0)
-        self._thumb_pool.shutdown(wait=False, cancel_futures=True)
+        self._fit_timer.stop()
+        try:
+            self._flush_edits()
+        finally:
+            self._memo_timer.stop()
+            self._fields_timer.stop()
+            self.scanner.stop(wait=True, timeout=3.0)
+            # An export also deletes what it made, retrying if a file is open.
+            self.copier.stop(wait=True, timeout=20.0 if self.copier.busy_exporting() else 5.0)
+            self._finish_sync(5.0)
+            self._thumb_pool.shutdown(wait=False, cancel_futures=True)
 
     def _source_menu(self, pos):
         item = self.tree.itemAt(pos)
@@ -5524,6 +5669,11 @@ class LibraryPage(QWidget):
         chosen = menu.exec(self.tree.viewport().mapToGlobal(pos))
         if chosen is None:
             return
+        if chosen in (a_export, a_measured, a_list, a_anon):
+            if not self._certain([r['study_uid'] for r in self.model.rows
+                                  if root['id'] in dict(r['locations'])], root['id']):
+                return
+            inside = [r['study_uid'] for r in self.model.rows if _StudyProxy.in_view(r, view, None)]
         if chosen is a_scan:
             self.rescan([root['id']])
         elif chosen is a_reveal:
@@ -5741,6 +5891,8 @@ class LibraryPage(QWidget):
 
     def _show_work(self):
         """What is going on in the background, under the list of folders."""
+        if self._closed:
+            return
         text = '\n'.join(x for x in (self._copy_text, self._scan_text) if x)
         self.scan_label.setText(text)
         self.scan_box.setVisible(bool(text))
@@ -5750,6 +5902,8 @@ class LibraryPage(QWidget):
         self.copier.stop()
 
     def _on_root_done(self, rid, res):
+        if self._closed:
+            return
         name = self._root_name(rid)
         # Counts only: folder names can carry patient names.
         self._log("[LIBRARY] scan folder #{}: {} files, {} read, {} added, {} removed, "

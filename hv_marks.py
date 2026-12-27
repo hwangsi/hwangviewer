@@ -8,7 +8,7 @@ a collection, which has a file for each study that has any
              follows from the image: marked on two PCs it is still one mark
     study    StudyInstanceUID, or what the library calls a study that has none
              (x...; it may change), or '' where it does not know the file
-    image    SOPInstanceUID, or 'x-' and a hash where the file has none
+    image    SOPInstanceUID, or 'x-' and a hash where the file has none of its own
     frame    1, 2, ... in a multi-frame file, 0 where the file is one image
     type     measure, arrow, text, roi (an ellipse), polygon, or key: a key image
     points   [[row, column], ...] in pixels, counted from the outer corner of the
@@ -65,9 +65,18 @@ def image_of(image):
     return str(ds.get('SOPInstanceUID') or '').strip(), frame
 
 
+def shared_uids(images):
+    """Of [(UID, series, image number)]: the UIDs that different images have.
+
+    Some programs that de-identify give every file the same one.  Where all
+    three are equal it is one image, of which there are two copies."""
+    first = {}
+    return {uid for uid, *which in images if uid and first.setdefault(uid, which) != which}
+
+
 def content_id(path):
-    """What stands for the UID of a file that has none: its size, its first and
-    its last megabyte.  A copy of the file has the same."""
+    """What stands for the UID of a file that has none, or not one of its own:
+    its size, its first and its last megabyte.  A copy of the file has the same."""
     size, sha = os.path.getsize(path), hashlib.sha1()
     with open(path, 'rb') as f:
         sha.update(f"{size}".encode())

@@ -3,6 +3,7 @@
     python -m unittest discover -s tests
 """
 
+import json
 import os
 import shutil
 import sqlite3
@@ -17,22 +18,49 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hv_library                                   # noqa: E402
 from hv_library import Library                      # noqa: E402
-from make_dicom import write_file, write_study      # noqa: E402
+from make_dicom import write_file, write_study, write_twins      # noqa: E402
+from pydicom import dcmread                         # noqa: E402
 from pydicom.uid import generate_uid                # noqa: E402
 
 
-def as_version_1(db_path):
-    """Make an index file look as version 1 wrote it: no study_root.subdir."""
+def as_version(version, db_path):
+    """Make an index file as an earlier version wrote it.  2 (v4.3 to v4.9.0):
+    a series is known by its UID alone, and is of the study that was read last;
+    1: no study_root.subdir either."""
     conn = sqlite3.connect(db_path)
     conn.executescript("""
-        CREATE TABLE old AS SELECT study_uid, root_id, n_files FROM study_root;
+        CREATE TABLE s(series_uid TEXT PRIMARY KEY, study_uid TEXT NOT NULL,
+                       number INTEGER, description TEXT, modality TEXT, body_part TEXT);
+        INSERT OR REPLACE INTO s SELECT series_uid, study_uid, number, description, modality, body_part
+            FROM series ORDER BY id;
+        CREATE TABLE f(id INTEGER PRIMARY KEY, root_id INTEGER NOT NULL, relpath TEXT NOT NULL,
+                       size INTEGER, mtime_ns INTEGER, sop_uid TEXT, series_uid TEXT,
+                       instance_number INTEGER, UNIQUE(root_id, relpath));
+        INSERT INTO f SELECT file.id, root_id, relpath, size, mtime_ns, sop_uid, series_uid, instance_number
+            FROM file LEFT JOIN series ON series.id = series_id;
+        DROP TABLE file; ALTER TABLE f RENAME TO file; CREATE INDEX file_series ON file(series_uid, root_id);
+        DROP TABLE series; ALTER TABLE s RENAME TO series; CREATE INDEX series_study ON series(study_uid);
+        CREATE TABLE old AS SELECT * FROM study_root;
         DROP TABLE study_root;
-        CREATE TABLE study_root(study_uid TEXT NOT NULL, root_id INTEGER NOT NULL,
-                                n_files INTEGER NOT NULL, PRIMARY KEY(study_uid, root_id));
-        INSERT INTO study_root SELECT * FROM old;
+        CREATE TABLE study_root(study_uid TEXT NOT NULL, root_id INTEGER NOT NULL, n_files INTEGER NOT NULL,
+                                subdir TEXT NOT NULL DEFAULT '', PRIMARY KEY(study_uid, root_id));
+        INSERT INTO study_root SELECT study_uid, root_id, COUNT(*), COALESCE((SELECT subdir FROM old
+                WHERE old.study_uid=se.study_uid AND old.root_id=file.root_id), '')
+            FROM file JOIN series se USING(series_uid) GROUP BY study_uid, root_id;
         DROP TABLE old;
-        UPDATE meta SET value='1' WHERE key='schema_version';
+        DELETE FROM study WHERE study_uid NOT IN (SELECT study_uid FROM series);
+        UPDATE meta SET value='2' WHERE key='schema_version';
     """)
+    if version == 1:
+        conn.executescript("""
+            CREATE TABLE old AS SELECT study_uid, root_id, n_files FROM study_root;
+            DROP TABLE study_root;
+            CREATE TABLE study_root(study_uid TEXT NOT NULL, root_id INTEGER NOT NULL,
+                                    n_files INTEGER NOT NULL, PRIMARY KEY(study_uid, root_id));
+            INSERT INTO study_root SELECT * FROM old;
+            DROP TABLE old;
+            UPDATE meta SET value='1' WHERE key='schema_version';
+        """)
     conn.commit()
     conn.close()
 
@@ -171,6 +199,127 @@ class ScanTests(LibraryCase):
         rid = self.add()
         self.lib.scan_root(rid)
         self.assertEqual(len(self.lib.study_files(study, rid)), 1)
+        cid = self.lib.create_collection('Mine', os.path.join(self.tmp, 'col'))
+        for plan in ([f['sop'] for f in self.lib.copy_plan(cid, study, rid)['files']],
+                     [f[2] for f in self.lib.export_plan(study, rid)['series'][0]['files']]):
+            self.assertEqual(plan, [sop])
+
+    def test_two_patients_with_the_same_series_and_image_uids(self):
+        """One of them was missing, or had the name of the one and the images of
+        the other: a series was known by its UID alone."""
+        for same in (('series', 'sop'), ('series',)):
+            for beside in (False, True):
+                with self.subTest(same=same, one_folder=beside):
+                    data = tempfile.mkdtemp(dir=self.tmp)
+                    a, b = (os.path.join(data, n) for n in (('x', 'x/S001') if beside else ('a', 'b')))
+                    one, two, series = write_twins(a, b, same)
+                    ids = [self.add(p) for p in ([data] if beside or 'sop' in same else [a, b])]
+                    for _ in range(2):
+                        reads = [self.lib.scan_root(rid)['read'] for rid in ids]
+                    self.assertEqual(sum(reads), 0)
+                    for uid, name in ((one, 'ONE'), (two, 'TWO')):
+                        s = self.by_uid()[uid]
+                        ((rid, n),) = s['locations']
+                        self.assertEqual((s['patient_name'], s['patient_id'], n, s['n_series']),
+                                         (name, {'ONE': '1', 'TWO': '2'}[name], 3, 1))
+                        files = self.lib.study_files(uid, rid)
+                        self.assertEqual([str(dcmread(f).PatientName) for f in files], [name] * 3)
+                        self.assertEqual({self.lib.study_at(f) for f in files}, {uid})
+                        (strip,) = self.lib.series_of(uid, rid)
+                        self.assertEqual((strip['series_uid'], strip['n_images']), (series, 3))
+                        self.assertIn(strip['mid_path'], files)
+                    for f in self.lib.study_files(two, self.by_uid()[two]['locations'][0][0]):
+                        os.remove(f)
+                    for rid in ids:
+                        self.lib.scan_root(rid)
+                    self.assertNotIn(two, self.by_uid())
+                    self.assertEqual(self.by_uid()[one]['n_images'], 3)
+
+    def test_a_study_with_files_of_several_patients(self):
+        """The study UID is the same as well: one study, and the list says so."""
+        uid = generate_uid()
+
+        def study():
+            return self.by_uid()[uid]
+
+        def write(name, pid, folder, k, **tags):
+            write_file(os.path.join(self.data, folder, f'{k}.dcm'), study_uid=uid, series_uid='1.2.3',
+                       instance_number=k, patient_name=name, patient_id=pid, **tags)
+        write('ONE', '1', 'a', 1)
+        rid = self.add()
+        self.lib.scan_root(rid)
+        self.assertEqual(self.by_uid()[uid]['patients'], [])
+        write('ONE', '1', 'a', 2)
+        write('TWO', '2', 'a', 3)
+        self.lib.scan_root(rid)
+        self.assertEqual({(study()['patient_name'], study()['patient_id']), *study()['patients']},
+                         {('ONE', '1'), ('TWO', '2')})
+        self.assertEqual(len(study()['patients']), 1)                         # the one that is not listed
+        os.remove(os.path.join(self.data, 'a', '3.dcm'))                    # gone: one patient again
+        self.lib.scan_root(rid)
+        self.assertEqual(self.by_uid()[uid]['patients'], [])
+        elsewhere = os.path.join(self.tmp, 'elsewhere')                     # in another folder
+        self.data, first = elsewhere, self.data
+        write('THREE', '3', 'b', 1)
+        self.lib.scan_root(self.add(elsewhere))
+        self.assertEqual({study()['patient_id'], study()['patients'][0][1]}, {'1', '3'})
+        exported = self.lib.export_to(os.path.join(self.tmp, 'out', 'library.db'))
+        mine = Library(os.path.join(self.tmp, 'pc2', 'library.db'))
+        self.addCleanup(mine.close)
+        mine.import_from(exported)
+        self.assertEqual((mine.studies()[0]['patients'], len(study()['patients'])), (study()['patients'], 1))
+        self.lib.remove_root(rid)
+        self.assertEqual(self.by_uid()[uid]['patients'], [])
+        self.assertTrue(os.path.isdir(first))
+
+    def test_what_is_another_patient(self):
+        def same(*people):
+            return hv_library._people({json.dumps(p) for p in people}, ('', '')) == []
+        for a, b in ((('1', 'ONE', ''), ('1', 'ONE', '19700101')),
+                     (('00123', 'ONE', ''), ('123', 'one', '')),
+                     (('1', '홍길동', '19700101'), ('1', 'HONG GILDONG', '19700101')),      # written otherwise
+                     (('1', '홍길동', ''), ('1', 'HONG GILDONG', '')),
+                     (('1', 'HONG GILDONG', ''), ('1', 'HONG GIL DONG', '')),
+                     (('1', 'HONG GILDONG', ''), ('1', 'HONGGILDONG', '')),
+                     (('1', 'HONG GILDONG', ''), ('1', 'GILDONG HONG', '')),
+                     (('1', 'ONE', '19700101'), ('1', 'TWO', '19700101')),                   # has another name now
+                     (('1', 'ONE', ''), ('', '', '')),                                       # nothing is known
+                     (('1', 'ONE', ''), ('ANONYMOUS', 'Anonymous', '')),
+                     (('1', '홍길동', '19700101'), ('', 'HONG GILDONG', '19700101'))):
+            with self.subTest(a=a, b=b):
+                self.assertTrue(same(a, b))
+        for a, b in ((('1', 'ONE', '19700101'), ('2', 'ONE', '19700101')),
+                     (('1', 'ONE', '19700101'), ('1', 'TWO', '19800101')),                   # of another hospital
+                     (('1', '홍길동', '19700101'), ('1', 'HONG GILDONG', '19800101')),
+                     (('X', 'ANON 001', ''), ('X', 'CASE 002', '')),
+                     (('', 'ONE', ''), ('', 'TWO', '')),
+                     (('0', 'ONE', '19000101'), ('0', 'TWO', '19000101'))):                  # emptied, or all the same
+            with self.subTest(a=a, b=b):
+                self.assertFalse(same(a, b))
+        people = hv_library._people({json.dumps(p) for p in (
+            ('', '', ''), ('1', 'ONE', ''), ('1', 'ONE X', ''), ('2', 'TWO', ''), ('3', 'THREE', ''))}, ('TWO', '2'))
+        self.assertEqual(sorted(people), [('ONE', '1'), ('THREE', '3')])   # besides the one that is listed
+        for listed, others in ((('ONE', '1'), [('TWO', '2')]),                # written otherwise
+                               (('', ''), [('ONE', '1'), ('TWO', '2')]),    # nothing is known of that one
+                               (('GONE', '7'), [('ONE', '1'), ('TWO', '2')])):
+            with self.subTest(listed=listed):
+                self.assertEqual(sorted(hv_library._people({json.dumps(p) for p in (
+                    ('1', 'ONE', ''), ('1', 'ONE X', ''), ('2', 'TWO', ''), ('', '', ''))}, listed)), others)
+        self.assertEqual(hv_library._people({json.dumps(p) for p in (
+            ('1', '홍길동', '19700101'), ('1', 'HONG GILDONG', '19800101'))}, ('홍길동', '1')), [('HONG GILDONG', '1')])
+
+    def test_images_of_a_study_that_all_have_the_same_uid(self):
+        """Taken for copies of one image, only the first was opened."""
+        study, sop = generate_uid(), generate_uid()
+        for k in range(1, 4):
+            write_file(os.path.join(self.data, 'a', f'{k}.dcm'), study_uid=study, series_uid='1.2.3',
+                       sop_uid=sop, instance_number=k)
+        write_file(os.path.join(self.data, 'a', 'other series.dcm'), study_uid=study, series_uid='1.2.4', sop_uid=sop)
+        shutil.copy(os.path.join(self.data, 'a', '2.dcm'), os.path.join(self.data, 'a', 'z again.dcm'))
+        rid = self.add()
+        self.lib.scan_root(rid)
+        self.assertEqual([os.path.basename(p) for p in self.lib.study_files(study, rid)],
+                         ['1.dcm', '2.dcm', '3.dcm', 'other series.dcm'])
 
     def test_one_study_is_found_without_reading_the_whole_folder(self):
         """Asked for every study when many are copied or exported, and on every
@@ -188,10 +337,10 @@ class ScanTests(LibraryCase):
         self.lib.trash_list(cid, study)
         conn.set_trace_callback(None)
         asked = [q for q in asked if 'file f' in q]
-        self.assertEqual(len(asked), 6)
+        self.assertEqual(len(asked), 7)
         for question in asked:
             plan = ' / '.join(r[3] for r in conn.execute('EXPLAIN QUERY PLAN ' + question))
-            self.assertIn('INDEX file_series', plan)
+            self.assertRegex(plan, r'INDEX file_series|\(root_id=\? AND relpath>\? AND relpath<\?\)')     # or a subfolder
 
     def test_cancel_keeps_a_consistent_partial_index(self):
         write_study(os.path.join(self.data, 'a'), series=[(1, 'Ax', 40)])
@@ -487,21 +636,176 @@ class StorageTests(LibraryCase):
         lib.scan_root(rid)
         self.assertEqual(lib.studies()[0]['comment'], 'still here')
 
-    def test_version_1_index_is_upgraded_without_reading_files_again(self):
+    def reopened(self, version):
+        """The library, once an earlier version has written it."""
+        self.lib.close()
+        as_version(version, self.lib.db_path)
+        lib = Library(self.lib.db_path)
+        self.addCleanup(lib.close)
+        return lib
+
+    def test_earlier_index_is_upgraded_without_reading_all_files_again(self):
+        """One of each series, to know whose it is."""
         uid, _ = write_study(os.path.join(self.data, 'grp', 'a'), series=[(1, 'Ax', 2), (2, 'Co', 2)])
+        write_study(os.path.join(self.data, 'grp', 'b'), series=[(1, 'Ax', 2)])
+        with open(os.path.join(self.data, 'grp', 'notes.dcm'), 'w') as f:
+            f.write('not DICOM')
+        rid = self.add()
+        self.lib.scan_root(rid)
+        self.lib.set_comment(uid, 'still here')
+        before = self.by_uid()
+        for version in (1, 2):
+            lib = self.reopened(version)
+            self.assertEqual({s['study_uid']: s for s in lib.studies()}, before)
+            self.assertEqual((before[uid]['comment'], before[uid]['subdirs']), ('still here', {rid: 'grp/a'}))
+            res = lib.scan_root(rid)
+            self.assertEqual((res['files'], res['read'], res['added'], res['removed']), (7, 3, 0, 0))
+            self.assertEqual({s['study_uid']: s for s in lib.studies()}, before)
+            self.assertEqual(lib.scan_root(rid)['read'], 0)
+            fresh = Library(os.path.join(self.tmp, 'fresh', 'library.db'))       # laid out like a new one
+            layout = [{t: conn.execute(f"PRAGMA {what}('{t}')").fetchall()
+                       for what, kind in (('table_info', 'table'), ('index_info', 'index'))
+                       for (t,) in conn.execute("SELECT name FROM sqlite_master WHERE type=?", (kind,)).fetchall()}
+                      for conn in (lib._conn(), fresh._conn())]
+            fresh.close()
+            self.assertEqual(*layout)
+
+    def test_only_what_may_be_mixed_up_is_read_again(self):
+        """Of two patients with the same series UID one was listed, with the
+        files of both, or each with the other's."""
+        other, _ = write_study(os.path.join(self.data, 'other'), series=[(1, 'Ax', 5), (2, 'Co', 4)])
+        one, two, _series = write_twins(os.path.join(self.data, 'one'), os.path.join(self.data, 'two'))
+        for path in (os.path.join(self.data, 'two', f'{k}.dcm') for k in (1, 2, 3)):       # images 11, 12, 13
+            ds = dcmread(path)
+            ds.InstanceNumber += 10
+            ds.save_as(path)
+        near, far, _series = write_twins(os.path.join(self.data, 'x'), os.path.join(self.data, 'x', 'S001'))
+        rid = self.add()
+        self.lib.scan_root(rid)
+        for uid in (one, two, near, far, other):
+            self.lib.set_comment(uid, uid[-5:])
+        right = self.by_uid()
+        self.assertEqual(len(right), 5)
+        for version in (2, 1):
+            lib = self.reopened(version)
+            listed = {s['study_uid'] for s in lib.studies()}                  # until the scan
+            self.assertEqual([len(listed & some) for some in ({one, two}, {near, far}, {other})], [1, 1, 1])
+            lib.scan_root(rid, cancel=(stopped := threading.Event()), progress=lambda *a: stopped.set())
+            res = lib.scan_root(rid)
+            self.assertLessEqual(res['read'], 14)                                # (one of each other series)
+            self.assertEqual((res['added'], res['removed']), (0, 0))
+            found = {s['study_uid']: {**s, 'added_at': 0} for s in lib.studies()}
+            self.assertEqual(found, {uid: {**s, 'added_at': 0} for uid, s in right.items()})
+            self.assertEqual(lib.scan_root(rid)['read'], 0)
+
+    def test_an_index_that_cannot_be_upgraded_starts_over(self):
+        uid, _ = write_study(os.path.join(self.data, 'a'), series=[(1, 'Ax', 2)])
         rid = self.add()
         self.lib.scan_root(rid)
         self.lib.set_comment(uid, 'still here')
         self.lib.close()
-        as_version_1(self.lib.db_path)
+        for trouble in ("ALTER TABLE file DROP COLUMN instance_number",         # at the first step
+                        "CREATE TABLE old_file(x)"):                            # half way through
+            as_version(2, self.lib.db_path)
+            conn = sqlite3.connect(self.lib.db_path)
+            conn.execute(trouble)
+            conn.commit()
+            conn.close()
+            lib = Library(self.lib.db_path)
+            self.addCleanup(lib.close)
+            self.assertEqual((lib.studies(), [r['id'] for r in lib.roots()]), ([], [rid]))
+            self.assertEqual(lib.scan_root(rid)['read'], 2)
+            self.assertEqual(lib.studies()[0]['comment'], 'still here')
+            self.assertEqual(lib._conn().execute("SELECT 1 FROM sqlite_master WHERE name='old_series'").fetchall(), [])
+            lib.close()
 
+    def test_two_windows_upgrade_at_once(self):
+        uid, _ = write_study(os.path.join(self.data, 'a'), series=[(1, 'Ax', 9)])
+        rid = self.add()
+        self.lib.scan_root(rid)
+        self.lib.close()
+        as_version(2, self.lib.db_path)
+
+        def start(_n):
+            lib = Library(self.lib.db_path)
+            try:
+                return [s['n_images'] for s in lib.studies()], lib.scan_root(rid)['read']
+            finally:
+                lib.close()
+        with ThreadPoolExecutor(6) as ex:
+            self.assertEqual({(n[0], read <= 1) for n, read in ex.map(start, range(6))}, {(9, True)})
+        as_version(2, self.lib.db_path)             # the second may have waited for the first
+        windows = [sqlite3.connect(self.lib.db_path) for _ in range(2)]
+        for conn in windows:
+            self.addCleanup(conn.close)
+            self.assertTrue(self.lib._upgrade(conn))
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM file JOIN series ON series.id=series_id "
+                                          "WHERE study_uid=? AND mtime_ns>0", (uid,)).fetchone(), (8,))
+
+    def test_files_of_the_other_patient_are_known_until_the_scan_has_read_them(self):
+        """They are listed under the study that was read last.  Until v4.9.1 has
+        read them again, that study must not be opened, copied or taken away."""
+        other, _ = write_study(os.path.join(self.data, 'other'), series=[(1, 'Ax', 5)])
+        data = [os.path.join(self.data, 'ab'), os.path.join(self.tmp, 'elsewhere')]
+        one, two, _series = write_twins(os.path.join(data[0], 'one'), os.path.join(data[0], 'two'), n=40)
+        shutil.copytree(os.path.join(data[0], 'one'), os.path.join(data[1], 'one'))
+        rid, away = self.add(), self.lib.add_root(data[1])[0]
+        for r in (rid, away):
+            self.lib.scan_root(r)
+        right = {uid: self.lib.study_files(uid, rid) for uid in (one, two)}
+        lib = self.reopened(2)
+        (listed,) = {s['study_uid'] for s in lib.studies()} & {one, two}
+        self.assertNotEqual(lib.study_files(listed, rid), right[listed])                 # what v4.9.0 would open
+        self.assertEqual({r: len(rels) for r, rels in lib.unread([listed]).items()}, {rid: 80, away: 40})
+        self.assertEqual([len(rels) for rels in lib.unread([listed], away).values()], [40])
+        self.assertEqual((lib.unread([other]), lib.unread([])), ({}, {}))      # though its patient is not known yet
+        self.assertEqual([s['certain'] for uid in (listed, other) for s in lib.series_of(uid, rid)], [False, True])
+        # a scan that was stopped, and the program was closed
+        lib.scan_root(rid, cancel=(stopped := threading.Event()), progress=lambda done, *a: done and stopped.set())
+        lib.close()
         lib = Library(self.lib.db_path)
         self.addCleanup(lib.close)
-        st = lib.studies()
-        self.assertEqual([(s['study_uid'], s['comment'], s['n_images']) for s in st],
-                         [(uid, 'still here', 4)])
-        self.assertEqual(st[0]['subdirs'], {rid: 'grp/a'})
-        self.assertEqual(lib.scan_root(rid)['read'], 0)
+        left = sum(map(len, lib.unread([listed], rid).values()))
+        self.assertTrue(0 < left < 80, left)
+        for uid in {one, two} & {s['study_uid'] for s in lib.studies()}:
+            self.assertEqual(len(lib.unread([uid], rid)[rid]), left)           # either may lack files that are left
+        # a folder that is not there does not hold the others up, and is asked for again
+        os.rename(data[1], data[1] + '-unplugged')
+        lib.read_again(lib.unread([listed]))
+        self.assertEqual(lib.unread([listed]), {})
+        self.assertEqual({uid: lib.study_files(uid, rid) for uid in right}, right)
+        self.assertEqual({s['study_uid']: s['n_images'] for s in lib.studies()}, {one: 40, two: 40, other: 5})
+        os.rename(data[1] + '-unplugged', data[1])
+        self.assertEqual({r: len(rels) for r, rels in lib.unread([one]).items()}, {away: 40})
+        # nor is a file that cannot be read taken for one that was
+        spoilt, gone = (os.path.join(data[1], 'one', 'S001', f'IM000{k}.dcm') for k in (1, 2))
+        with open(spoilt, 'w') as f:
+            f.write('not DICOM')
+        os.remove(gone)
+        lib.read_again(lib.unread([one]))
+        self.assertEqual(lib.unread([one]), {away: ['one/S001/IM0001.dcm', 'one/S001/IM0002.dcm']})
+        res = lib.scan_root(away)
+        self.assertEqual((res['files'], res['read'], res['removed']), (39, 1, 1))
+        self.assertEqual((lib.unread([one, two]), len(lib.study_files(one, away))), ({}, 38))
+        self.assertLessEqual(lib.scan_root(rid)['read'], 5 + 1)
+        self.assertEqual([lib.scan_root(r)['read'] for r in (rid, away)], [0, 0])
+
+    def test_a_file_whose_series_is_not_in_an_earlier_index_is_read_again(self):
+        uid, (series, _other) = write_study(os.path.join(self.data, 'a'), series=[(1, 'Ax', 3), (2, 'Co', 2)])
+        rid = self.add()
+        self.lib.scan_root(rid)
+        self.lib.close()
+        as_version(2, self.lib.db_path)
+        conn = sqlite3.connect(self.lib.db_path)
+        conn.execute("DELETE FROM series WHERE series_uid=?", (series,))
+        conn.commit()
+        conn.close()
+        lib = Library(self.lib.db_path)
+        self.addCleanup(lib.close)
+        self.assertEqual((lib.studies()[0]['n_images'], lib.unread([uid])), (5, {}))       # the count is the old one
+        self.assertEqual(len(lib.study_files(uid, rid)), 2)
+        self.assertEqual(lib.scan_root(rid)['read'], 3 + 1)
+        self.assertEqual(len(lib.study_files(uid, rid)), 5)
 
 
 class PortableTests(LibraryCase):
@@ -737,19 +1041,44 @@ class PortableTests(LibraryCase):
         self.assertEqual(sorted(os.listdir(os.path.dirname(src))),   # the source is as it was
                          sorted(['cases', hv_library.PORTABLE_NAME]))
 
-    def test_import_takes_over_the_index_of_a_version_1_file(self):
-        # A file exported before study_root.subdir existed: its studies are
-        # still listed at once, with their subfolders, and nothing is read again.
-        as_version_1(self.exported)
-        mine = self.open(os.path.join(self.tmp, 'pc2', 'library.db'))
-        res = mine.import_from(self.exported)
-        by_uid = {s['study_uid']: s for s in mine.studies()}       # before any scan
-        self.assertEqual(set(by_uid), {self.uid_in, self.uid_out})
-        self.assertEqual(list(by_uid[self.uid_in]['subdirs'].values()), ['a/S001'])
-        self.assertEqual(list(by_uid[self.uid_out]['subdirs'].values()), ['b/S001'])
-        self.assertEqual(by_uid[self.uid_in]['comment'], 'S6 lesion')
-        for rid in res['roots']:
-            self.assertEqual(mine.scan_root(rid)['read'], 0)
+    def test_import_takes_over_the_index_of_an_earlier_version(self):
+        # Exported before series were known by their study too, or before
+        # study_root.subdir existed: the studies are still listed at once, with
+        # their subfolders, and only one file of a series is read again.
+        for version in (2, 1):
+            exported = shutil.copy(self.exported, os.path.join(self.usb, 'HV', f'{version}.db'))
+            as_version(version, exported)
+            with open(exported, 'rb') as f:
+                before = f.read()
+            mine = self.open(os.path.join(self.tmp, f'pc{version}', 'library.db'))
+            res = mine.import_from(exported)
+            by_uid = {s['study_uid']: s for s in mine.studies()}       # before any scan
+            self.assertEqual(set(by_uid), {self.uid_in, self.uid_out})
+            self.assertEqual(list(by_uid[self.uid_in]['subdirs'].values()), ['a/S001'])
+            self.assertEqual(list(by_uid[self.uid_out]['subdirs'].values()), ['b/S001'])
+            self.assertEqual(by_uid[self.uid_in]['comment'], 'S6 lesion')
+            for rid in res['roots']:
+                self.assertEqual(mine.scan_root(rid)['read'], 1)
+            with open(exported, 'rb') as f:
+                self.assertEqual(f.read(), before)
+
+    def test_import_of_two_patients_with_the_same_uids(self):
+        one, two, _series = write_twins(os.path.join(self.inner, 'one'), os.path.join(self.beside, 'two'))
+        for rid in [r['id'] for r in self.lib.roots()]:
+            self.lib.scan_root(rid)
+        for version in (3, 2):
+            exported = self.lib.export_to(os.path.join(self.usb, 'HV', f'{version}.db'))
+            if version == 2:
+                as_version(2, exported)
+            mine = self.open(os.path.join(self.tmp, f'pc{version}', 'library.db'))
+            res = mine.import_from(exported)
+            self.assertEqual(len(mine.studies()), {3: 4, 2: 3}[version])
+            self.assertEqual(sum(mine.scan_root(rid)['read'] for rid in res['roots']), {3: 0, 2: 8}[version])
+            for uid, name in ((one, 'ONE'), (two, 'TWO')):
+                (s,) = [s for s in mine.studies() if s['study_uid'] == uid]
+                ((rid, n),) = s['locations']
+                self.assertEqual((s['patient_name'], n), (name, 3))
+                self.assertEqual({str(dcmread(f).PatientName) for f in mine.study_files(uid, rid)}, {name})
 
     def test_import_rejects_other_files(self):
         other = os.path.join(self.tmp, 'other.db')

@@ -4,6 +4,7 @@
 """
 
 import ast
+import hashlib
 import os
 import re
 import shutil
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import Future
 from datetime import date, timedelta
 from unittest import mock
 
@@ -20,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
     from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
-    from PyQt6.QtGui import QInputMethodEvent, QInputMethodQueryEvent, QMouseEvent
+    from PyQt6.QtGui import QImage, QInputMethodEvent, QInputMethodQueryEvent, QMouseEvent
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox
     import hv_library_ui
@@ -29,9 +31,12 @@ try:
 except ImportError:
     HAVE_QT = False
 
+import pydicom                                      # noqa: E402
 import hv_library                                   # noqa: E402
 from hv_library import Library                      # noqa: E402
-from make_dicom import write_study                  # noqa: E402
+from make_dicom import write_study, write_twins     # noqa: E402
+from test_library import as_version                 # noqa: E402
+from qt_cleanup import close_page                   # noqa: E402
 
 
 def _day(n):
@@ -66,26 +71,20 @@ class LibraryPageTests(unittest.TestCase):
         strings = hv_library_ui.STRINGS['en']
         self.page = LibraryPage(self.lib, lambda k: strings.get(k, k),
                                 os.path.join(self.tmp, 'thumbs'))
+        self.addCleanup(close_page, self.page)
         self.page.message.connect(self.messages.append)
         self.page.open_files.connect(lambda *a: self.opened.append(a))
         self.page.resize(1400, 900)
         self.page.show()
-        self.addCleanup(self._close)
         self.page.add_folders([self.data])
         self.wait_idle()
 
-    def _close(self):
-        self.page.shutdown()
-        self.page.close()
-        self.page.deleteLater()
-        self.pump(0.05)
-        self.lib.close()
-
     def pump(self, seconds):
-        end = time.time() + seconds
-        while time.time() < end:
+        end, rounds = time.time() + seconds, 0
+        while time.time() < end or rounds < 4:       # on a slow PC, one can take all of the time
             self.app.processEvents()
             time.sleep(0.005)
+            rounds += 1
 
     def wait_idle(self):
         self.pump(0.1)
@@ -103,6 +102,9 @@ class LibraryPageTests(unittest.TestCase):
         src = self.page.model.index(self.page.model.row_of(uid), 0)
         self.page.table.selectRow(self.page.proxy.mapFromSource(src).row())
         self.pump(0.15)
+        while self.page._select_timer.isActive():
+            self.pump(0.02)
+        self.pump(0)                                             # and laid out
 
     def stored(self, uid):
         return next(s for s in self.lib.studies() if s['study_uid'] == uid)
@@ -726,6 +728,219 @@ class LibraryPageTests(unittest.TestCase):
         self.pump(1.0)                                    # thumbnails land in the cache
         self.assertEqual(len(os.listdir(os.path.join(self.tmp, 'thumbs'))), 2)
 
+    def test_thumbnails_of_two_patients_with_the_same_series_uid(self):
+        one, two, _series = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'))
+        self.page.rescan()
+        self.wait_idle()
+        for _ in range(2):                          # made, and from the folder of thumbnails
+            corner = {}
+            for uid in (one, two):
+                self.select(uid)
+                self.pump(0.3)
+                self.assertEqual(self.page.series.count(), 1)
+                image = self.page.series.item(0).icon().pixmap(144, 144).toImage()
+                corner[uid] = image.pixelColor(3, 3).lightness()
+            self.assertLess(corner[one], 40)
+            self.assertGreater(corner[two], 200)
+
+    def corner(self):
+        """Of the picture of the series shown: 0 dark (patient ONE of
+        write_twins), 255 light (TWO); None: there is none yet."""
+        self.assertEqual(self.page.series.count(), 1)
+        image = self.page.series.item(0).icon().pixmap(144, 144).toImage()
+        if image == self.page._blank.toImage():
+            return None
+        return image.pixelColor(3, 3).lightness()
+
+    def test_a_thumbnail_of_an_earlier_version_is_not_shown(self):
+        """It was named after the series alone, and may be another patient's."""
+        one, _two, series = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'))
+        os.makedirs(os.path.join(self.tmp, 'thumbs'), exist_ok=True)
+        old = os.path.join(self.tmp, 'thumbs', hashlib.sha1(series.encode()).hexdigest()[:24] + '-c.png')
+        white = QImage(144, 144, QImage.Format.Format_RGB32)
+        white.fill(Qt.GlobalColor.white)
+        self.assertTrue(white.save(old))
+        self.page.rescan()
+        self.wait_idle()
+        with mock.patch.object(self.page._thumb_pool, 'submit', return_value=Future()):
+            self.select(one)
+            self.assertIsNone(self.corner())
+        self.assertTrue(os.path.exists(old))
+        self.select(self.kim)
+        self.select(one)
+        self.pump(0.3)
+        self.assertLess(self.corner(), 40)
+        self.assertFalse(os.path.exists(old))
+
+    def earlier(self):
+        """The page, as it comes up after v4.9.0: before the first scan."""
+        close_page(self.page)
+        as_version(2, self.lib.db_path)
+        self.lib = Library(self.lib.db_path)
+        strings = hv_library_ui.STRINGS['en']
+        self.page = LibraryPage(self.lib, lambda k: strings.get(k, k), os.path.join(self.tmp, 'thumbs'))
+        self.addCleanup(close_page, self.page)
+        self.warned = []
+        self.page._warn = self.warned.append
+        self.page.open_files.connect(lambda *a: self.opened.append(a))
+        self.page.resize(1400, 900)
+        self.page.show()
+        self.page.reload()
+        self.pump(0.1)
+
+    def who(self, paths):
+        return {str(pydicom.dcmread(p).PatientName) for p in paths}
+
+    def test_mixed_up_files_are_read_again_before_they_are_opened(self):
+        """v4.9.0 listed two patients' files under one of them.  Until the scan
+        has read them the page must not show the other's under that name."""
+        twins = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'))[:2]
+        self.page.rescan()
+        self.wait_idle()
+        self.earlier()
+        (listed,) = {r['study_uid'] for r in self.page.model.rows} & set(twins)
+        self.select(listed)
+        self.pump(0.3)
+        self.assertIsNone(self.corner())
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'thumbs')))
+        self.select(self.kim)                      # nobody else's: as ever
+        self.page.open_current()
+        self.assertEqual((self.who(self.opened[-1][0]), self.warned), ({'김영희'}, []))
+        self.assertEqual({r['study_uid'] for r in self.page.model.rows} & set(twins), {listed})
+        # few: read on the spot
+        self.select(listed)
+        self.page.open_current()
+        for uid in (listed, *(uid for uid in twins if uid != listed)):
+            name = ('ONE', 'TWO')[uid == twins[1]]
+            if uid != listed:
+                self.select(uid)
+                self.page.open_current()
+            self.assertEqual((self.who(self.opened[-1][0]), len(self.opened[-1][0])), ({name}, 3))
+            self.pump(0.3)
+            self.assertEqual(self.corner() > 128, name == 'TWO')
+        self.assertEqual((self.warned, len(self.opened), self.page.scanner.busy()), ([], 3, False))
+
+    def test_a_study_in_two_places_gets_its_thumbnails_after_the_scan(self):
+        """There may be another patient's among its files; mostly there is not,
+        and nothing else about the study changes."""
+        shutil.copytree(os.path.join(self.data, 'kim'), os.path.join(self.data, 'kim again'))
+        self.page.rescan()
+        self.wait_idle()
+        self.earlier()
+
+        def pictures():
+            blank = self.page._blank.toImage()
+            return [self.page.series.item(i).icon().pixmap(144, 144).toImage() != blank
+                    for i in range(self.page.series.count())]
+        self.select(self.kim)
+        self.pump(0.3)
+        self.assertEqual(pictures(), [False, False])
+        self.page.rescan()
+        self.wait_idle()
+        self.pump(0.3)
+        self.assertEqual(pictures(), [True, True])
+
+    def test_shutdown_while_scan_results_are_queued(self):
+        """A stop still posts idle. Its reload used to revive the selection
+        timer, which then tried to open this database in the next setUp."""
+        self.select(self.kim)
+        page = self.page
+        page.memo.setPlainText('saved on exit')
+        idle = []
+        page.scanner.idle.connect(lambda: idle.append(True))
+        page.rescan()
+        worker = page.scanner._thread
+        page.shutdown()
+        if worker is not None:
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(self.stored(self.kim)['comment'], 'saved on exit')
+        self.lib.close()
+        self.app.processEvents()                     # queued scanner results
+        self.assertEqual(idle, [True])
+        self.assertFalse(page._select_timer.isActive())
+        self.assertIsNone(self.lib._local.conn)
+        page.start()                                 # delayed startup
+        self.assertFalse(page.scanner.busy())
+        page.table.clearSelection()
+        page.search.setText('Chest')
+        page.table.selectRow(0)
+        self.assertFalse(page._select_timer.isActive())
+        self.assertIsNone(self.lib._local.conn)
+
+    def test_many_mixed_up_files_have_to_wait_for_the_scan(self):
+        twins = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'))[:2]
+        self.page.rescan()
+        self.wait_idle()
+        self.earlier()
+        (listed,) = {r['study_uid'] for r in self.page.model.rows} & set(twins)
+        with mock.patch.object(hv_library_ui, '_READ_NOW', 5):
+            self.select(self.kim)
+            self.page.table.selectAll()                     # and of these kim is the last to be opened
+            self.page.open_selected()
+            self.assertEqual(self.warned, [self.page._tr('lib_msg_unread')])
+            self.assertFalse({source.partition(':')[2].partition('@')[0] for _paths, source, _series in self.opened}
+                             & {listed, self.kim})
+            self.assertTrue(self.page.scanner.busy())
+            self.wait_idle()
+            self.opened.clear()
+            for uid in twins:
+                self.select(uid)
+                self.page.open_current()
+        self.assertEqual([self.who(paths) for paths, *_ in self.opened], [{'ONE'}, {'TWO'}])
+        self.assertEqual(len(self.warned), 1)
+
+    def test_mixed_up_files_in_two_folders(self):
+        """The one listed may have none in the folder that is looked at."""
+        folders = [os.path.join(self.tmp, name) for name in ('f1', 'f2')]
+        twins = write_twins(*folders)[:2]
+        self.page.add_folders(folders)
+        self.wait_idle()
+        self.earlier()
+        (listed,) = {r['study_uid'] for r in self.page.model.rows} & set(twins)
+        k = twins.index(listed)
+        place = next(r['id'] for r in self.lib.roots() if r['name'] == ('f1', 'f2')[1 - k])
+        self.choose(('root', place))
+        self.assertEqual(self.shown(), [listed])
+        self.select(listed)
+        self.page.open_current()
+        self.assertEqual([(self.who(paths), len(paths)) for paths, *_ in self.opened], [({('ONE', 'TWO')[k]}, 3)])
+        self.assertEqual((self.shown(), self.warned), ([twins[1 - k]], []))
+
+    def test_a_study_with_files_of_several_patients_is_marked(self):
+        one, two, _series = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'))
+        for name in os.listdir(os.path.join(self.data, 'twins', '2')):
+            path = os.path.join(self.data, 'twins', '2', name)
+            ds = pydicom.dcmread(path)
+            ds.StudyInstanceUID = one
+            ds.save_as(path)
+        self.page.rescan()
+        self.wait_idle()
+        model = self.page.model
+        icon, tip = Qt.ItemDataRole.DecorationRole, Qt.ItemDataRole.ToolTipRole
+        for uid in (one, self.kim, self.lee, self.old):
+            at = model.index(model.row_of(uid), hv_library_ui.C_PATIENT)
+            self.assertEqual((model.data(at, icon) is not None, model.data(at, tip) is not None), (uid == one,) * 2)
+        self.assertIn('TWO (2)', model.data(model.index(model.row_of(one), hv_library_ui.C_PATIENT), tip))
+        warn = self.page.d_mixed
+        self.select(self.old)                                   # (a name in the same script: they differ in height)
+        size = self.page.minimumSizeHint()
+        self.select(one)
+        self.assertTrue(warn.isVisible())
+        self.assertEqual(warn._full, 'Also files of: TWO (2)')          # ONE is right above
+        self.assertEqual(self.page.minimumSizeHint(), size)
+        self.select(self.kim)
+        self.assertFalse(warn.isVisible())
+        self.page.table.selectAll()
+        self.pump(0.1)
+        self.assertTrue(warn.isVisible())
+        self.assertEqual(warn._full, self.page._tr('lib_mixed_n').format(n=1))
+        for text in ('one', 'two'):                             # found by either name
+            self.page.search.setText(text)
+            self.pump(0.4)
+            self.assertEqual(self.shown(), [one])
+        self.assertIn('two', self.page._visible_text(model.rows[model.row_of(one)]))
+
     def test_unplugged_folder_is_kept_and_cannot_be_opened(self):
         os.rename(self.data, self.data + '-gone')
         self.page.rescan()
@@ -979,7 +1194,7 @@ class LibraryPageTests(unittest.TestCase):
         dest = os.path.join(program, hv_library.PORTABLE_NAME)
         self.assertEqual(self.page.export_library(dest), dest)
         self.assertIn('Now using', self.messages[-1])
-        self.lib = self.page._library                         # closed by _close()
+        self.lib = self.page._library                         # closed by close_page()
         self.assertEqual(self.lib.db_path, dest)
         self.wait_idle()
         self.assertEqual(len(self.shown()), 3)
@@ -1004,7 +1219,7 @@ class LibraryPageTests(unittest.TestCase):
         self.page._export_dir = program
         dest = os.path.join(program, hv_library.PORTABLE_NAME)
         self.assertEqual(self.page.export_library(dest), dest)
-        self.lib = self.page._library                         # closed by _close()
+        self.lib = self.page._library                         # closed by close_page()
         self.wait_idle()
         self.assertEqual(self.page._view, ('dir', rid, 'benign'))
         self.assertEqual(self.below(self.source(('root', rid))), [('benign', '2'), ('cancer', '1')])

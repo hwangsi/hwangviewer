@@ -28,6 +28,7 @@ import hv_collection as hvc                         # noqa: E402
 import hv_export as hve                             # noqa: E402
 from hv_library import Library                      # noqa: E402
 from make_dicom import write_study                  # noqa: E402
+from qt_cleanup import close_page                   # noqa: E402
 
 TODAY = f'{date.today():%Y%m%d}'
 
@@ -55,6 +56,7 @@ class ExportPageTests(unittest.TestCase):
         strings = ui.STRINGS['en']
         self.page = ui.LibraryPage(self.lib, lambda k: strings.get(k, k),
                                    os.path.join(self.tmp, 'thumbs'), log=self.logged.append)
+        self.addCleanup(close_page, self.page)
         self.page._tell = lambda text, _title, trouble, reveal=None: self.told.append(
             (text, trouble, reveal))
         self.page.message.connect(self.messages.append)
@@ -62,17 +64,9 @@ class ExportPageTests(unittest.TestCase):
         self.lib.set_setting('export_home', self.out)
         self.page.resize(1400, 900)
         self.page.show()
-        self.addCleanup(self._close)
         self.page.add_folders([self.data])
         self.wait()
         self.src = self.lib.roots()[0]['id']
-
-    def _close(self):
-        self.page.shutdown()
-        self.page.close()
-        self.page.deleteLater()
-        self.pump(0.05)
-        self.lib.close()
 
     def pump(self, seconds):
         end = time.time() + seconds
@@ -297,6 +291,9 @@ class ExportPageTests(unittest.TestCase):
                 mock.patch.object(page.copier, 'stop') as stop:
             page.shutdown()
         self.assertGreater(stop.call_args.kwargs['timeout'], sum(hve._CLEAR_WAITS) + 8)
+
+    def test_unfinished_export_is_reported_at_startup(self):
+        page = self.page
         note = {'kind': hve.DICOM, 'folder': self.out, 'tmp': 'gone'}
         self.lib.set_setting('exports', json.dumps([note]))
         os.mkdir(os.path.join(self.out, 'DICOM'))

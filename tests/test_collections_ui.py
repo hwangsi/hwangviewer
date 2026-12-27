@@ -29,12 +29,15 @@ try:
     HAVE_QT = True
 except ImportError:
     HAVE_QT = False
+import pydicom                                      # noqa: E402
 import hv_anonymize as hva                          # noqa: E402
 import hv_collection as hvc                         # noqa: E402
 import hv_marks as hvm                              # noqa: E402
 import hv_xlsx                                      # noqa: E402
 from hv_library import Library                      # noqa: E402
-from make_dicom import write_study                  # noqa: E402
+from make_dicom import write_study, write_twins     # noqa: E402
+from test_library import as_version                 # noqa: E402
+from qt_cleanup import close_page, stop_timer       # noqa: E402
 
 
 def cells(path):
@@ -76,6 +79,7 @@ class CollectionPageTests(unittest.TestCase):
         strings = hv_library_ui.STRINGS['en']
         self.page = LibraryPage(self.lib, lambda k: strings.get(k, k),
                                 os.path.join(self.tmp, 'thumbs'), log=self.logged.append)
+        self.addCleanup(close_page, self.page)
         self.page._warn = self.warnings.append
         self.page._trash = self.trash              # never the real recycle bin
         waits = mock.patch.object(hv_library_ui, '_BIN_WAITS', (0.01,))
@@ -85,17 +89,35 @@ class CollectionPageTests(unittest.TestCase):
         self.page.open_files.connect(lambda *a: self.opened.append(a))
         self.page.resize(1400, 900)
         self.page.show()
-        self.addCleanup(self._close)
         self.page.add_folders([self.data])
         self.wait()
         self.src = self.lib.roots()[0]['id']
 
-    def _close(self):
-        self.page.shutdown()
-        self.page.close()
-        self.page.deleteLater()
-        self.pump(0.05)
-        self.lib.close()
+    def earlier(self):
+        """The page, as it comes up after v4.9.0: before the first scan."""
+        close_page(self.page)
+        as_version(2, self.lib.db_path)
+        self.lib = Library(self.lib.db_path)
+        strings = hv_library_ui.STRINGS['en']
+        self.page = LibraryPage(self.lib, lambda k: strings.get(k, k), os.path.join(self.tmp, 'thumbs'))
+        self.addCleanup(close_page, self.page)
+        self.page._warn = self.warnings.append
+        self.page._trash = self.trash
+        self.page.resize(1400, 900)
+        self.page.show()
+        self.page.reload()
+        self.pump(0.1)
+
+    def twins(self):
+        """Two patients with the same UIDs in the registered folder, as an
+        earlier version listed them -> (their studies, the one that is listed)."""
+        twins = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'))[:2]
+        self.page.rescan()
+        self.wait()
+        return twins
+
+    def who(self, uid, rid):
+        return [str(pydicom.dcmread(p).PatientName) for p in self.lib.study_files(uid, rid)]
 
     def trash(self, path):
         bin_dir = os.path.join(self.tmp, 'bin', str(len(self.trashed)))
@@ -558,7 +580,7 @@ class CollectionPageTests(unittest.TestCase):
     def draw(self, uid, *marks):
         """Put annotations on the first image of a study, as the viewer does: (type, whatever else)"""
         sop, = self.lib._conn().execute(
-            "SELECT f.sop_uid FROM file f JOIN series s ON s.series_uid = f.series_uid "
+            "SELECT f.sop_uid FROM file f JOIN series s ON s.id = f.series_id "
             "WHERE s.study_uid=? ORDER BY s.number, f.instance_number LIMIT 1", (uid,)).fetchone()
         points = {'key': None, 'text': [[1, 2]], 'polygon': [[1, 1], [1, 9], [9, 9]]}
         new = []
@@ -954,7 +976,9 @@ class CollectionPageTests(unittest.TestCase):
         self.page.copies_leaving.connect(lambda _keys, reading: reading.append(futures[0]))
         done = []
         self.page._trash = lambda path: done.append(futures[0].done()) or self.trash(path)
-        threading.Timer(0.3, futures[0].set_result, [None]).start()
+        timer = threading.Timer(0.3, futures[0].set_result, [None])
+        timer.start()
+        self.addCleanup(stop_timer, timer)
         self.assertTrue(self.page.take_out(rid, [self.kim]))
         self.assertEqual(done, [True])
         futures[0] = futures[1]                 # one that hangs
@@ -1027,6 +1051,110 @@ class CollectionPageTests(unittest.TestCase):
         self.assertEqual([(r['name'], r['kind']) for r in self.lib.roots()],
                          [('b', 'collection'), ('reading', 'folder')])
         self.assertEqual(len(self.page.model.rows[self.page.model.row_of(self.kim)]['locations']), 2)
+
+    # ── after a library of v4.9.0 ─────────────────────────────
+    def test_mixed_up_files_are_read_again_before_anything_is_done_with_them(self):
+        """Of two patients with the same UIDs it listed one, with the files of
+        both.  Until the scan has read them, nothing may be copied, written or
+        taken away under that name."""
+        twins, names = self.twins(), ('ONE', 'TWO')
+        both = self.make('Both')
+        self.page.add_to_collection(twins, both)
+        self.wait()
+        for uid in twins:
+            path = self.lib.study_files(uid, self.src)[0]
+            self.lib.put_marks([hvm.new('measure', uid, str(pydicom.dcmread(path).SOPInstanceUID), 0,
+                                        points=[[1, 1], [9, 9]], value={'length': 9.05, 'unit': 'mm'})])
+        menu, got = {}, []
+
+        def choose(m, _pos):
+            action = next(a for a in m.actions() if a.text() == menu['text'])
+            return action if action.isEnabled() else None
+
+        def fill(dlg):
+            dlg.accept()
+            return dlg.result()
+
+        def exported(dlg):
+            got.append(sorted((p['who'][0], n) for p, n in (
+                (p, sum(len(s['files']) for s in p['series'])) for p in dlg._plans)))
+            return 0
+
+        def from_menu(rid, text):
+            menu['text'] = text
+            with mock.patch.object(QMenu, 'exec', choose), mock.patch.object(_NewCollectionDialog, 'exec', fill), \
+                    mock.patch.object(hv_library_ui._ExportDialog, 'exec', exported):
+                self.page._source_menu(self.page.tree.visualItemRect(self.item(rid)).center())
+            self.wait()
+
+        def begin():
+            self.earlier()
+            (listed,) = {r['study_uid'] for r in self.page.model.rows} & set(twins)
+            self.assertEqual(self.item(both).text(1), '1')
+            got.clear()
+            return listed
+
+        with self.subTest('copied'):
+            listed = begin()
+            mine = self.make('Mine')
+            self.page.add_to_collection([listed], mine)
+            self.wait()
+            self.assertEqual(self.who(listed, mine), [names[twins.index(listed)]] * 3)
+            self.assertEqual([r['study_uid'] for r in self.rows_in(mine)], [listed])
+        with self.subTest('de-identified'):
+            begin()
+            from_menu(both, 'Make a de-identified copy…')
+            rid = next(r['id'] for r in self.lib.roots() if r['name'] == 'Both de-identified')
+            self.assertEqual([(r['patient_id'], r['n_images']) for r in self.rows_in(rid)],
+                             [('BOTH-001', 3), ('BOTH-002', 3)])
+        with self.subTest('exported'):
+            begin()
+            from_menu(both, 'Export studies…')
+            self.assertEqual(got, [[('ONE', 3), ('TWO', 3)]])
+        with self.subTest('exported from the list'):
+            listed = begin()
+            with mock.patch.object(hv_library_ui._ExportDialog, 'exec', exported):
+                self.page.export_studies_dialog([listed])
+            self.assertEqual(got, [[(names[twins.index(listed)], 3)]])
+            self.assertEqual(self.lib.unread([listed]), {})
+        with self.subTest('listed in a table'):
+            begin()
+            with mock.patch.object(self.page, 'save_list', lambda rid, _path: got.append(
+                    [row[0] for row in self.page._list_of(rid)[1:]])), \
+                    mock.patch.object(self.page, '_ask_table', return_value='x'):
+                from_menu(both, 'Save list of studies…')
+            self.assertEqual(got, [['ONE', 'TWO']])
+        with self.subTest('measurements'), mock.patch.object(
+                LibraryPage, '_measured_dialog', lambda _page, rows, _rid: got.append(
+                    sorted(study['patient_name'] for study, *_ in rows))):
+            begin()
+            from_menu(both, 'Save measurements…')
+            self.assertEqual(got, [['ONE', 'TWO']])
+            listed = begin()
+            self.page.measurements_dialog([listed])
+            self.assertEqual(got, [[names[twins.index(listed)]]])
+            self.assertEqual(self.lib.unread([listed]), {})
+        with self.subTest('taken out'):
+            listed = begin()
+            with mock.patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+                self.page.take_out_dialog(both, [listed])
+            self.wait()
+            k = twins.index(listed)
+            self.assertEqual([self.who(uid, both) for uid in twins],
+                             [[] if i == k else [names[i]] * 3 for i in (0, 1)])
+        self.assertEqual(self.warnings, [])
+        with self.subTest('deleted'):                   # is anything in it the last copy?
+            self.page.remove_folder(mine)
+            self.page.add_to_collection([listed], both)
+            self.wait()
+            shutil.rmtree(os.path.join(self.data, 'twins', str(2 - k)))
+            self.page.rescan()
+            self.wait()
+            begin()
+            with mock.patch.object(QMessageBox, 'exec', lambda box: got.append(box.text())):
+                self.page.delete_collection_dialog(both)
+            self.assertIn("'Both' (2 studies)", got[0])
+            self.assertIn('1 of them are in no other folder', got[0])
 
     # ── when things go wrong ──────────────────────────────────
     def test_offline_places(self):

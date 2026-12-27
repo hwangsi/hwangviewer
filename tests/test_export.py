@@ -28,7 +28,7 @@ import hv_export as hve                                                     # no
 import hv_nifti                                                             # noqa: E402
 from hv_dicom import _collect_dicom_candidates                              # noqa: E402
 from hv_library import Library                                              # noqa: E402
-from make_dicom import write_file, write_study                              # noqa: E402
+from make_dicom import write_file, write_study, write_twins                 # noqa: E402
 
 
 def files_in(folder):
@@ -102,6 +102,32 @@ class Plans(ExportCase):
         shutil.copytree(os.path.join(self.data, 'kim', 'S002'), os.path.join(self.data, 'kim', 'again'))
         self.lib.scan_root(self.root)
         self.assertEqual(hve.totals(self.plans(self.kim))[2], 15)
+
+    def test_two_patients_with_the_same_series_and_image_uids(self):
+        one, two, _series = write_twins(os.path.join(self.tmp, 'twins', '1'), os.path.join(self.tmp, 'twins', '2'))
+        root = self.scan(os.path.join(self.tmp, 'twins'))
+        for kind in ('dicom', 'nifti'):
+            self.out = os.path.join(self.tmp, kind)
+            res = self.export(kind, self.plans(one, two, root=root))
+            self.assertEqual((res['new'], res['failed'], res['error']), ({'dicom': 6, 'nifti': 2}[kind], 0, None))
+        found = {}
+        for name in files_in(os.path.join(self.tmp, 'dicom', 'DICOM')):
+            ds = pydicom.dcmread(os.path.join(self.tmp, 'dicom', 'DICOM', name))
+            found.setdefault(name.split('/')[0], []).append(str(ds.PatientID))
+        self.assertEqual(sorted(found.values()), [['1'] * 3, ['2'] * 3])
+
+    def test_a_study_whose_images_all_have_the_same_uid(self):
+        """Only the first of them went out."""
+        folder = os.path.join(self.tmp, 'x')
+        for k in range(1, 5):
+            write_file(os.path.join(folder, f'{k}.dcm'), study_uid='1.2.3', series_uid='1.2.3.4', sop_uid='1.2.3.4.5',
+                       instance_number=k)
+        shutil.copy(os.path.join(folder, '4.dcm'), os.path.join(folder, 'again.dcm'))
+        plans = self.plans('1.2.3', root=self.scan(folder))
+        self.assertEqual(hve.totals(plans)[2], 4)
+        self.out = os.path.join(self.tmp, 'dicom')
+        self.assertEqual(self.export('dicom', plans)['new'], 4)
+        self.assertEqual(len(list(FileSet(os.path.join(self.out, 'DICOMDIR')))), 4)
 
     def test_only_some_series(self):
         plans = self.plans()
