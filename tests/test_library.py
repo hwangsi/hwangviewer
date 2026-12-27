@@ -876,33 +876,116 @@ class StorageTests(LibraryCase):
                     self.assertEqual({s['study_uid'] for s in window.studies()}, others)
                 self.assertEqual(self.rows(lib)['study'], {'another folder': 2, 'scanned': 3}.get(what, 0))
 
+    def test_a_scan_that_ends_late_brings_nothing_back(self):
+        """It was stopped, or not, and the folder has been taken off the list,
+        or everything erased, before it wrote what it had read: nothing of the
+        patients comes back, nor does it get into another folder that has the
+        number now.  Where only the index was emptied, what it writes is right."""
+        for k in range(4):
+            write_study(os.path.join(self.data, str(k)), series=((1, 'Axial', 30),), patient_name=f'P{k}')
+        other = os.path.join(self.tmp, 'other')                     # with a file that has the same name
+        others = {write_study(os.path.join(other, name), series=((1, 'Axial', 2),))[0] for name in ('0', 'x')}
+
+        def another(lib):
+            lib.remove_root(1)
+            self.assertEqual(lib.add_root(other)[0], 1)             # the number is used again
+            lib.scan_root(1)
+
+        def again(lib):
+            lib.wipe()
+            self.assertEqual(lib.add_root(self.data)[0], 1)
+        walk = hv_library._walk_candidates
+        acts = (('taken off the list', lambda lib: lib.remove_root(1)), ('erased', Library.wipe),
+                ('another folder', another), ('erased and added again', again), ('index made anew', Library.clear_index))
+        for what, act in acts:
+            for when in ('listed', 'read', 'half written', 'read to the end'):
+                for stopped in (True, False):
+                    with self.subTest(what, when=when, stopped=stopped), \
+                            mock.patch.multiple(hv_library, _FLUSH_EVERY=40, _NOTIFY_EVERY=40):
+                        folder = tempfile.mkdtemp(dir=self.tmp)
+                        lib, window = (Library(os.path.join(folder, 'library.db')) for _ in range(2))
+                        self.addCleanup(lib.close)
+                        self.addCleanup(window.close)
+                        lib.add_root(self.data)
+                        cancel, after = threading.Event(), []
+
+                        def now():
+                            if not after:
+                                after.append(None)
+                                if stopped:
+                                    cancel.set()
+                                act(window)
+                                after[0] = self.rows(window), window.roots()
+
+                        def listed(*args):
+                            found = walk(*args)
+                            if when == 'listed':
+                                now()
+                            return found
+
+                        def read(done, total, _committed):
+                            if done >= {'read': 32, 'half written': 64, 'read to the end': 120}.get(when, 999):
+                                now()
+                        with mock.patch.object(hv_library, '_walk_candidates', listed):
+                            res = lib.scan_root(1, read, cancel)
+                        self.assertEqual(len(after), 1)
+                        if what == 'index made anew':
+                            self.assertFalse(res['missing'])
+                            self.assertEqual(lib._conn().execute(
+                                "SELECT COUNT(*) FROM file WHERE series_id IS NULL").fetchone()[0], 0)
+                            window.scan_root(1)
+                            self.assertEqual([s['n_images'] for s in window.studies()], [30] * 4)
+                            continue
+                        self.assertTrue(res['missing'] or when == 'listed' and stopped)
+                        self.assertEqual((self.rows(window), window.roots()), after[0])
+                        self.assertEqual({s['study_uid'] for s in window.studies()},
+                                         others if what == 'another folder' else set())
+
+    def test_a_study_is_called_what_its_first_file_says(self):
+        """Also when the files are written in several goes."""
+        uid, _ = write_study(os.path.join(self.data, 'a'), series=((1, 'Axial', 40),))
+        for k in range(2, 41):
+            path = os.path.join(self.data, 'a', 'S001', f'IM{k:04d}.dcm')
+            ds = dcmread(path)
+            ds.StudyDescription, ds.SeriesDescription = f'Other {k}', f'Other {k}'
+            ds.save_as(path)
+        rid = self.add()
+        with mock.patch.object(hv_library, '_FLUSH_EVERY', 1):
+            self.lib.scan_root(rid)
+        self.assertEqual(self.lib._conn().execute(
+            "SELECT st.description, se.description, se.study_uid FROM study st, series se").fetchall(),
+            [('Test study', 'Axial', uid)])
+
     def test_what_is_read_again_is_written_for_the_folder_that_was_read(self):
         write_twins(os.path.join(self.data, '1'), os.path.join(self.data, '2'))
         rid = self.add()
         self.lib.scan_root(rid)
         lib = self.reopened(2)
         files = lib.unread([lib.studies()[0]['study_uid']])
-        looked, root_path, read = [], lib.root_path, hv_library.read_index_record
+        looked, root_now, read = [], lib._root_now, hv_library.read_index_record
 
         def look(root_id):
             looked.append(root_id)
-            if len(looked) == 2:               # it is still there; and nobody can take it away before the end
+            if len(looked) > 1:                # it is still there; and nobody can take it away before the end
                 other = sqlite3.connect(lib.db_path, timeout=0)
                 try:
                     with self.assertRaises(sqlite3.OperationalError):
                         other.execute("DELETE FROM root")
                 finally:
                     other.close()
-            return root_path(root_id)
+            return root_now(root_id)
 
         def changed(path):                      # just after it was read
             rec = read(path)
             os.utime(path, (1, 1))
             return rec
-        with mock.patch.object(lib, 'root_path', look), mock.patch.object(hv_library, 'read_index_record', changed):
+        with mock.patch.object(lib, '_root_now', look), mock.patch.object(hv_library, 'read_index_record', changed):
             lib.read_again(files)
         self.assertEqual((looked, len(lib.studies())), ([rid, rid], 2))
-        self.assertEqual(lib.scan_root(rid)['read'], 6)              # so the scan reads them once more
+        looked.clear()
+        with mock.patch.object(lib, '_root_now', look), mock.patch.object(hv_library, '_FLUSH_EVERY', 1):
+            self.assertEqual(lib.scan_root(rid)['read'], 6)          # so the scan reads them once more
+        self.assertEqual(looked, [rid] * 3)
 
     def test_reading_again_that_was_stopped_looks_at_nothing_more(self):
         """Not at the rest of the folder, nor at the next one."""

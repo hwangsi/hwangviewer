@@ -453,6 +453,10 @@ def _read_in_batches(paths, get_executor, discard_executor, is_cancelled, on_err
         yield chunks[k][0], work(chunks[k][1])
 
 
+class _Gone(ValueError):
+    """The folder that was read is not on the list any more: see Library._writing()."""
+
+
 @contextlib.contextmanager
 def _watched(is_cancelled, stop_file, meanwhile):
     """While work goes on that takes the workers minutes: somebody has to tell
@@ -1076,29 +1080,57 @@ class Library:
         return online
 
     # ── scanning ──────────────────────────────────────────────
+    def _root_now(self, root_id):
+        """Where a folder is and since when it is on the list, or None.  Both,
+        because its number is given to another one when it is gone."""
+        return self._conn().execute("SELECT path, added_at FROM root WHERE id=?", (root_id,)).fetchone()
+
+    @contextlib.contextmanager
+    def _writing(self, root_id, root):
+        """A transaction for what was read in a folder, which was `root` then
+        (_root_now).  That can be long ago, on a slow drive: whoever stopped it
+        does not wait for ever.  Meanwhile the user may have taken the folder off
+        the list, or erased everything, and nothing about its patients must come
+        back.  Then it raises _Gone, and nothing is written."""
+        with (conn := self._conn()):
+            conn.execute("BEGIN IMMEDIATE")          # nobody takes the folder away from here on
+            if self._root_now(root_id) != root:
+                raise _Gone
+            yield
+
     def scan_root(self, root_id, progress=None, cancel=None,
                   get_executor=None, discard_executor=None):
         """Bring one folder's index up to date.
 
         progress(done, total, committed) is called from this thread: total is
         0 while the folder is being listed; committed says the visible study
-        list changed.  Returns a dict of counts."""
-        t0 = time.monotonic()
+        list changed.  Returns a dict of counts.
+
+        One that was stopped may end late, on a slow drive, when the folder has
+        been taken off the list: 'missing', as if it had never been there."""
         res = {'root_id': root_id, 'missing': False, 'offline': False, 'cancelled': False,
                'files': 0, 'read': 0, 'added': 0, 'removed': 0, 'seconds': 0.0,
                'pool_error': None}
-        conn = self._conn()
-        row = conn.execute("SELECT path, kind FROM root WHERE id=?", (root_id,)).fetchone()
-        if row is None:
+        try:
+            self._scan(root_id, res, progress, cancel, get_executor, discard_executor)
+        except _Gone:
             res['missing'] = True
-            return res
-        root_path, is_collection = row[0], row[1] != 'folder'
+        return res
+
+    def _scan(self, root_id, res, progress, cancel, get_executor, discard_executor):
+        t0 = time.monotonic()
+        conn, root = self._conn(), self._root_now(root_id)
+        if root is None:
+            raise _Gone
+        root_path = root[0]
+        is_collection = conn.execute(
+            "SELECT 1 FROM root WHERE id=? AND kind<>'folder'", (root_id,)).fetchone() is not None
         online = os.path.isdir(root_path)
         self._online[root_id] = online
         if not online:
             # Unplugged drive: keep the rows, the list shows them as offline.
             res['offline'] = True
-            return res
+            return
 
         is_cancelled = cancel.is_set if cancel is not None else (lambda: False)
         if progress:
@@ -1109,13 +1141,13 @@ class Library:
                 "SELECT path FROM root WHERE kind<>'folder'") if _is_inside(p, root_path)}, parts)
         if is_cancelled():
             res['cancelled'] = True
-            return res
+            return
         if is_collection:
             self._drop_parts(root_id, root_path, parts)
 
-        known = {rel: (fid, size, mt) for fid, rel, size, mt in conn.execute(
-            "SELECT id, relpath, size, mtime_ns FROM file WHERE root_id=?", (root_id,))}
-        gone = [known[rel][0] for rel in known if rel not in found]
+        known = {rel: (size, mt) for rel, size, mt in conn.execute(
+            "SELECT relpath, size, mtime_ns FROM file WHERE root_id=?", (root_id,))}
+        gone = [(root_id, rel) for rel in known if rel not in found]
         # Files indexed up to v4.3 with an ID made from the folder's path are
         # read once more, for one that survives a move.
         old_ids = {} if is_collection else dict(conn.execute(
@@ -1123,26 +1155,29 @@ class Library:
             "JOIN series se ON se.id = f.series_id WHERE f.root_id=? "
             "AND (se.series_uid LIKE 'x-series-%' OR se.study_uid LIKE 'x-study-%')", (root_id,)))
         todo = sorted(rel for rel, sig in found.items()
-                      if rel not in known or known[rel][1:] != sig or rel in old_ids)
+                      if known.get(rel) != sig or rel in old_ids)
         synthetic = _SyntheticIds(conn, root_id, root_path, found, is_collection)
         res['files'], res['removed'] = len(found), len(gone)
 
         if gone:
-            with conn:
-                conn.executemany("DELETE FROM file WHERE id=?", [(i,) for i in gone])
+            with self._writing(root_id, root):
+                conn.executemany("DELETE FROM file WHERE root_id=? AND relpath=?", gone)
 
         total = len(todo)
         done = since_notify = 0
         now = time.time()
-        seen_studies, seen_series = set(), set()
-        studies, series, files = [], [], []
+        first = {}                      # UID, or (study UID, series UID) -> its row, from its first file
+        studies, series, files = {}, {}, []             # not written yet
 
-        def flush():
-            with conn:
-                conn.executemany(_UPSERT_STUDY, studies)
-                conn.executemany(_UPSERT_SERIES, series)
-                conn.executemany(_UPSERT_FILE, files)
-            del studies[:], series[:], files[:]
+        def write():
+            # With all their studies and series, also those written before: the
+            # index may have been emptied meanwhile, and a file whose series is
+            # not there would be taken for one that is not DICOM.
+            conn.executemany(_UPSERT_STUDY, studies.values())
+            conn.executemany(_UPSERT_SERIES, series.values())
+            conn.executemany(_UPSERT_FILE, files)
+            for written in studies, series, files:
+                written.clear()
 
         def pool_failed(exc):
             res['pool_error'] = repr(exc)
@@ -1161,30 +1196,26 @@ class Library:
                 if rel in old_ids and old_ids[rel] != r['study_uid']:
                     synthetic.renamed[old_ids[rel]] = r['study_uid']
                 study, one, file = _index_rows(root_id, rel, size, mt, r, now)
-                if r['study_uid'] not in seen_studies:
-                    seen_studies.add(r['study_uid'])
-                    studies.append(study)
-                if (r['study_uid'], r['series_uid']) not in seen_series:
-                    seen_series.add((r['study_uid'], r['series_uid']))
-                    series.append(one)
+                studies[study[0]] = first.setdefault(study[0], study)
+                series[one[:2]] = first.setdefault(one[:2], one)
                 files.append(file)
-                res['added'] += not (rel in old_ids or rel in known and known[rel][2] in (None, -1))
+                res['added'] += not (rel in old_ids or rel in known and known[rel][1] in (None, -1))
             done += len(recs)
             since_notify += len(recs)
             committed = False
             if len(files) >= _FLUSH_EVERY:
-                flush()
-                if since_notify >= _NOTIFY_EVERY:
-                    with conn:
+                with self._writing(root_id, root):
+                    write()
+                    if since_notify >= _NOTIFY_EVERY:
                         self._summarise_root(conn, root_id)
-                    since_notify, committed = 0, True
+                        since_notify, committed = 0, True
             if progress:
                 progress(done, total, committed)
 
         res['read'] = done
         res['cancelled'] = is_cancelled()
-        flush()
-        with conn:
+        with self._writing(root_id, root):
+            write()
             for old, new in synthetic.renamed.items():
                 self._move_user_entry(conn, old, new)
             self._summarise_root(conn, root_id)
@@ -1194,7 +1225,6 @@ class Library:
         if is_collection and not res['cancelled']:
             self.sync_collection(root_id)
         res['seconds'] = time.monotonic() - t0
-        return res
 
     def unread(self, study_uids, root_id=None, whole=False):
         """{folder id: [paths in it]} of the files that have to be read again
@@ -1230,29 +1260,27 @@ class Library:
         that is not there, or cannot be read, stays as it is: for the scan.  So
         do those that are left when it is stopped.  progress(files read so far)
 
-        A read that was stopped may end late, on a slow drive.  Meanwhile the
-        folder may be gone from the list, with everything about its patients,
-        and its number be another folder's; or the scan was faster.  So what was
-        read is kept only for files that are waiting for it still."""
+        A read that was stopped may end late, on a slow drive, and the scan was
+        faster.  So what was read is kept only for files that are waiting for
+        it still."""
         conn, done = self._conn(), 0
         for root_id, rels in files.items():
-            root, now, read = self.root_path(root_id), time.time(), {}
+            root, now, read = self._root_now(root_id), time.time(), {}
             if is_cancelled():
                 break
             if root is None:
                 continue
-            for offset, recs in _read_in_batches([_abs(root, rel) for rel in rels], get_executor,
+            for offset, recs in _read_in_batches([_abs(root[0], rel) for rel in rels], get_executor,
                                                  discard_executor, is_cancelled, work=read_with_stat):
                 progress(done + offset + len(recs))
                 for rel, rec in zip(rels[offset:], recs):
                     if rec and rec[2]['study_uid'] and rec[2]['series_uid']:
                         read[rel] = _index_rows(root_id, rel, *rec, now)
             done += len(rels)
-            with conn:
-                conn.execute("BEGIN IMMEDIATE")      # nobody takes the folder away from here on
+            with contextlib.suppress(_Gone), self._writing(root_id, root):
                 rows = [read[rel] for (rel,) in conn.execute(
                     "SELECT relpath FROM file WHERE root_id=? AND mtime_ns IS NULL AND series_id>0", (root_id,))
-                    if rel in read] if self.root_path(root_id) == root else []
+                    if rel in read]
                 if rows:
                     conn.executemany(_UPSERT_STUDY, {study[0]: study for study, _s, _f in rows}.values())
                     conn.executemany(_UPSERT_SERIES, {one[:2]: one for _s, one, _f in rows}.values())
@@ -1598,14 +1626,14 @@ class Library:
         nowhere = dict(number=None, series='', modality='', image=None)
         return sorted(((m, where.get(m['image'], nowhere)) for m in marks), key=hvm.in_order)
 
-    def _sync_marks(self, root_id, folder, studies):
+    def _sync_marks(self, root_id, root, studies):
         """Bring the annotations on a collection's images and its files of them
         into step.  Only those that changed on either side since the last time
         are read; that is known from what this library remembers of both.
         Everything is read before anything is written: the folder may be
         write-protected.  The file of a study that is not in the collection (any
         more) stays as it is: nothing there is deleted but by the user."""
-        conn = self._conn()
+        conn, folder = self._conn(), root[0]
         known = json.loads(self.setting(f"marks:{root_id}", '{}'))
         place = os.path.join(folder, hvm.FOLDER)
 
@@ -1642,12 +1670,9 @@ class Library:
                 except ValueError:
                     damaged.append(path)
                     files.discard(name)
-            if theirs:
-                with conn:
-                    conn.execute("BEGIN IMMEDIATE")
-                    taken = self._put_marks(conn, theirs)
-                self.marks_in += len(taken)
-            mine = self.marks_of(uid, with_deleted=True)
+            with self._writing(root_id, root):          # else nothing would be `mine`, and written there
+                self.marks_in += len(self._put_marks(conn, theirs))
+                mine = self.marks_of(uid, with_deleted=True)
             if name not in files and all(m.get('deleted') for m in mine):
                 continue
             seen[name] = [state[0], [len(mine), sum(m['changed'] for m in mine)]]
@@ -1665,7 +1690,8 @@ class Library:
             for name, *_what in to_write:               # again the next time
                 del seen[name]
             if seen != known:
-                self.set_setting(f"marks:{root_id}", json.dumps(seen))
+                with self._writing(root_id, root):
+                    self.set_setting(f"marks:{root_id}", json.dumps(seen))
 
     # ── small settings ────────────────────────────────────────
     def setting(self, key, default=''):
@@ -1924,13 +1950,14 @@ class Library:
         of hv_collection.copy_studies or hv_anonymize.anonymize_studies, the
         latter with that of _carry_fields as 'carried' and 'held_back', and that
         of _carry_marks as 'marks' and also in 'held_back'."""
-        folder = self._collection_path(root_id)
+        folder, root = self._collection_path(root_id), self._root_now(root_id)
 
         def run(work, items, stop, long):
             how = dict(size=1, least=1, half=True) if long else dict(size=_ANON_BATCH)
             return _read_in_batches(items, get_executor, discard_executor, stop,
                                     work=work, settle=True, **how)
-        if self._anon_key(root_id) is None:
+        anonymous = self._anon_key(root_id) is not None
+        if not anonymous:
             res = hvc.copy_studies(folder, plans, lambda p: self.register_copy(root_id, p),
                                    is_cancelled, progress)
         else:
@@ -1945,6 +1972,9 @@ class Library:
                         res = go(stop_file)
             else:
                 res = go()
+        if self._root_now(root_id) != root:         # erased while the last file took its time
+            return res
+        if anonymous:
             res['carried'], res['held_back'] = self._carry_fields(root_id, folder, plans)
             res['marks'], held = self._carry_marks(root_id, folder, plans)
             res['held_back'] += held
@@ -2281,9 +2311,10 @@ class Library:
             hvc.set_manifest_aside(folder)
             man, digest = None, ''
         if man is None:
-            name, ctype, purpose = self._conn().execute(
-                "SELECT name, ctype, purpose FROM root WHERE id=?", (root_id,)).fetchone()
-            man = hvc.new_manifest(name, ctype or 'general', purpose)
+            row = self._conn().execute("SELECT name, ctype, purpose FROM root WHERE id=?", (root_id,)).fetchone()
+            if row is None:
+                raise _Gone
+            man = hvc.new_manifest(row[0], row[1] or 'general', row[2])
         return man, digest
 
     def sync_collection(self, root_id):
@@ -2292,8 +2323,9 @@ class Library:
         What someone else wrote there (another PC, the collection's life
         before it was listed here) is taken in first; then the file gets what
         this library knows.  It is only written when that differs.
-        A collection that cannot be reached catches up at its next scan."""
-        conn = self._conn()
+        A collection that cannot be reached catches up at its next scan.  One
+        that is taken off the list meanwhile is left as it is (_writing)."""
+        conn, root = self._conn(), self._root_now(root_id)
         try:
             folder = self._collection_path(root_id)
             if not os.path.isdir(folder):
@@ -2301,15 +2333,12 @@ class Library:
             with self._manifest_lock:
                 man, digest = self._load_or_replace(folder, root_id)
                 if digest and digest != self.setting(f"manifest:{root_id}"):
-                    self._take_in(root_id, man)
-                    # Also when the file cannot be written below: a tag removed
-                    # here must not come back at every scan.
-                    self._agree(root_id, man, digest)
+                    with self._writing(root_id, root):   # something may be typed here at this moment
+                        self._take_in(root_id, man)
+                        # Also when the file cannot be written below: a tag removed
+                        # here must not come back at every scan.
+                        self._agree(root_id, man, digest)
                 before = json.dumps(man, sort_keys=True)
-                man['name'], purpose = conn.execute(
-                    "SELECT name, purpose FROM root WHERE id=?", (root_id,)).fetchone()
-                if purpose:
-                    man['purpose'] = purpose
                 listed = dict(conn.execute(
                     "SELECT study_uid, subdir FROM study_root WHERE root_id=?", (root_id,)))
                 for uid, sub in listed.items():
@@ -2325,62 +2354,67 @@ class Library:
                     fields = self._fields(conn, root_id, uid)
                     if fields is not None:
                         hvc.fields_to_entry(entry, fields)
+                now = conn.execute(
+                    "SELECT path, added_at, name, purpose FROM root WHERE id=?", (root_id,)).fetchone()
+                if now is None or now[:2] != root:       # what was just read can be of another folder
+                    raise _Gone
+                man['name'] = now[2]
+                if now[3]:
+                    man['purpose'] = now[3]
                 for uid in [u for u in man['studies'] if u not in listed]:
                     sub = hvc.entry_dir(man['studies'][uid])
                     if not sub or not os.path.isdir(os.path.join(folder, sub)):
                         del man['studies'][uid]          # its copy is gone
                 try:
                     if not digest or json.dumps(man, sort_keys=True) != before:
-                        self._agree(root_id, man, hvc.save_manifest(folder, man))
+                        digest = hvc.save_manifest(folder, man)
+                        with self._writing(root_id, root):
+                            self._agree(root_id, man, digest)
                 finally:            # what others drew comes in also where nothing can be written
-                    self._sync_marks(root_id, folder, man['studies'])
+                    self._sync_marks(root_id, root, man['studies'])
             return True
         except (OSError, ValueError):
             return False
 
     def _agree(self, root_id, man, digest):
         """Remember collection.json as it is now: the next change to it, or
-        here, is told from what was the same on both sides."""
+        here, is told from what was the same on both sides.  In a transaction."""
         base = {'name': man.get('name'), 'purpose': hvc.purpose_of(man),
                 'studies': {uid: hvc.entry_to_user(e) for uid, e in man['studies'].items()
                             if hvc.has_user_part(e)},
                 'fields': {uid: hvc.fields_of(e) for uid, e in man['studies'].items()
                            if hvc.fields_of(e) is not None}}
-        conn = self._conn()
-        with conn:
-            conn.executemany("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", [
-                (f"manifest:{root_id}", digest),
-                (f"entries:{root_id}", json.dumps(base, ensure_ascii=False))])
+        self._conn().executemany("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", [
+            (f"manifest:{root_id}", digest),
+            (f"entries:{root_id}", json.dumps(base, ensure_ascii=False))])
 
     def _take_in(self, root_id, man):
-        """Bring in what was changed in collection.json since _agree."""
+        """Bring in what was changed in collection.json since _agree.  In a transaction."""
         base = json.loads(self.setting(f"entries:{root_id}", '{}'))
         known, known_fields = base.get('studies', {}), base.get('fields', {})
         conn = self._conn()
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")      # something may be typed here at this moment
-            for uid, entry in man['studies'].items():
-                theirs = hvc.fields_of(entry)
-                if theirs is not None:
-                    mine = self._fields(conn, root_id, uid) or {}
-                    new = hvc.merge_fields(known_fields.get(uid), mine, theirs)
-                    if new != mine:
-                        self._store_fields(conn, root_id, uid, new)
-                if not hvc.has_user_part(entry):
-                    continue
-                row = conn.execute("SELECT status, flagged, comment, tags, opened_at "
-                                   "FROM study_user WHERE study_uid=?", (uid,)).fetchone()
-                mine = row or hvc.NO_ENTRY
-                new = hvc.merge_user(known.get(uid), mine, hvc.entry_to_user(entry))
+        for uid, entry in man['studies'].items():
+            theirs = hvc.fields_of(entry)
+            if theirs is not None:
+                mine = self._fields(conn, root_id, uid) or {}
+                new = hvc.merge_fields(known_fields.get(uid), mine, theirs)
                 if new != mine:
-                    conn.execute("INSERT OR REPLACE INTO study_user(study_uid, status, flagged, "
-                                 "comment, tags, opened_at) VALUES(?, ?, ?, ?, ?, ?)", (uid,) + new)
-            name = str(man.get('name') or '').strip()
-            if name and name != base.get('name'):
-                conn.execute("UPDATE root SET name=? WHERE id=?", (name, root_id))
-            purpose = hvc.purpose_of(man)
-            if purpose and purpose != base.get('purpose'):
-                conn.execute("UPDATE root SET purpose=? WHERE id=?", (purpose, root_id))
+                    self._store_fields(conn, root_id, uid, new)
+            if not hvc.has_user_part(entry):
+                continue
+            row = conn.execute("SELECT status, flagged, comment, tags, opened_at "
+                               "FROM study_user WHERE study_uid=?", (uid,)).fetchone()
+            mine = row or hvc.NO_ENTRY
+            new = hvc.merge_user(known.get(uid), mine, hvc.entry_to_user(entry))
+            if new != mine:
+                conn.execute("INSERT OR REPLACE INTO study_user(study_uid, status, flagged, "
+                             "comment, tags, opened_at) VALUES(?, ?, ?, ?, ?, ?)", (uid,) + new)
+        name = str(man.get('name') or '').strip()
+        if name and name != base.get('name'):
+            conn.execute("UPDATE root SET name=? WHERE id=?", (name, root_id))
+        purpose = hvc.purpose_of(man)
+        if purpose and purpose != base.get('purpose'):
+            conn.execute("UPDATE root SET purpose=? WHERE id=?", (purpose, root_id))
 
     def trash_list(self, root_id, study_uid):
         """What to send to the recycle bin to take a study out of a collection:

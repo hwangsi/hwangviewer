@@ -141,6 +141,27 @@ class Copying(Case):
         res = self.add(col, [a1, b, a2], src)
         self.assertEqual((res['new'], res['old']), (1, 14))
 
+    def test_everything_is_erased_while_the_last_file_is_copied(self):
+        """What was entered and drawn is not brought back with the copy."""
+        a = self.study('a', series=((1, 'Axial', 2),))
+        src = self.scan()
+        research = self.lib.create_collection('mine', self.home, purpose='teaching')
+        self.lib.copy_into(research, [self.lib.copy_plan(research, a, src)])
+        self.lib.scan_root(research)
+        self.lib.set_fields(research, [a], {'diagnosis': 'HCC'})
+        sop = pydicom.dcmread(os.path.join(self.src, 'a', 'S001', 'IM0001.dcm')).SOPInstanceUID
+        self.lib.put_marks([hvm.new('text', a, sop, 0, points=[[1, 1]], text='here')])
+        col = self.lib.create_anonymous('HCC', self.home, 'HCC', purpose='teaching')
+        window = self.library('library.db')
+        for erased in (False, True):
+            plan = self.lib.copy_plan(col, a, research, fields_from=research)
+            res = self.lib.copy_into(col, [plan], progress=lambda done, total: (
+                window.wipe() if erased and done == total else None))
+            self.assertEqual((res['new'], res.get('carried'), res.get('marks')), (0, None, None) if erased else (2, 1, 1))
+        left = {table: window._conn().execute(f"SELECT * FROM {table}").fetchall()
+                for table in ('root', 'study_fields', 'mark', 'anon_mark', 'meta')}
+        self.assertEqual(left, {**dict.fromkeys(left, []), 'meta': [('schema_version', '3')]})
+
     def test_dates_removed(self):
         a = self.study('a')
         src = self.scan()
