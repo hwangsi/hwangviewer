@@ -734,9 +734,9 @@ def _same_patient(a, b):
 
 
 def _people(records, listed):
-    """-> [(name, ID)] of the patients whose files a study has, the `listed` one
-    first, or [] if they may all be one patient's.  records: file.patient of
-    the files.
+    """-> [(name, ID)] of the patients whose files a study has besides those of
+    the `listed` one, or [] if they may all be one patient's.  records:
+    file.patient of the files.
 
     A name that is only written in another way is not another patient: that is
     common in hospitals, and nobody would look at the mark any more."""
@@ -758,13 +758,17 @@ def _people(records, listed):
         return name_a.isascii() == name_b.isascii() and not set(words[0]) & set(words[1]) and not (
             ''.join(words[0]) in ''.join(words[1]) or ''.join(words[1]) in ''.join(words[0]))
 
-    found = []
+    found, first = [], (known(listed[1]).lstrip('0'), known(listed[0]), '')
     for pid, name, born in sorted(map(json.loads, records), key=lambda r: (-sum(map(bool, r)), r)):
         who = known(pid).lstrip('0'), known(name), born
+        if (name, pid) == listed and not first[2]:
+            first = who
         if all(another(who, other) for other, _shown in found):
             found.append((who, (name, pid)))
-    shown = sorted((shown for _who, shown in found), key=lambda shown: shown != listed)
-    return shown if len(shown) > 1 else []
+    if len(found) < 2:
+        return []
+    others = [shown for who, shown in found if another(who, first)]
+    return others or [shown for _who, shown in found]          # nothing is known of the one listed
 
 
 class _Progress:
@@ -1200,7 +1204,7 @@ class Library:
         folder below that root which holds the study's files ('' = the root
         itself, '/'-separated); fields maps a collection's id to what was
         entered for the study there, {field: text}; marks: see mark_counts;
-        patients: whose files are mixed up in it, see _people."""
+        patients: the others whose files are mixed up in it, see _people."""
         conn = self._conn()
         locations, subdirs, fields, patients, marks = {}, {}, {}, {}, self.mark_counts()
         for rid, uid, data in conn.execute("SELECT root_id, study_uid, data FROM study_fields"):

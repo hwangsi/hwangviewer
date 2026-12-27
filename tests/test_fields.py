@@ -31,7 +31,7 @@ except ImportError:
     HAVE_QT = False
 import hv_collection as hvc                         # noqa: E402
 from hv_library import Library                      # noqa: E402
-from make_dicom import write_study                  # noqa: E402
+from make_dicom import write_file, write_study      # noqa: E402
 
 
 class MergeTests(unittest.TestCase):
@@ -579,6 +579,38 @@ class FieldsPageTests(unittest.TestCase):
         self.show(None)
         self.assertEqual((page._side.width(), page.detail.width()),
                          (270, max(370, page.detail.minimumSizeHint().width())))
+
+    def test_nor_for_a_study_with_files_of_several_patients(self):
+        """There is one line more in its details."""
+        mixed, plain = self.uids[:2]
+        write_file(os.path.join(self.data, 'Ahn', 'other.dcm'), study_uid=mixed, series_uid='1.2.3',
+                   patient_name='Dan', patient_id='P9')
+        self.page.rescan()
+        self.wait()
+        views = [None, *(self.make(p) for p in ('teaching', 'research'))]
+        page = self.page
+        win = QMainWindow()
+        win.setCentralWidget(page)
+        win.show()
+        self.addCleanup(win.close)
+        self.addCleanup(page.setParent, None)
+        for hiding in (False, True):
+            page.hide_diagnoses(hiding)
+            for rid in views:
+                with self.subTest(hiding=hiding, view=views.index(rid)):
+                    self.show(rid)
+                    self.select(plain)
+                    win.resize(win.width(), 100)
+                    self.pump(0.1)
+                    least, below = win.height(), page.detail.height()
+                    self.select(mixed)
+                    self.pump(0.1)
+                    self.assertTrue(page.d_mixed.isVisible())
+                    self.assertEqual((win.height(), page.detail.height()), (least, below))
+                    self.assertGreaterEqual(page.detail.height(), page.detail.minimumSizeHint().height())
+                    self.select(plain)
+                    self.pump(0.1)
+                    self.assertEqual((win.height(), page.detail.height()), (least, below))
 
     def test_typing_is_saved_for_the_study_it_was_typed_for(self):
         rid, other = self.make('teaching'), self.make('teaching', name='other')

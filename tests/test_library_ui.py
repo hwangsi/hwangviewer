@@ -761,8 +761,7 @@ class LibraryPageTests(unittest.TestCase):
         warn = self.page.d_mixed
         self.select(one)
         self.assertTrue(warn.isVisible())
-        self.assertIn('ONE (1)', warn.text())
-        self.assertIn('TWO (2)', warn.text())
+        self.assertEqual(warn._full, 'Also files of: TWO (2)')          # ONE is right above
         self.assertEqual(self.page.minimumSizeHint(), size)
         self.select(self.kim)
         self.assertFalse(warn.isVisible())

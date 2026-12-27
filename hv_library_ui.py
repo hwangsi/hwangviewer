@@ -75,7 +75,8 @@ _FIELD_COLS = {
 _COL_FIELDS = dict(enumerate((f for cols in _FIELD_COLS.values() for f in cols), len(_COL_KEYS)))
 _COL_KEYS += tuple(f'lib_f_{f}' for f in _COL_FIELDS.values())
 _DETAIL_WIDTH = 370         # where it stands below the list
-_MEMO_HEIGHT = 64           # at least
+_MEMO_HEIGHT = 64           # at least; and always the other in a research or teaching collection
+_MEMO_HEIGHT_TYPED = 72
 # Width that the values of the other columns take.  Wider where the title is.
 _WIDTHS = {C_STATUS: 58, C_PATIENT: 166, C_ID: 112, C_SEXAGE: 78, C_DATE: 102, C_MOD: 72,
            C_COUNTS: 108, **{c: cols[f] for c, f in _COL_FIELDS.items()
@@ -172,9 +173,9 @@ STRINGS = {
         'lib_indexing':       "색인 중입니다…",
         'lib_no_selection':   "검사를 선택하면 시리즈와 정보가 표시됩니다",
         'lib_n_selected':     "{n}개 검사 선택됨",
-        'lib_mixed':          "여러 환자의 파일이 섞임: {who}",
+        'lib_mixed':          "다른 환자의 파일이 섞임: {who}",
         'lib_mixed_n':        "여러 환자의 파일이 섞인 검사: {n}건",
-        'lib_mixed_tip':      "환자 이름이나 ID가 다른 파일이 섞여 있습니다 (Study UID가 같음).\n익명화 사본에서는 모두 한 번호가 됩니다.",
+        'lib_mixed_tip':      "환자 이름이나 ID가 다른 파일이 섞여 있습니다 (Study UID가 같음).\n익명화 사본에서는 모두 한 번호가 됩니다.\nUID와 영상 번호가 모두 같은 영상은 한 환자의 것만 열리고 복사됩니다.",
         'lib_n_images':       "{n}장",
         'lib_msg_added':      "폴더를 추가했습니다: {name}",
         'lib_msg_exists':     "이미 등록된 폴더입니다: {name}",
@@ -492,9 +493,9 @@ STRINGS = {
         'lib_indexing':       "Indexing…",
         'lib_no_selection':   "Select a study to see its series and details",
         'lib_n_selected':     "{n} studies selected",
-        'lib_mixed':          "Files of several patients: {who}",
+        'lib_mixed':          "Also files of: {who}",
         'lib_mixed_n':        "Studies with files of several patients: {n}",
-        'lib_mixed_tip':      "Files with different patient names or IDs are mixed here (same Study UID).\nDe-identified copies would give them all one number.",
+        'lib_mixed_tip':      "Files with different patient names or IDs are mixed here (same Study UID).\nDe-identified copies would give them all one number.\nOf images whose UIDs and number are all the same, only one patient's is opened and copied.",
         'lib_n_images':       "{n} images",
         'lib_msg_added':      "Folder added: {name}",
         'lib_msg_exists':     "Folder is already in the list: {name}",
@@ -812,9 +813,9 @@ STRINGS = {
         'lib_indexing':       "Indexando…",
         'lib_no_selection':   "Seleccione un estudio para ver sus series y detalles",
         'lib_n_selected':     "{n} estudios seleccionados",
-        'lib_mixed':          "Archivos de varios pacientes: {who}",
+        'lib_mixed':          "También hay archivos de: {who}",
         'lib_mixed_n':        "Estudios con archivos de varios pacientes: {n}",
-        'lib_mixed_tip':      "Hay archivos con nombres o ID de paciente distintos (mismo Study UID).\nEn las copias anonimizadas todos tendrían un solo número.",
+        'lib_mixed_tip':      "Hay archivos con nombres o ID de paciente distintos (mismo Study UID).\nEn las copias anonimizadas todos tendrían un solo número.\nDe las imágenes con todos los UID y el número iguales, solo se abre y se copia la de un paciente.",
         'lib_n_images':       "{n} imágenes",
         'lib_msg_added':      "Carpeta añadida: {name}",
         'lib_msg_exists':     "La carpeta ya está en la lista: {name}",
@@ -1132,9 +1133,9 @@ STRINGS = {
         'lib_indexing':       "インデックス作成中…",
         'lib_no_selection':   "検査を選択するとシリーズと情報が表示されます",
         'lib_n_selected':     "{n} 件の検査を選択中",
-        'lib_mixed':          "複数の患者のファイルが混在: {who}",
+        'lib_mixed':          "他の患者のファイルが混在: {who}",
         'lib_mixed_n':        "複数の患者のファイルが混在する検査: {n} 件",
-        'lib_mixed_tip':      "患者名またはIDが異なるファイルが混在しています（Study UIDが同じ）。\n匿名化コピーではすべて同じ番号になります。",
+        'lib_mixed_tip':      "患者名またはIDが異なるファイルが混在しています（Study UIDが同じ）。\n匿名化コピーではすべて同じ番号になります。\nUIDと画像番号がすべて同じ画像は、1人の患者のものだけが開かれ、コピーされます。",
         'lib_n_images':       "{n} 枚",
         'lib_msg_added':      "フォルダを追加しました: {name}",
         'lib_msg_exists':     "すでに登録されているフォルダです: {name}",
@@ -1452,9 +1453,9 @@ STRINGS = {
         'lib_indexing':       "正在建立索引…",
         'lib_no_selection':   "选择检查后显示其序列和信息",
         'lib_n_selected':     "已选择 {n} 个检查",
-        'lib_mixed':          "混有多名患者的文件：{who}",
+        'lib_mixed':          "混有其他患者的文件：{who}",
         'lib_mixed_n':        "混有多名患者文件的检查：{n} 个",
-        'lib_mixed_tip':      "混有患者姓名或 ID 不同的文件（Study UID 相同）。\n在匿名副本中它们会得到同一个编号。",
+        'lib_mixed_tip':      "混有患者姓名或 ID 不同的文件（Study UID 相同）。\n在匿名副本中它们会得到同一个编号。\nUID 和图像编号全部相同的图像，只会打开和复制其中一名患者的。",
         'lib_n_images':       "{n} 张",
         'lib_msg_added':      "已添加文件夹: {name}",
         'lib_msg_exists':     "该文件夹已在列表中: {name}",
@@ -1911,7 +1912,7 @@ def _warning_pixmap():
 
 
 def _mixed_text(tr, row):
-    """What is said of a study with files of several patients."""
+    """What is said of a study that has files of other patients as well."""
     who = [f'{name or "—"} ({pid})' if pid else name or '—' for name, pid in row['patients']]
     return tr('lib_mixed').format(who=', '.join(who[:4]) + (f' +{len(who) - 4}' if who[4:] else ''))
 
@@ -3895,8 +3896,7 @@ class LibraryPage(QWidget):
             self.table.sortByColumn(C_DATE, Qt.SortOrder.DescendingOrder)
         for w in (self.l_loc, self.d_loc):
             w.setVisible(not purpose)
-        self.memo.setMinimumHeight(72 if purpose else 64)
-        self.memo.setMaximumHeight(72 if purpose else 16777215)      # no limit
+        self._fit_memo(not self.d_mixed.isHidden())
         self.detail.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed if purpose
                                   else QSizePolicy.Policy.Preferred)
         if purpose:
@@ -3908,6 +3908,19 @@ class LibraryPage(QWidget):
         self._cover()
         self._fit_columns()
         self.right.setVisible(bool(purpose))
+
+    def _fit_memo(self, mixed):
+        """Show or hide the line that names other patients.  It takes its height
+        from the memo, or has it reserved where there is none: the window must
+        not grow for it."""
+        policy = self.d_mixed.sizePolicy()
+        policy.setRetainSizeWhenHidden(self._covers())
+        self.d_mixed.setSizePolicy(policy)
+        line = self.d_mixed.sizeHint().height() + self.detail.layout().verticalSpacing() if mixed else 0
+        typed = bool(self._arranged[0])
+        self.memo.setMinimumHeight((_MEMO_HEIGHT_TYPED if typed else _MEMO_HEIGHT) - line)
+        self.memo.setMaximumHeight(_MEMO_HEIGHT_TYPED - line if typed else 16777215)        # no limit
+        self.d_mixed.setVisible(mixed)      # last: Qt fits the window to it at once
 
     # hiding the diagnoses of teaching cases
     def hides_diagnosis(self, key):
@@ -4298,9 +4311,7 @@ class LibraryPage(QWidget):
         mixed = [r for r in rows if r['patients']]
         self.d_mixed.setText('' if not mixed else _mixed_text(self._tr, mixed[0]) if len(rows) == 1
                              else self._tr('lib_mixed_n').format(n=len(mixed)))
-        self.d_mixed.setVisible(bool(mixed))
-        line = self.d_mixed.sizeHint().height() + self.detail.layout().verticalSpacing() if mixed else 0
-        self.memo.setMinimumHeight(_MEMO_HEIGHT - line)         # the window must not grow for it
+        self._fit_memo(bool(mixed))
         self.fields.show_btn.setEnabled(len(rows) == 1)
         self._show_fields(rows)
         self._filling = True

@@ -239,6 +239,9 @@ class ScanTests(LibraryCase):
         """The study UID is the same as well: one study, and the list says so."""
         uid = generate_uid()
 
+        def study():
+            return self.by_uid()[uid]
+
         def write(name, pid, folder, k, **tags):
             write_file(os.path.join(self.data, folder, f'{k}.dcm'), study_uid=uid, series_uid='1.2.3',
                        instance_number=k, patient_name=name, patient_id=pid, **tags)
@@ -249,9 +252,9 @@ class ScanTests(LibraryCase):
         write('ONE', '1', 'a', 2)
         write('TWO', '2', 'a', 3)
         self.lib.scan_root(rid)
-        study = self.by_uid()[uid]
-        self.assertEqual(sorted(study['patients']), [('ONE', '1'), ('TWO', '2')])
-        self.assertEqual(study['patients'][0], (study['patient_name'], study['patient_id']))
+        self.assertEqual({(study()['patient_name'], study()['patient_id']), *study()['patients']},
+                         {('ONE', '1'), ('TWO', '2')})
+        self.assertEqual(len(study()['patients']), 1)                         # the one that is not listed
         os.remove(os.path.join(self.data, 'a', '3.dcm'))                    # gone: one patient again
         self.lib.scan_root(rid)
         self.assertEqual(self.by_uid()[uid]['patients'], [])
@@ -259,12 +262,12 @@ class ScanTests(LibraryCase):
         self.data, first = elsewhere, self.data
         write('THREE', '3', 'b', 1)
         self.lib.scan_root(self.add(elsewhere))
-        self.assertEqual({pid for _name, pid in self.by_uid()[uid]['patients']}, {'1', '3'})
+        self.assertEqual({study()['patient_id'], study()['patients'][0][1]}, {'1', '3'})
         exported = self.lib.export_to(os.path.join(self.tmp, 'out', 'library.db'))
         mine = Library(os.path.join(self.tmp, 'pc2', 'library.db'))
         self.addCleanup(mine.close)
         mine.import_from(exported)
-        self.assertEqual({pid for _name, pid in mine.studies()[0]['patients']}, {'1', '3'})
+        self.assertEqual((mine.studies()[0]['patients'], len(study()['patients'])), (study()['patients'], 1))
         self.lib.remove_root(rid)
         self.assertEqual(self.by_uid()[uid]['patients'], [])
         self.assertTrue(os.path.isdir(first))
@@ -295,7 +298,15 @@ class ScanTests(LibraryCase):
                 self.assertFalse(same(a, b))
         people = hv_library._people({json.dumps(p) for p in (
             ('', '', ''), ('1', 'ONE', ''), ('1', 'ONE X', ''), ('2', 'TWO', ''), ('3', 'THREE', ''))}, ('TWO', '2'))
-        self.assertEqual((people[0], len(people)), (('TWO', '2'), 3))
+        self.assertEqual(sorted(people), [('ONE', '1'), ('THREE', '3')])   # besides the one that is listed
+        for listed, others in ((('ONE', '1'), [('TWO', '2')]),                # written otherwise
+                               (('', ''), [('ONE', '1'), ('TWO', '2')]),    # nothing is known of that one
+                               (('GONE', '7'), [('ONE', '1'), ('TWO', '2')])):
+            with self.subTest(listed=listed):
+                self.assertEqual(sorted(hv_library._people({json.dumps(p) for p in (
+                    ('1', 'ONE', ''), ('1', 'ONE X', ''), ('2', 'TWO', ''), ('', '', ''))}, listed)), others)
+        self.assertEqual(hv_library._people({json.dumps(p) for p in (
+            ('1', '홍길동', '19700101'), ('1', 'HONG GILDONG', '19800101'))}, ('홍길동', '1')), [('HONG GILDONG', '1')])
 
     def test_images_of_a_study_that_all_have_the_same_uid(self):
         """Taken for copies of one image, only the first was opened."""
