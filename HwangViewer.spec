@@ -9,14 +9,39 @@
 #              -> dist\HwangViewer\HwangViewer.exe (starts faster: nothing is
 #                 unpacked to %TEMP% on each launch; ship the whole folder)
 #
+# Editions: the clinical one unless HWANG_EDITION=research, which adds the
+# package research/ and is called HwangViewer-Research.  Same source, same
+# version number (docs/ROADMAP.md, section 2).
+#
 import os
 import re
 import sys
 
 ONEDIR = os.environ.get('HWANG_BUILD_MODE', '').strip().lower() == 'onedir'
+EDITION = os.environ.get('HWANG_EDITION', '').strip().lower() or 'clinical'
+if EDITION not in ('clinical', 'research'):
+    raise SystemExit(f"HWANG_EDITION is 'clinical' or 'research', not {EDITION!r}")
+RESEARCH = EDITION == 'research'
+NAME = 'HwangViewer-Research' if RESEARCH else 'HwangViewer'
+
+
+def _modules(package):
+    """All of a package of ours: it is imported by name, while the program runs,
+    where the analysis does not see it."""
+    top = os.path.join(SPECPATH, package)
+    if not os.path.isfile(os.path.join(top, '__init__.py')):
+        raise SystemExit(f"The research edition needs the package {top}")
+    found = []
+    for folder, subfolders, files in os.walk(top):
+        subfolders[:] = sorted(d for d in subfolders if os.path.isfile(os.path.join(folder, d, '__init__.py')))
+        at = os.path.relpath(folder, SPECPATH).split(os.sep)
+        found += ['.'.join(at + ([] if f == '__init__.py' else [f[:-3]])) for f in sorted(files) if f.endswith('.py')]
+    return found
+
 
 # Single source of truth for the version: APP_VERSION in dicom_viewer.py
-_src = open(os.path.join(SPECPATH, 'dicom_viewer.py'), encoding='utf-8').read()
+with open(os.path.join(SPECPATH, 'dicom_viewer.py'), encoding='utf-8') as _f:
+    _src = _f.read()
 VERSION = re.search(r'^APP_VERSION\s*=\s*["\']([0-9.]+)["\']', _src, re.M).group(1)
 
 block_cipher = None
@@ -36,7 +61,7 @@ a = Analysis(
         'libjpeg',
         'openjpeg',
         'numpy',
-    ],
+    ] + (_modules('research') if RESEARCH else []),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -48,7 +73,17 @@ a = Analysis(
         'PIL',
         'PySide6',
         'PyQt5',
-    ],
+        # No edition runs a model itself: that is for a server.
+        'torch',
+        'onnxruntime',
+        'tensorflow',
+    ] + ([] if RESEARCH else [
+        # Not in the clinical edition, though they may be here for the other one.
+        'research',
+        'anthropic',
+        'openai',
+        'httpx',
+    ]),
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
@@ -89,11 +124,12 @@ if sys.platform == 'win32':
         kids=[
             StringFileInfo([StringTable('040904B0', [
                 StringStruct('CompanyName', 'Sungil Hwang'),
-                StringStruct('FileDescription', 'Hwang Viewer for Radiologic Presentation'),
+                StringStruct('FileDescription', 'Hwang Viewer for Radiologic Presentation'
+                             + (' (Research)' if RESEARCH else '')),
                 StringStruct('FileVersion', VERSION),
-                StringStruct('InternalName', 'HwangViewer'),
+                StringStruct('InternalName', NAME),
                 StringStruct('LegalCopyright', '(c) 2026 Sungil Hwang. Apache License 2.0'),
-                StringStruct('OriginalFilename', 'HwangViewer.exe'),
+                StringStruct('OriginalFilename', NAME + '.exe'),
                 StringStruct('ProductName', 'Hwang Viewer'),
                 StringStruct('ProductVersion', VERSION),
             ])]),
@@ -104,7 +140,7 @@ if sys.platform == 'win32':
 # UPX stays off: UPX-packed Qt DLLs are a common antivirus false positive and
 # have to be unpacked again on every launch.
 _exe_common = dict(
-    name='HwangViewer',
+    name=NAME,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -134,7 +170,7 @@ if ONEDIR:
         strip=False,
         upx=False,
         upx_exclude=[],
-        name='HwangViewer',
+        name=NAME,
     )
 else:
     exe = EXE(
