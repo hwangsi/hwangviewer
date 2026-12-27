@@ -38,7 +38,7 @@ from PyQt6.QtWidgets import (
     QListWidget, QListWidgetItem, QListView, QPlainTextEdit, QSplitter,
     QStackedWidget, QButtonGroup, QMenu, QFileDialog, QMessageBox,
     QInputDialog, QFrame, QSizePolicy, QGridLayout, QDialog, QDialogButtonBox,
-    QComboBox, QScrollArea, QProgressBar, QStyle, QStyleOptionHeader,
+    QCheckBox, QComboBox, QScrollArea, QProgressBar, QStyle, QStyleOptionHeader,
 )
 
 from hv_dicom import _thumbnail
@@ -190,6 +190,7 @@ STRINGS = {
         'lib_msg_offline':    "드라이브가 연결되어 있지 않아 열 수 없습니다: {name}",
         'lib_msg_open_many':  "한 번에 {n}개까지 엽니다. 나머지는 열지 않았습니다.",
         'lib_msg_scan_done':  "색인 완료: {name}  —  새 파일 {added}개, 없어진 파일 {removed}개",
+        'lib_msg_unopened':   "열지 못한 파일 {n}개는 다음 스캔에서 다시 읽습니다.",
         'lib_msg_root_offline': "폴더를 찾을 수 없습니다 (오프라인): {name}",
         'lib_status_hint':    "W: 뷰어로 전환  |  Enter·더블클릭: 열기  |  Esc: 검색 지우기",
         'lib_collections':    "컬렉션",
@@ -393,6 +394,7 @@ STRINGS = {
         'lib_ex_space':      "디스크 공간이 부족해 내보내기를 마치지 못했습니다.\n\n필요한 공간 {need}, 남은 공간 {free}",
         'lib_ex_error':      "저장 위치에 쓸 수 없어 내보내기를 멈췄습니다: {error}",
         'lib_ex_failed':     "파일 {failed}개는 읽지 못해 빠졌습니다. 원본 드라이브를 확인하세요.",
+        'lib_ex_step':       "내보내기는 끝났지만 추가 단계는 마치지 못했습니다: {names}",
         'lib_ex_nothing':    "내보낼 수 있는 영상이 없습니다.",
         'lib_ex_quit':       "검사를 내보내는 중입니다. 지금 끄면 내보내기가 중지됩니다. 그래도 끌까요?",
         'lib_ex_left_title': "내보내지 않은 영상",
@@ -513,6 +515,7 @@ STRINGS = {
         'lib_msg_offline':    "Cannot open: the drive is not connected ({name})",
         'lib_msg_open_many':  "Opened {n} studies; the rest of the selection was left closed.",
         'lib_msg_scan_done':  "Indexed {name}  —  {added} new files, {removed} gone",
+        'lib_msg_unopened':   "Files that could not be opened: {n}. The next scan reads them again.",
         'lib_msg_root_offline': "Folder not found (offline): {name}",
         'lib_status_hint':    "W: switch to the viewer  |  Enter / double-click: open  |  Esc: clear search",
         'lib_collections':    "Collections",
@@ -716,6 +719,7 @@ STRINGS = {
         'lib_ex_space':      "There is not enough disk space to finish the export.\n\nNeeded {need}, free {free}",
         'lib_ex_error':      "The export stopped: that place cannot be written to ({error})",
         'lib_ex_failed':     "{failed} file(s) could not be read and are missing. Check the drive they are on.",
+        'lib_ex_step':       "The export is complete, but this additional step could not be finished: {names}",
         'lib_ex_nothing':    "There was no image that could be exported.",
         'lib_ex_quit':       "Studies are being exported. Closing the program now stops that. Close it anyway?",
         'lib_ex_left_title': "Images not exported",
@@ -836,6 +840,7 @@ STRINGS = {
         'lib_msg_offline':    "No se puede abrir: la unidad no está conectada ({name})",
         'lib_msg_open_many':  "Se abrieron {n} estudios; el resto de la selección no se abrió.",
         'lib_msg_scan_done':  "Indexado {name}  —  {added} archivos nuevos, {removed} eliminados",
+        'lib_msg_unopened':   "Archivos que no se pudieron abrir: {n}. El próximo escaneo los leerá de nuevo.",
         'lib_msg_root_offline': "Carpeta no encontrada (sin conexión): {name}",
         'lib_status_hint':    "W: cambiar al visor  |  Enter / doble clic: abrir  |  Esc: borrar búsqueda",
         'lib_collections':    "Colecciones",
@@ -1039,6 +1044,7 @@ STRINGS = {
         'lib_ex_space':      "No hay espacio suficiente en el disco para terminar la exportación.\n\nNecesario {need}, libre {free}",
         'lib_ex_error':      "La exportación se detuvo: no se puede escribir en esa ubicación ({error})",
         'lib_ex_failed':     "Archivos que no se pudieron leer y faltan: {failed}. Compruebe la unidad de origen.",
+        'lib_ex_step':       "La exportación ha terminado, pero no se pudo completar este paso adicional: {names}",
         'lib_ex_nothing':    "No había ninguna imagen que se pudiera exportar.",
         'lib_ex_quit':       "Se están exportando estudios. Si cierra el programa ahora, se detendrá. ¿Cerrarlo de todos modos?",
         'lib_ex_left_title': "Imágenes no exportadas",
@@ -1159,6 +1165,7 @@ STRINGS = {
         'lib_msg_offline':    "ドライブが接続されていないため開けません: {name}",
         'lib_msg_open_many':  "一度に開けるのは {n} 件までです。残りは開いていません。",
         'lib_msg_scan_done':  "インデックス完了: {name}  —  新規 {added} 件、削除 {removed} 件",
+        'lib_msg_unopened':   "開けなかったファイル {n} 件は次のスキャンで読み直します。",
         'lib_msg_root_offline': "フォルダが見つかりません（オフライン）: {name}",
         'lib_status_hint':    "W: ビューアに切り替え  |  Enter・ダブルクリック: 開く  |  Esc: 検索をクリア",
         'lib_collections':    "コレクション",
@@ -1362,6 +1369,7 @@ STRINGS = {
         'lib_ex_space':      "ディスクの空き容量が足りないため、書き出しを完了できませんでした。\n\n必要 {need}、空き {free}",
         'lib_ex_error':      "保存場所に書き込めないため、書き出しを中止しました: {error}",
         'lib_ex_failed':     "{failed} 個のファイルは読み取れず、含まれていません。元のドライブを確認してください。",
+        'lib_ex_step':       "エクスポートは完了しましたが、次の追加処理は完了できませんでした：{names}",
         'lib_ex_nothing':    "書き出せる画像がありませんでした。",
         'lib_ex_quit':       "検査を書き出しています。今終了すると書き出しは中止されます。終了しますか？",
         'lib_ex_left_title': "書き出さなかった画像",
@@ -1482,6 +1490,7 @@ STRINGS = {
         'lib_msg_offline':    "无法打开：驱动器未连接（{name}）",
         'lib_msg_open_many':  "一次最多打开 {n} 个检查，其余未打开。",
         'lib_msg_scan_done':  "索引完成: {name}  —  新增 {added} 个文件，移除 {removed} 个",
+        'lib_msg_unopened':   "有 {n} 个文件无法打开，下次扫描时会重新读取。",
         'lib_msg_root_offline': "找不到文件夹（离线）: {name}",
         'lib_status_hint':    "W: 切换到查看器  |  Enter / 双击: 打开  |  Esc: 清除搜索",
         'lib_collections':    "合集",
@@ -1685,6 +1694,7 @@ STRINGS = {
         'lib_ex_space':      "磁盘空间不足，无法完成导出。\n\n需要 {need}，剩余 {free}",
         'lib_ex_error':      "无法写入保存位置，导出已停止: {error}",
         'lib_ex_failed':     "有 {failed} 个文件无法读取，未包含在内。请检查源驱动器。",
+        'lib_ex_step':       "导出已完成，但以下附加步骤未能完成：{names}",
         'lib_ex_nothing':    "没有可以导出的图像。",
         'lib_ex_quit':       "正在导出检查。现在关闭程序将停止导出。仍要关闭吗？",
         'lib_ex_left_title': "未导出的图像",
@@ -2096,11 +2106,25 @@ class CollectionCopier(QObject):
                   partial(self.progress.emit, root_id),
                   lambda res: self.job_done.emit(root_id, {**res, 'before': before}))
 
-    def export(self, kind, folder, plans):
-        """Write studies to a folder; plans from Library.export_plan()."""
-        about = {'kind': kind, 'folder': folder, 'skipped': []}
-        self._add('export', {plan['source'] for plan in plans},
-                  lambda *how: self._library.export_studies(kind, folder, plans, *how),
+    def export(self, kind, folder, plans, steps=()):
+        """Write studies to a folder; plans from Library.export_plan().
+        steps: [(name, run, failed)]: run(kind, folder, plans, is_cancelled) when all
+        is written, failed(exc) if that raises something.  The names of those that
+        did are in the result."""
+        about = {'kind': kind, 'folder': folder, 'skipped': [], 'unfinished': []}
+
+        def work(is_cancelled, *how):
+            res = self._library.export_studies(kind, folder, plans, is_cancelled, *how)
+            unfinished = []
+            if res['new'] and not (res['error'] or res['cancelled']):
+                for name, run, failed in steps:
+                    try:
+                        run(kind, folder, plans, is_cancelled)
+                    except Exception as exc:
+                        failed(exc)
+                        unfinished.append(name)
+            return {**res, 'unfinished': unfinished}
+        self._add('export', {plan['source'] for plan in plans}, work,
                   self.exporting.emit, lambda res: self.exported.emit({**about, **res}))
 
     def _add(self, *job):
@@ -3036,12 +3060,13 @@ class _NewCollectionDialog(_FormDialog):
 class _ExportDialog(_FormDialog):
     """Which series of some studies to write where, and as what.
     names: whether they say who the patients are.
+    steps: LibraryPage.export_steps.
     missing: how many studies that were chosen cannot be had.
     name_for(kind, home) -> a name for the folder, for when none is typed.
     inside(folder) -> whether it is in a collection.
-    go(kind, folder, plans) is called at the end."""
+    go(kind, folder, plans, steps) is called at the end."""
 
-    def __init__(self, tr, plans, home, kind, names, missing, name_for, inside, go, parent=None):
+    def __init__(self, tr, plans, home, kind, names, missing, name_for, inside, go, parent=None, steps=()):
         super().__init__(tr, tr('lib_ex_title'), home, parent)
         self._plans, self._names, self._name_for = plans, names, name_for
         self._missing = missing
@@ -3071,8 +3096,17 @@ class _ExportDialog(_FormDialog):
         grid.addWidget(QLabel(tr('lib_ex_folder')), 5, 0)
         grid.addWidget(self.name, 5, 1, 1, 2)
         self.about_names = self._add_text(6)
-        self.problem = self._add_text(7, color='#e8a23c')
-        self._add_buttons(8, tr('lib_ex_go'))
+        self.steps = []                           # [(box, step)]
+        boxes = QVBoxLayout()
+        for step in steps:
+            box = QCheckBox(step[0].text())
+            box.setChecked(step[0].isChecked())
+            boxes.addWidget(box)
+            self.steps.append((box, step))
+        if self.steps:
+            grid.addLayout(boxes, 7, 1, 1, 2)
+        self.problem = self._add_text(8, color='#e8a23c')
+        self._add_buttons(9, tr('lib_ex_go'))
         self.only.textChanged.connect(self._check)
         self.name.textEdited.connect(self._on_name)
         self.kinds[hve.DICOM].toggled.connect(self._check)
@@ -3126,7 +3160,10 @@ class _ExportDialog(_FormDialog):
         self._check()                             # the disk may have changed
         if self.ok.isEnabled():
             super().accept()
-            self._go(self.kind(), self.folder(), self._chosen)
+            for box, step in self.steps:
+                step[0].setChecked(box.isChecked())
+            self._go(self.kind(), self.folder(), self._chosen,
+                     [step for box, step in self.steps if box.isChecked()])
 
 
 class _LeftOutDialog(QDialog):
@@ -3272,6 +3309,9 @@ class LibraryPage(QWidget):
         self.copier.job_done.connect(self._on_copied)
         self.copier.exporting.connect(self._on_export_progress)
         self.copier.exported.connect(self._on_exported)
+        # Of other modules (hv_extend.Host):
+        self.study_actions = []            # [(QAction, run(study UIDs, root or None), wanted(root))]
+        self.export_steps = []             # [(QAction, run, failed)], see CollectionCopier.export
         self._scan_text = self._copy_text = ''
         self._after_copy = set()           # collections whose next scan only follows a copy
         self._trash = _to_recycle_bin
@@ -4859,8 +4899,15 @@ class LibraryPage(QWidget):
         a_measured.setEnabled(any(r['marks'][1] for r in self._selected_rows()))
         a_reveal = menu.addAction(tr('lib_reveal'))
         a_reveal.setEnabled(row['online'])
+        added = self._added_actions(menu, self._viewed_root(), a_export.isEnabled())
         chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
         if chosen is None:
+            return
+        if chosen in added:
+            uids = self._selected_uids()
+            self._flush_edits()                 # what was just typed goes along
+            if self._certain(uids) and (uids := self._still_here(uids)):
+                added[chosen](uids, self._roots.get(self._viewed_root()))
             return
         if chosen in targets:
             uids = self._selected_uids()
@@ -4886,6 +4933,16 @@ class LibraryPage(QWidget):
             self.measurements_dialog(self._selected_uids(), self._viewed_collection())
         elif chosen is a_reveal:
             self._reveal_current()
+
+    def _added_actions(self, menu, root_id, usable):
+        """Put what other modules offer for studies into a menu -> {QAction: run}"""
+        root = self._roots.get(root_id)
+        added = {action: run for action, run, wanted in self.study_actions
+                 if wanted(root)} if usable else {}
+        if added:
+            menu.addSeparator()
+            menu.addActions(list(added))
+        return added
 
     def _series_menu(self, pos):
         item = self.series.itemAt(pos)
@@ -5234,18 +5291,18 @@ class LibraryPage(QWidget):
                 os.path.normcase(folder) == os.path.normcase(root['path'])
                 or _is_inside(folder, root['path'])) for rid, root in self._roots.items())
 
-        def go(kind, folder, plans):
+        def go(kind, folder, plans, steps):
             self._library.set_setting('export_home', dlg.home)
             self._library.set_setting('export_kind', kind)
-            self.export_studies(kind, folder, plans)
+            self.export_studies(kind, folder, plans, steps)
         dlg = _ExportDialog(tr, plans, home, self._library.setting('export_kind') or hve.DICOM,
                             not all(self._is_anonymous(p['source']) for p in plans),
-                            len(uids) - len(plans), name_for, inside, go, self)
+                            len(uids) - len(plans), name_for, inside, go, self, self.export_steps)
         dlg.exec()
 
-    def export_studies(self, kind, folder, plans):
-        """Write studies to a folder, in the background."""
-        self.copier.export(kind, folder, plans)
+    def export_studies(self, kind, folder, plans, steps=()):
+        """Write studies to a folder, in the background.  steps: of export_steps."""
+        self.copier.export(kind, folder, plans, [(action.text(), *how) for action, *how in steps])
 
     def _on_export_progress(self, done, total):
         self._copy_text = self._tr('lib_ex_working').format(done=f"{done:,}", total=f"{total:,}")
@@ -5288,6 +5345,9 @@ class LibraryPage(QWidget):
         if res['failed'] and not early:
             text, trouble = '\n\n'.join((text, tr('lib_ex_failed').format(
                 failed=f"{res['failed']:,}"))), True
+        if res.get('unfinished'):
+            text, trouble = '\n\n'.join((text, tr('lib_ex_step').format(
+                names=', '.join(res['unfinished'])))), True
         if res['left']:
             text, trouble = '\n\n'.join((text, tr('lib_ex_remains').format(
                 path=_some(res['left'])))), True
@@ -5752,6 +5812,7 @@ class LibraryPage(QWidget):
         a_export.setEnabled(bool(root['online'] and inside))
         a_measured = menu.addAction(tr('lib_ms_menu'))
         a_measured.setEnabled(any(self.model.rows[self.model.row_of(u)]['marks'][1] for u in inside))
+        added = self._added_actions(menu, root['id'], a_export.isEnabled())
         a_rename = a_remove = a_anon = a_table = a_list = None
         purposes = {}
         if view[0] == 'root':                  # a subfolder is not registered itself
@@ -5778,7 +5839,7 @@ class LibraryPage(QWidget):
         chosen = menu.exec(self.tree.viewport().mapToGlobal(pos))
         if chosen is None:
             return
-        if chosen in (a_export, a_measured, a_list, a_anon):
+        if chosen in (a_export, a_measured, a_list, a_anon, *added):
             if not self._certain([r['study_uid'] for r in self.model.rows
                                   if root['id'] in dict(r['locations'])], root['id']):
                 return
@@ -5790,6 +5851,10 @@ class LibraryPage(QWidget):
             if view[0] == 'dir':
                 folder = os.path.join(folder, *view[2].split('/'))
             QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+        elif chosen in added:
+            self._flush_edits()
+            if inside:
+                added[chosen](inside, self._roots.get(root['id']))
         elif chosen is a_export:
             self.export_studies_dialog(inside, root['id'])
         elif chosen is a_measured:
@@ -6016,16 +6081,23 @@ class LibraryPage(QWidget):
         name = self._root_name(rid)
         # Counts only: folder names can carry patient names.
         self._log("[LIBRARY] scan folder #{}: {} files, {} read, {} added, {} removed, "
-                  "{:.2f}s{}{}{}".format(
+                  "{:.2f}s{}{}{}{}".format(
                       rid, res.get('files', 0), res.get('read', 0), res.get('added', 0),
                       res.get('removed', 0), res.get('seconds', 0.0),
+                      f"  [{res['unopened']} not opened]" if res.get('unopened') else "",
                       "  [offline]" if res.get('offline') else "",
                       "  [stopped]" if res.get('cancelled') else "",
                       f"  [workers failed: {res['pool_error']}]" if res.get('pool_error')
                       else ("  [error]" if res.get('error') else "")))
         self.reload()
-        if rid in self._after_copy:            # the copy has been reported
-            self._after_copy.discard(rid)
+        reported = rid in self._after_copy     # the copy, as far as it went well
+        self._after_copy.discard(rid)
+        if res.get('unopened'):
+            self.message.emit(self._tr('lib_msg_scan_done').format(
+                name=name, added=f"{res['added']:,}", removed=f"{res['removed']:,}")
+                + '   ' + self._tr('lib_msg_unopened').format(n=f"{res['unopened']:,}"))
+        elif reported:
+            pass
         elif res.get('offline'):
             self.message.emit(self._tr('lib_msg_root_offline').format(name=name))
         elif res.get('added') or res.get('removed'):

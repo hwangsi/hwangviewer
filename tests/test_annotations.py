@@ -72,6 +72,20 @@ class Case(Waits, unittest.TestCase):
         self.pump(0.05)
         return win.viewer_grid.panels
 
+    def dwi(self):
+        """A folder with one series of two b-values, 3 images each."""
+        folder, series = os.path.join(self.data, 'dwi'), generate_uid()
+        for b in (0, 1000):
+            for k in range(1, 4):
+                path = os.path.join(folder, f'{b}-{k}.dcm')
+                write_file(path, study_uid=self.uid, series_uid=series, modality='MR', series_number=5,
+                           series_description='DWI', instance_number=k + (3 if b else 0))
+                ds = pydicom.dcmread(path)
+                ds.ImagePositionPatient = [0, 0, k * 3.0]
+                ds.DiffusionBValue = float(b)
+                ds.save_as(path)
+        return folder
+
     @property
     def library(self):
         return self.win.library_page._library
@@ -737,20 +751,6 @@ class Shared(Case):
         self.drag(panel, (10, 10), (20, 20), (30, 30))
         self.assertEqual(self.library.mark_counts(uid), {uid: (2, 2, 0)})
         self.assertEqual(panel.annotations()[0]['study'], uid)
-
-    def dwi(self):
-        """A folder with one series of two b-values, 3 images each."""
-        folder, series = os.path.join(self.data, 'dwi'), generate_uid()
-        for b in (0, 1000):
-            for k in range(1, 4):
-                path = os.path.join(folder, f'{b}-{k}.dcm')
-                write_file(path, study_uid=self.uid, series_uid=series, modality='MR', series_number=5,
-                           series_description='DWI', instance_number=k + (3 if b else 0))
-                ds = pydicom.dcmread(path)
-                ds.ImagePositionPatient = [0, 0, k * 3.0]
-                ds.DiffusionBValue = float(b)
-                ds.save_as(path)
-        return folder
 
     def test_a_region_is_on_an_image_once(self):
         """The panels of a group can show the same images."""

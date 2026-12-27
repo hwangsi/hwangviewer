@@ -1,6 +1,6 @@
 """Synthetic DICOM files for the tests (and for trying the library by hand).
 
-    python tests/make_dicom.py <folder>     writes a few made-up studies
+    python tests/make_dicom.py <folder>     writes the made-up studies of docs/REGRESSION.md
 
 Nothing here is real patient data.
 """
@@ -219,7 +219,9 @@ def write_twins(one, two, same=('series', 'sop'), n=3):
 
 
 def write_demo(root):
-    """A small made-up library: several patients, modalities and dates."""
+    """A small made-up library: several patients, modalities and dates; among them
+    a large series, a DWI with three b-values in one series, a clip in colour with
+    its scale, and two patients whose files have the same UIDs."""
     from datetime import date, timedelta
     today = date.today()
     d = lambda n: (today - timedelta(days=n)).strftime('%Y%m%d')
@@ -247,6 +249,20 @@ def write_demo(root):
     ]
     for name, tags, series in demo:
         write_study(os.path.join(root, name), series=series, **tags)
+    write_study(os.path.join(root, 'large'), series=((2, 'Axial 512', 300),), size=512, patient_name='LARGE^SERIES',
+                patient_id='20000001', study_date=d(2), study_description='Abdomen CT')
+    folder = os.path.join(root, 'dwi')
+    write_study(folder, series=((4, 'DWI b0/400/800', 36),), size=256, patient_name='DWI^THREE', patient_id='20000002',
+                modality='MR', study_date=d(3), study_description='Liver MRI')
+    for sub, _dirs, names in os.walk(folder):
+        for n, name in enumerate(sorted(names)):
+            ds = pydicom.dcmread(os.path.join(sub, name))
+            ds.ImagePositionPatient, ds.DiffusionBValue = [0, 0, n % 12 * 5.0], (0.0, 400.0, 800.0)[n // 12]
+            ds.save_as(os.path.join(sub, name))
+    write_us(os.path.join(root, 'clip', 'clip.dcm'), frames=60, rows=480, columns=640,
+             regions=[region(40, 40, 600, 440)], patient_name='CLIP^COLOUR', patient_id='20000003', study_date=d(5),
+             study_description='Liver US')
+    write_twins(os.path.join(root, 'twins', 'one'), os.path.join(root, 'twins', 'two'), n=5)
 
 
 if __name__ == '__main__':

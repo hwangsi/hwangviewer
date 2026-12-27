@@ -146,6 +146,37 @@ class LibraryPageTests(Waits, unittest.TestCase):
                 next(b.property('days') for b in page._date_chips if b.isChecked()),
                 {m for m, b in page._mod_chips.items() if b.isChecked()})
 
+    # ── scan ──────────────────────────────────────────────────
+    def test_files_that_could_not_be_opened_are_told(self):
+        folder, logged = os.path.join(self.data, 'old', 'S001'), []
+        self.page._log = logged.append
+        for k in 2, 3:
+            shutil.copy(os.path.join(folder, 'IM0001.dcm'), os.path.join(folder, f'IM000{k}.dcm'))
+        real = hv_library.pydicom.dcmread
+
+        def read(path, *args, **kwargs):
+            if path.endswith('IM0002.dcm') and 'old' in path:
+                raise PermissionError(13, 'Permission denied')
+            return real(path, *args, **kwargs)
+        rid = self.lib.roots()[0]['id']
+        for after_copy in False, True:                  # also then: the copy itself had nothing to complain of
+            for closed, added, said in (
+                    (True, 1, "Indexed reading  —  {} new files, 0 gone   "
+                              "Files that could not be opened: 1. The next scan reads them again."),
+                    (False, 1, None if after_copy else "Indexed reading  —  1 new files, 0 gone")):
+                self.messages.clear()
+                if after_copy:
+                    self.page._after_copy.add(rid)
+                with mock.patch.object(hv_library.pydicom, 'dcmread', read if closed else real), at_once(self.page):
+                    self.page.scanner.enqueue([rid])
+                    self.wait()
+                self.assertEqual(self.messages, [said.format(0 if after_copy else 1)] if said else [])
+                self.assertEqual('[1 not opened]' in logged[-1], closed)
+                self.assertNotIn('IM000', logged[-1])
+                self.assertEqual(self.page._after_copy, set())
+            with self.lib._conn() as conn:
+                conn.execute("DELETE FROM file WHERE relpath LIKE '%IM0002.dcm' AND relpath LIKE 'old%'")
+
     # ── list ──────────────────────────────────────────────────
     def test_lists_newest_first_with_counts(self):
         self.assertEqual(self.shown(), [self.kim, self.lee, self.old])

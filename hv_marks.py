@@ -165,6 +165,12 @@ def _is_value(kind, value):
         [value.get(k) for k in ('area', 'mean', 'sd', 'min', 'max')])
 
 
+def fits(kind, points):
+    """Whether these can be the points of a mark of this type."""
+    least, most = _POINTS[kind]
+    return least <= len(points) <= most and all(_finite(p, 2) for p in points)
+
+
 def clean(mark):
     """A mark read from a file, which may have been edited by hand or made by a
     later version -> one that can be shown and kept, or None."""
@@ -183,9 +189,7 @@ def clean(mark):
     if kind not in _POINTS:
         return mark
     points = mark.get('points', [])
-    least, most = _POINTS[kind]
-    if (not isinstance(points, list) or not least <= len(points) <= most
-            or not all(_finite(p, 2) for p in points)
+    if (not isinstance(points, list) or not fits(kind, points)
             or kind == 'text' and not isinstance(mark.get('text'), str)):
         return None
     mark = dict(mark)

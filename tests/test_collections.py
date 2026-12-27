@@ -282,6 +282,32 @@ class CopyTests(CollectionCase):
             self.assertEqual(self.parts(folder), [])
             self.assertEqual(self.lib.setting(f'parts:{cid}'), '[]')
 
+    def test_what_was_held_is_not_noted_again_for_a_collection_that_is_gone(self):
+        """Its scan ended late.  The names of folders are those of patients."""
+        walk = hv_library._walk_candidates
+        with open(os.path.join(self.lib.root_path(self.cid), '.hv-copy-a-3.part'), 'w'):
+            pass
+        for when in 'walk', 'drop':
+            for name, act in ('taken off', lambda lib: lib.remove_root(1)), ('erased', Library.wipe):
+                lib, window = (self.library(f'{when} {name}') for _ in range(2))
+                self.assertEqual(lib.adopt_collection(self.lib.root_path(self.cid))[0], 1)
+                lib.set_setting('parts:1', '["KIM_1/.hv-copy-a-1.part", "KIM_1/.hv-copy-a-2.part"]')
+                dropped = []
+
+                def listed(*args):
+                    if when == 'walk':
+                        act(window)
+                    return walk(*args)
+
+                def drop(path, over=False):
+                    dropped.append(path)
+                    act(window)
+                with self.subTest(name, when=when), mock.patch.object(hv_library, '_walk_candidates', listed), \
+                        mock.patch.object(hvc, 'drop_leftover', drop):
+                    self.assertTrue(lib.scan_root(1)['missing'])
+                    self.assertEqual(len(dropped), 0 if when == 'walk' else 3)
+                    self.assertEqual([k for (k,) in window._conn().execute("SELECT key FROM meta") if ':' in k], [])
+
     def test_scanning_clears_old_leftovers_in_collections_only(self):
         self.copy(self.cid, self.kim, self.src)
         folder = self.lib.root_path(self.cid)
@@ -504,6 +530,93 @@ class ManifestTests(CollectionCase):
                          ('HCC, LR-5, teaching', hv_library.STATUS_DONE))
         self.assertIn('renamed', {r['name'] for r in self.lib.roots()})
         self.assertEqual(self.manifest(self.cid)['studies'][self.kim]['status'], 'done')
+
+    def test_what_is_read_in_a_collection_late_stays_there(self):
+        """The drive took its time, and meanwhile everything was erased, or the
+        collection taken off the list: nothing of what is entered in it comes
+        into the library, and nothing there is lost or mixed with others."""
+        sop = pydicom.dcmread(os.path.join(self.data, 'kim', 'S001', 'IM0001.dcm')).SOPInstanceUID
+        self.lib.set_purpose(self.cid, 'teaching')
+        self.lib.set_comment(self.kim, 'memo')
+        self.lib.set_fields(self.cid, [self.kim], {'diagnosis': 'HCC'})
+        self.lib.put_marks([hvm.new('text', self.kim, sop, 0, points=[[1, 1]], text='here')])
+        self.assertTrue(self.lib.sync_collection(self.cid))
+        lee, _ = write_study(os.path.join(self.tmp, 'lee'), patient_name='LEE')
+
+        def another(lib):
+            lib.wipe()
+            cid = lib.create_collection('another', tempfile.mkdtemp(dir=self.tmp))
+            self.assertEqual(cid, 1)                            # the number is used again
+            self.copy(cid, lee, self.folder(os.path.join(self.tmp, 'lee'), lib), lib)
+            lib.set_comment(lee, 'of another')
+            lib.set_status([self.kim], 2)
+
+        def again(lib):
+            lib.wipe()
+            time.sleep(0.02)                    # (the clock of Windows moves on every 16 ms)
+            self.assertEqual(lib.adopt_collection(self.path)[0], 1)
+
+        def rows(lib):
+            return {t: lib._conn().execute(f"SELECT * FROM {t} ORDER BY 1, 2").fetchall()
+                    for t in ('root', 'study', 'study_user', 'study_fields', 'mark', 'meta')}
+        slow = ((hvc, 'load_manifest'), (hvc, 'save_manifest'), (hvm, 'load'), (hvm, 'save'))
+        for what, act in (('erased', Library.wipe), ('taken off the list', lambda lib: lib.remove_root(1)),
+                          ('another', another), ('erased and added again', again)):
+            for module, name in slow:
+                for before in (True, False):
+                    with self.subTest(what, slow=name, before=before):
+                        folder = tempfile.mkdtemp(dir=self.tmp)
+                        lib, window = (Library(os.path.join(folder, 'library.db')) for _ in range(2))
+                        self.addCleanup(lib.close)
+                        self.addCleanup(window.close)
+                        self.assertEqual(lib.adopt_collection(self.path)[0], 1)
+                        if 'save' in name:                      # there is something to write
+                            lib.scan_root(1)
+                            lib.set_comment(self.kim, f'memo {what} {name} {before}')
+                            lib.put_marks([hvm.new('text', self.kim, sop, 0, points=[[2, 2]], text=what)])
+                        real, after = getattr(module, name), []
+
+                        def slowly(*args):
+                            if after:
+                                return real(*args)
+                            if not before:
+                                got = real(*args)
+                            after.append(None)                  # what comes next is not slow
+                            act(window)
+                            after[0] = rows(window), tree(self.path)
+                            return real(*args) if before else got
+                        with mock.patch.object(module, name, slowly):
+                            lib.scan_root(1) if 'load' in name else lib.sync_collection(1)
+                        self.assertEqual(len(after), 1)
+                        self.assertEqual(rows(window), after[0][0])
+                        there = tree(self.path)
+                        if not (before and 'save' in name):     # else it was just being written
+                            self.assertEqual(there, after[0][1])
+                        entry = self.manifest(self.cid)['studies']
+                        self.assertEqual(list(entry), [self.kim])
+                        self.assertIn('memo', entry[self.kim]['memo'])
+                        self.assertEqual(entry[self.kim]['fields'], {'diagnosis': 'HCC'})
+                        self.assertIn('here', [m.get('text') for m in hvm.load(os.path.join(
+                            self.path, hvm.FOLDER, hvm.file_name(self.kim)))[1]])
+
+    def test_a_collection_without_its_file_gets_none_from_another(self):
+        """collection.json is to be made anew, but the number belongs to another
+        collection by now: nothing of that one is written here."""
+        lib, window = (Library(os.path.join(self.tmp, 'late.db')) for _ in range(2))
+        self.addCleanup(lib.close)
+        self.addCleanup(window.close)
+        self.assertEqual(lib.adopt_collection(self.path)[0], 1)
+        lib.scan_root(1)
+        os.remove(os.path.join(self.path, hvc.MANIFEST))
+        load, there = hvc.load_manifest, tree(self.path)
+
+        def slowly(folder):
+            window.wipe()
+            self.assertEqual(window.create_collection('another', tempfile.mkdtemp(dir=self.tmp)), 1)
+            return load(folder)
+        with mock.patch.object(hvc, 'load_manifest', slowly):
+            self.assertFalse(lib.sync_collection(1))
+        self.assertEqual(tree(self.path), there)
 
     def edit_elsewhere(self, change):
         """Take the folder to another PC, `change` it there, and bring its
