@@ -24,6 +24,7 @@ import hv_marks as hvm                                             # noqa: E402
 from hv_library import Library, NoLinkingKey, anon_prefix, _same_patient   # noqa: E402
 from make_dicom import region, write_file, write_study, write_twins, write_us    # noqa: E402
 from test_anonymize import look_at                                 # noqa: E402
+from test_library import as_version                                # noqa: E402
 
 
 def read(path):
@@ -208,6 +209,53 @@ class Copying(Case):
         (copied, place), = self.lib.measurements(row['study_uid'])
         self.assertEqual((copies[copied['image']], place['image']), (3, 3))
         self.assertEqual(self.add(col, [uid], src)['new'], 0)
+        # v4.9.0 put the first one in, with the UID that a single image has
+        col = self.lib.create_anonymous('Old', self.home, 'OLD')
+        plan = self.lib.copy_plan(col, uid, src)
+        plan['files'] = [{**plan['files'][0], 'sop': sop}]
+        self.assertEqual(self.lib.copy_into(col, [plan])['new'], 1)
+        self.lib.scan_root(col)
+        for new, old in ((3, 1), (0, 4)):
+            res = self.add(col, [uid], src)
+            self.assertEqual((res['new'], res['old'], res['failed']), (new, old, 0))
+        (row,) = self.rows(col)
+        self.assertEqual(sorted(pydicom.dcmread(f).InstanceNumber for f in self.lib.study_files(row['study_uid'], col)),
+                         [1, 2, 3, 4])
+
+    def test_copies_that_an_earlier_version_mixed_up_are_read_again_with_the_study(self):
+        """The new UIDs of two patients with the same ones are the same again."""
+        twins = write_twins(os.path.join(self.src, 'one'), os.path.join(self.src, 'two'))[:2]
+        src = self.scan()
+        col = self.lib.create_anonymous('HCC', self.home, 'HCC')
+        self.assertEqual(self.add(col, twins, src)['new'], 6)
+        self.lib.close()
+        as_version(2, self.lib.db_path)
+        self.lib = self.library('library.db')
+        self.assertEqual(len(self.rows(col)), 1)
+        listed = next(s['study_uid'] for s in self.lib.studies() if s['study_uid'] in twins)
+        files = self.lib.unread([listed])
+        self.assertEqual({rid: len(rels) for rid, rels in files.items()}, {src: 6, col: 6})
+        self.lib.read_again(files)
+        self.assertEqual(sorted(r['n_images'] for r in self.rows(col)), [3, 3])
+        self.assertEqual(self.lib.unread(twins), {})
+        for uid in twins:
+            res = self.add(col, [uid], src)
+            self.assertEqual((res['new'], res['old']), (0, 3))
+
+    def test_other_images_with_the_same_uid_from_another_folder(self):
+        uid, sop, places = generate_uid(), generate_uid(), []
+        for k in (1, 2):
+            write_file(os.path.join(self.dir, str(k), 'x.dcm'), study_uid=uid, series_uid='1.2.3.4',
+                       sop_uid=sop, instance_number=k)
+            places.append(self.lib.add_root(os.path.join(self.dir, str(k)))[0])
+            self.lib.scan_root(places[-1])
+        col = self.lib.create_anonymous('HCC', self.home, 'HCC')
+        for new in ([1, 1], [0, 0]):
+            self.assertEqual([self.add(col, [uid], src)['new'] for src in places], new)
+        (row,) = self.rows(col)
+        copies = [pydicom.dcmread(f) for f in self.lib.study_files(row['study_uid'], col)]
+        self.assertEqual(sorted(ds.InstanceNumber for ds in copies), [1, 2])
+        self.assertEqual(len({ds.SOPInstanceUID for ds in copies}), 2)
 
     def test_in_worker_processes(self):
         a = self.study('a', series=((1, 'Axial', 70),), size=16)

@@ -36,6 +36,7 @@ import hv_collection as hvc                         # noqa: E402
 import hv_dicom as hvd                              # noqa: E402
 from hv_library import Library                      # noqa: E402
 from make_dicom import region, write_study, write_us      # noqa: E402
+from qt_cleanup import close_page, close_review     # noqa: E402
 import numpy as np                                  # noqa: E402
 import pydicom                                      # noqa: E402
 from pydicom.data import get_testdata_file          # noqa: E402
@@ -58,21 +59,16 @@ class ReviewTests(unittest.TestCase):
         strings = hv_library_ui.STRINGS['en']
         self.page = LibraryPage(self.lib, lambda k: strings.get(k, k),
                                 os.path.join(self.tmp, 'thumbs'), log=self.logged.append)
+        self.addCleanup(close_page, self.page)
+        self.addCleanup(self._close_reviews)
         self.page._warn = self.warnings.append
         self.page.message.connect(self.messages.append)
         self.page.resize(1400, 900)
         self.page.show()
-        self.addCleanup(self._close)
 
-    def _close(self):
-        for w in self.app.topLevelWidgets():
-            if isinstance(w, ReviewDialog) and w.isVisible():
-                w.done(0)
-        self.page.shutdown()
-        self.page.close()
-        self.page.deleteLater()
-        self.pump(0.05)
-        self.lib.close()
+    def _close_reviews(self):
+        for dialog in self.page.findChildren(ReviewDialog):
+            close_review(dialog)
 
     def pump(self, seconds):
         end = time.time() + seconds
@@ -200,8 +196,10 @@ class ReviewTests(unittest.TestCase):
         timer = QTimer()
         timer.timeout.connect(reply)
         timer.start(20)
-        (press or dlg.ok.click)()
-        timer.stop()
+        try:
+            (press or dlg.ok.click)()
+        finally:
+            timer.stop()
         self.assertLess(len(asked), 2)
         return asked[0] if asked else None
 
@@ -944,6 +942,7 @@ class ReviewTests(unittest.TestCase):
         for lang, strings in hv_library_ui.STRINGS.items():
             with self.subTest(lang):
                 dlg = ReviewDialog(strings.get, [{**about, 'frames': 1240}] * 28, lambda _plan: 'X' * 90)
+                self.addCleanup(close_review, dlg)
                 dlg.show()
                 self.pump(0.02)
                 room = dlg.list.viewport().width()
@@ -951,11 +950,10 @@ class ReviewTests(unittest.TestCase):
                     self.assertLessEqual(dlg.list.visualItemRect(dlg.list.item(r)).width(), room)
                     self.assertLessEqual(dlg.list.sizeHintForIndex(dlg.list.model().index(r, 0)).width(), room)
                 self.assertLessEqual(dlg.list.width(), 340)
-                dlg.done(0)
-                dlg.deleteLater()
+                close_review(dlg)
         dlg = ReviewDialog(strings.get, [{**about, 'frames': 1}], lambda _plan: 'X' * 90)
+        self.addCleanup(close_review, dlg)
         self.assertEqual(dlg.list.width(), 250)                                # whatever the heading
-        dlg.done(0)
 
     def test_two_studies_have_a_heading_each(self):
         a = self.study('a', {}, {})

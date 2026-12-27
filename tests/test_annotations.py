@@ -30,6 +30,7 @@ except ImportError:
 import pydicom                                                      # noqa: E402
 from pydicom.uid import generate_uid                                # noqa: E402
 import hv_marks as hvm                                              # noqa: E402
+from qt_cleanup import close_viewer                                 # noqa: E402
 from make_dicom import region, write_file, write_study, write_twins, write_us     # noqa: E402
 
 LEFT = getattr(Qt, 'MouseButton', None) and Qt.MouseButton.LeftButton if HAVE_QT else None
@@ -58,21 +59,11 @@ class Case(unittest.TestCase):
 
     def window(self):
         win = dv.DicomViewer()
+        self.addCleanup(close_viewer, win)
         win.showNormal()
         win.resize(1400, 900)
-        self.addCleanup(self.close, win)
         self.pump(0.05)
         return win
-
-    def close(self, win):
-        if win.library_page is None:
-            win.close()
-            return
-        win._shutdown_library()
-        win.close()
-        win.deleteLater()
-        self.pump(0.03)
-        win.library_page._library.close()
 
     def pump(self, seconds):
         end = time.time() + seconds
@@ -121,7 +112,12 @@ class Case(unittest.TestCase):
             self.win.activateWindow()
             self.pump_until(self.win.isActiveWindow)
         QTest.keyClick(self.win.focusWidget() or self.win, key, modifier or Qt.KeyboardModifier.NoModifier)
+        # Qt can still report Ctrl or Shift after keyClick releases it. End
+        # with the key up without modifiers, or selectRow can act as Ctrl-click.
+        if modifier and self.app.keyboardModifiers() & modifier:
+            QTest.keyRelease(self.win, key)
         self.app.processEvents()
+        self.assertEqual(self.app.keyboardModifiers(), Qt.KeyboardModifier.NoModifier)
 
     def tool(self, name):
         self.win._set_annotation_tool(name)

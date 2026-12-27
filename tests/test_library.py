@@ -337,10 +337,10 @@ class ScanTests(LibraryCase):
         self.lib.trash_list(cid, study)
         conn.set_trace_callback(None)
         asked = [q for q in asked if 'file f' in q]
-        self.assertEqual(len(asked), 6)
+        self.assertEqual(len(asked), 7)
         for question in asked:
             plan = ' / '.join(r[3] for r in conn.execute('EXPLAIN QUERY PLAN ' + question))
-            self.assertIn('INDEX file_series', plan)
+            self.assertRegex(plan, r'INDEX file_series|\(root_id=\? AND relpath>\? AND relpath<\?\)')     # or a subfolder
 
     def test_cancel_keeps_a_consistent_partial_index(self):
         write_study(os.path.join(self.data, 'a'), series=[(1, 'Ax', 40)])
@@ -740,7 +740,72 @@ class StorageTests(LibraryCase):
             self.addCleanup(conn.close)
             self.assertTrue(self.lib._upgrade(conn))
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM file JOIN series ON series.id=series_id "
-                                          "WHERE study_uid=? AND mtime_ns IS NOT NULL", (uid,)).fetchone(), (8,))
+                                          "WHERE study_uid=? AND mtime_ns>0", (uid,)).fetchone(), (8,))
+
+    def test_files_of_the_other_patient_are_known_until_the_scan_has_read_them(self):
+        """They are listed under the study that was read last.  Until v4.9.1 has
+        read them again, that study must not be opened, copied or taken away."""
+        other, _ = write_study(os.path.join(self.data, 'other'), series=[(1, 'Ax', 5)])
+        data = [os.path.join(self.data, 'ab'), os.path.join(self.tmp, 'elsewhere')]
+        one, two, _series = write_twins(os.path.join(data[0], 'one'), os.path.join(data[0], 'two'), n=40)
+        shutil.copytree(os.path.join(data[0], 'one'), os.path.join(data[1], 'one'))
+        rid, away = self.add(), self.lib.add_root(data[1])[0]
+        for r in (rid, away):
+            self.lib.scan_root(r)
+        right = {uid: self.lib.study_files(uid, rid) for uid in (one, two)}
+        lib = self.reopened(2)
+        (listed,) = {s['study_uid'] for s in lib.studies()} & {one, two}
+        self.assertNotEqual(lib.study_files(listed, rid), right[listed])                 # what v4.9.0 would open
+        self.assertEqual({r: len(rels) for r, rels in lib.unread([listed]).items()}, {rid: 80, away: 40})
+        self.assertEqual([len(rels) for rels in lib.unread([listed], away).values()], [40])
+        self.assertEqual((lib.unread([other]), lib.unread([])), ({}, {}))      # though its patient is not known yet
+        self.assertEqual([s['certain'] for uid in (listed, other) for s in lib.series_of(uid, rid)], [False, True])
+        # a scan that was stopped, and the program was closed
+        lib.scan_root(rid, cancel=(stopped := threading.Event()), progress=lambda done, *a: done and stopped.set())
+        lib.close()
+        lib = Library(self.lib.db_path)
+        self.addCleanup(lib.close)
+        left = sum(map(len, lib.unread([listed], rid).values()))
+        self.assertTrue(0 < left < 80, left)
+        for uid in {one, two} & {s['study_uid'] for s in lib.studies()}:
+            self.assertEqual(len(lib.unread([uid], rid)[rid]), left)           # either may lack files that are left
+        # a folder that is not there does not hold the others up, and is asked for again
+        os.rename(data[1], data[1] + '-unplugged')
+        lib.read_again(lib.unread([listed]))
+        self.assertEqual(lib.unread([listed]), {})
+        self.assertEqual({uid: lib.study_files(uid, rid) for uid in right}, right)
+        self.assertEqual({s['study_uid']: s['n_images'] for s in lib.studies()}, {one: 40, two: 40, other: 5})
+        os.rename(data[1] + '-unplugged', data[1])
+        self.assertEqual({r: len(rels) for r, rels in lib.unread([one]).items()}, {away: 40})
+        # nor is a file that cannot be read taken for one that was
+        spoilt, gone = (os.path.join(data[1], 'one', 'S001', f'IM000{k}.dcm') for k in (1, 2))
+        with open(spoilt, 'w') as f:
+            f.write('not DICOM')
+        os.remove(gone)
+        lib.read_again(lib.unread([one]))
+        self.assertEqual(lib.unread([one]), {away: ['one/S001/IM0001.dcm', 'one/S001/IM0002.dcm']})
+        res = lib.scan_root(away)
+        self.assertEqual((res['files'], res['read'], res['removed']), (39, 1, 1))
+        self.assertEqual((lib.unread([one, two]), len(lib.study_files(one, away))), ({}, 38))
+        self.assertLessEqual(lib.scan_root(rid)['read'], 5 + 1)
+        self.assertEqual([lib.scan_root(r)['read'] for r in (rid, away)], [0, 0])
+
+    def test_a_file_whose_series_is_not_in_an_earlier_index_is_read_again(self):
+        uid, (series, _other) = write_study(os.path.join(self.data, 'a'), series=[(1, 'Ax', 3), (2, 'Co', 2)])
+        rid = self.add()
+        self.lib.scan_root(rid)
+        self.lib.close()
+        as_version(2, self.lib.db_path)
+        conn = sqlite3.connect(self.lib.db_path)
+        conn.execute("DELETE FROM series WHERE series_uid=?", (series,))
+        conn.commit()
+        conn.close()
+        lib = Library(self.lib.db_path)
+        self.addCleanup(lib.close)
+        self.assertEqual((lib.studies()[0]['n_images'], lib.unread([uid])), (5, {}))       # the count is the old one
+        self.assertEqual(len(lib.study_files(uid, rid)), 2)
+        self.assertEqual(lib.scan_root(rid)['read'], 3 + 1)
+        self.assertEqual(len(lib.study_files(uid, rid)), 5)
 
 
 class PortableTests(LibraryCase):

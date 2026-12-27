@@ -32,6 +32,7 @@ except ImportError:
 import hv_collection as hvc                         # noqa: E402
 from hv_library import Library                      # noqa: E402
 from make_dicom import write_file, write_study      # noqa: E402
+from qt_cleanup import close_page                   # noqa: E402
 
 
 class MergeTests(unittest.TestCase):
@@ -437,27 +438,21 @@ class FieldsPageTests(unittest.TestCase):
         self.lib = Library(os.path.join(self.tmp, 'db', 'library.db'))
         strings = ui.STRINGS['en']
         self.page = ui.LibraryPage(self.lib, lambda k: strings.get(k, k), os.path.join(self.tmp, 'thumbs'))
+        self.addCleanup(close_page, self.page)
         self.page._warn = lambda _t: None
         self.page._trash = lambda _p: False                      # never the real recycle bin
         self.page.resize(1400, 900)
         self.page.show()
-        self.addCleanup(self._close)
         self.page.add_folders([self.data])
         self.wait()
         self.form = self.page.fields
 
-    def _close(self):
-        self.page.shutdown()
-        self.page.close()
-        self.page.deleteLater()
-        self.pump(0.05)
-        self.lib.close()
-
     def pump(self, seconds):
-        end = time.time() + seconds
-        while time.time() < end:
+        end, rounds = time.time() + seconds, 0
+        while time.time() < end or rounds < 4:       # on a slow PC, one can take all of the time
             self.app.processEvents()
             time.sleep(0.005)
+            rounds += 1
 
     def pump_until(self, done, seconds=20):
         end = time.time() + seconds
@@ -498,6 +493,8 @@ class FieldsPageTests(unittest.TestCase):
             sm.select(i, sm.SelectionFlag.Select | sm.SelectionFlag.Rows)
             sm.setCurrentIndex(i, sm.SelectionFlag.NoUpdate)
         self.pump(0.12)
+        self.pump_until(lambda: not self.page._select_timer.isActive())
+        self.pump(0)                                             # and laid out
 
     def stored(self, rid, uid):
         return next(s for s in self.lib.studies() if s['study_uid'] == uid)['fields'].get(rid, {})
@@ -608,9 +605,41 @@ class FieldsPageTests(unittest.TestCase):
                     self.assertTrue(page.d_mixed.isVisible())
                     self.assertEqual((win.height(), page.detail.height()), (least, below))
                     self.assertGreaterEqual(page.detail.height(), page.detail.minimumSizeHint().height())
+                    line = page.d_mixed.height()
+                    self.assertGreaterEqual(line, page.d_mixed.sizeHint().height())
+                    for names in ('', '홍길동 (3)', '山田', 'Ågren'):      # each script has its own height
+                        page.d_mixed.setText(names)
+                        page._fit_memo(True)
+                        self.pump(0.02)
+                        self.assertEqual((win.height(), page.detail.height(), page.d_mixed.height()),
+                                         (least, below, line))
                     self.select(plain)
                     self.pump(0.1)
                     self.assertEqual((win.height(), page.detail.height()), (least, below))
+
+    def test_the_mark_of_several_patients_does_not_give_the_diagnosis_away(self):
+        mixed = self.uids[0]
+        write_file(os.path.join(self.data, 'Ahn', 'other.dcm'), study_uid=mixed, series_uid='1.2.3',
+                   patient_name='Dan', patient_id='P9', study_description='aDescription')
+        self.page.rescan()
+        self.wait()
+        rid, page = self.make('teaching'), self.page
+        secret = {'diagnosis': 'aDiagnosis', 'title': 'aTitle'}
+        self.lib.set_fields(rid, [mixed], secret)
+        self.lib.set_comment(mixed, 'aMemo')
+        self.lib.set_tags(mixed, 'aTag')
+        described = next(r['description'] for r in self.lib.studies() if r['study_uid'] == mixed)
+        page.hide_diagnoses(True)
+        self.show(rid)
+        self.select(mixed)
+        self.assertTrue(page.d_mixed.isVisible())
+        model, hh = page.model, page.table.horizontalHeader()
+        tips = [str(model.data(model.index(model.row_of(mixed), c), Qt.ItemDataRole.ToolTipRole) or '')
+                for c in range(model.columnCount()) if not hh.isSectionHidden(c)]
+        told = '\n'.join([self.visible_text(), page.d_mixed.toolTip(), *tips])
+        self.assertRegex(tips[ui.C_PATIENT], r'Also files of: (Ahn|Dan) \(')
+        self.assertTrue(described)
+        self.assertEqual([x for x in (*secret.values(), 'aMemo', 'aTag', described) if x in told], [])
 
     def test_typing_is_saved_for_the_study_it_was_typed_for(self):
         rid, other = self.make('teaching'), self.make('teaching', name='other')
@@ -864,8 +893,7 @@ class FieldsPageTests(unittest.TestCase):
         self.assertFalse(form.hide_btn.isVisible() or form.show_btn.isVisible())
         self.assertTrue(page.memo.isVisible() and 'Description' in self.columns())
         again = ui.LibraryPage(self.lib, page._tr, os.path.join(self.tmp, 'thumbs'))
-        self.addCleanup(again.deleteLater)
-        self.addCleanup(again.shutdown)
+        self.addCleanup(close_page, again, shared=True)
         self.assertTrue(again.hides_diagnosis(f'study:x@{other}'))
         page.set_purpose(other, 'research')
         self.assertFalse(page.hides_diagnosis(f'study:x@{other}'))

@@ -28,6 +28,7 @@ except ImportError:
     HAVE_QT = False
 
 from make_dicom import write_study                  # noqa: E402
+from qt_cleanup import close_viewer                 # noqa: E402
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
@@ -72,17 +73,10 @@ class ViewerTabTests(unittest.TestCase):
             patient_name='PARK^MINSU', patient_id='C3', modality='CT', study_date='20261101')
 
         self.win = dv.DicomViewer()
+        self.addCleanup(close_viewer, self.win)
         self.win.showNormal()
         self.win.resize(1400, 900)
-        self.addCleanup(self._close)
         self.pump(0.05)
-
-    def _close(self):
-        self.win._shutdown_library()
-        self.win.close()
-        self.win.deleteLater()
-        self.pump(0.05)
-        self.win.library_page._library.close()
 
     def pump(self, seconds):
         end = time.time() + seconds

@@ -36,6 +36,7 @@ import numpy as np                                                       # noqa:
 import hv_dicom as hd                                                    # noqa: E402
 from make_dicom import QUARTERS, region, us_frame, write_file, write_us  # noqa: E402
 from test_jpeg import jpeg                                              # noqa: E402
+from qt_cleanup import close_viewer, stop_timer                          # noqa: E402
 import pydicom                                                           # noqa: E402
 from pydicom.encaps import encapsulate                                   # noqa: E402
 from pydicom.pixels import get_decoder                                   # noqa: E402
@@ -65,17 +66,10 @@ class ClipTests(unittest.TestCase):
         self.addCleanup(patch.stop)
         self.study = generate_uid()
         self.win = dv.DicomViewer()
+        self.addCleanup(close_viewer, self.win)
         self.win.showNormal()
         self.win.resize(1400, 900)
-        self.addCleanup(self._close)
         self.pump(0.05)
-
-    def _close(self):
-        self.win._shutdown_library()
-        self.win.close()
-        self.win.deleteLater()
-        self.pump(0.05)
-        self.win.library_page._library.close()
 
     def pump(self, seconds):
         end = time.time() + seconds
@@ -412,7 +406,6 @@ class ClipTests(unittest.TestCase):
         self.addCleanup(elsewhere.shutdown)
         workers = mock.Mock(submit=mock.Mock(side_effect=lambda f, *args: elsewhere.submit(
             f, *pickle.loads(pickle.dumps(args)))))
-        # (just used: a window of an earlier test may still look for idle workers to send home)
         with mock.patch.object(dv, '_POOL', workers), mock.patch.object(dv, '_ensure_pool_warm'), \
                 mock.patch.object(dv, '_pool_last_used', time.monotonic()):
             panel = self.open('rle')[0]
@@ -480,7 +473,7 @@ class ClipTests(unittest.TestCase):
             late.set_running_or_notify_cancel()
             timer = threading.Timer(0.8, late.set_result, [np.zeros((4, 4), np.float32)])
             timer.start()
-            self.addCleanup(timer.join)
+            self.addCleanup(stop_timer, timer)
             panel._prefetch[5] = late
             begin = time.perf_counter()
             arr = panel._get_pixel(5)
@@ -703,8 +696,7 @@ class ClipTests(unittest.TestCase):
         sizes = []
         with mock.patch.object(dv.DicomViewer, 'showMaximized', lambda win: sizes.append(win.size())):
             win = dv.DicomViewer()
-        self.addCleanup(win.library_page._library.close)
-        self.addCleanup(win._shutdown_library)
+        self.addCleanup(close_viewer, win)
         room = win.screen().availableGeometry().size()
         self.assertAlmostEqual(sizes[0].width(), room.width() * 0.8, delta=2)
         self.assertGreaterEqual(sizes[0].height(), int(room.height() * 0.8))
