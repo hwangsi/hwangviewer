@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
@@ -957,6 +958,7 @@ class StorageTests(LibraryCase):
 
         def again(lib):
             lib.wipe()
+            time.sleep(0.02)                    # (the clock of Windows moves on every 16 ms)
             self.assertEqual(lib.add_root(self.data)[0], rid)
             return self.rows(lib)
 
@@ -1005,6 +1007,7 @@ class StorageTests(LibraryCase):
 
         def again(lib):
             lib.wipe()
+            time.sleep(0.02)                    # (the clock of Windows moves on every 16 ms)
             self.assertEqual(lib.add_root(self.data)[0], 1)
         walk = hv_library._walk_candidates
         acts = (('taken off the list', lambda lib: lib.remove_root(1)), ('erased', Library.wipe),

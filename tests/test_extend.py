@@ -86,6 +86,11 @@ class Added(Case):
             self.pump(0.1)
         return self.win.library_page
 
+    def pixel(self, picture, at, down=0):
+        """The colour of a picture of a panel at a point of the panel."""
+        r = picture.devicePixelRatio()
+        return picture.pixelColor(round(at.x() * r), round((at.y() + down) * r))
+
 
 class Window(Added):
     def test_all_of_it_comes_and_goes(self):
@@ -225,8 +230,9 @@ class Layers(Added):
         """How many points of a panel or a picture have the colour of the box."""
         pix = view_or_pix if hasattr(view_or_pix, 'toImage') else view_or_pix.grab()
         image = pix.toImage()
+        step = round(4 * image.devicePixelRatio())
         return sum(image.pixelColor(x, y) == fake_extension.COLOUR
-                   for x in range(0, image.width(), 4) for y in range(0, image.height(), 4))
+                   for x in range(0, image.width(), step) for y in range(0, image.height(), step))
 
     def test_painted(self):
         panel = self.open()[0]
@@ -242,7 +248,7 @@ class Layers(Added):
         self.drag(panel, (25, 5), (25, 30), (25, 50))
         self.tool('none')
         at, picture = self.at(panel, 25, 15), panel.grab().toImage()
-        self.assertIn(QColor(255, 210, 0), [picture.pixelColor(at.x(), at.y() + d) for d in (-1, 0, 1)])
+        self.assertIn(QColor(255, 210, 0), [self.pixel(picture, at, d) for d in (-1, 0, 1)])
         # in a picture that is copied, like the annotations
         self.assertGreater(self.colours(self.win.viewer_grid.grab_active()), 100)
         # T: without the text, then without what is drawn, too
@@ -783,7 +789,7 @@ class Mistakes(Added):
             self.assertEqual(len(seen), 1, what)                     # not again with every movement
             self.assertEqual(self.said(), 'Fake에서 오류가 났습니다. 뷰어의 다른 기능은 그대로 쓸 수 있습니다.')
             self.assertEqual([x for _host, x in self.win.layers._all], [good])
-            self.assertEqual(panel.grab().toImage().pixelColor(self.at(panel, 32, 32)), QColor(1, 2, 3))
+            self.assertEqual(self.pixel(panel.grab().toImage(), self.at(panel, 32, 32)), QColor(1, 2, 3))
             self.win.layers.remove(good)
         self.assertNotIn('HONG', self.log())
 

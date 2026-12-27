@@ -272,7 +272,7 @@ v4.9.3 (2026-12-27) — 4.x 마감: 다른 모듈을 위한 확장 지점, 판�
 | `anonymize_files()` / `anonymize_studies()` | hv_anonymize.py:1115 / 1134 | 워커 작업 하나 / 복사 작업 전체 |
 | `image_regions()` / `erased_frame()` / `_erase()` / `_is_black()` | hv_anonymize.py:345 / 406 / 485 / 530 | 초음파 영상의 영역 / 지운 화소(화면과 사본 공용) / 데이터셋의 화소 바꾸기 / 쓴 파일 확인 |
 | `LibraryPage._review()` / `_add_reviewed()` | hv_library_ui.py:5127 / 5149 | 확인 창 띄우기 / 확인한 영상 복사 |
-| `Library._carry_fields()` / `text_identifiers()` / `found_in_text()` | hv_library.py:1684 / hv_anonymize.py:495 / 565 | 적어 둔 내용을 익명화 사본으로 옮기기 / 글에서 찾을 이름·번호·날짜 / 글 검사 |
+| `Library._carry_fields()` / `text_identifiers()` / `found_in_text()` | hv_library.py:2257 / hv_anonymize.py:700 / 770 | 적어 둔 내용을 익명화 사본으로 옮기기 / 글에서 찾을 이름·번호·날짜 / 글 검사 |
 | `why_not()` / `anonymize()` / `_passes()` | hv_anonymize.py:365 / 961 / 1000 | 빼야 할 영상인지 / 데이터셋 익명화 / 쓴 파일 다시 검사 |
 | `LibraryPage.save_linking_table()` / `save_list()` / `_save_table()` | hv_library_ui.py:5425 / 5447 / 5395 | 연결표 / 검사 목록 저장 (`.xlsx` 또는 CSV) / 둘이 같이 쓰는 파일 쓰기 |
 | `LibraryPage.measurements_dialog()` / `measured_dialog()` / `_table_of()` | hv_library_ui.py:5490 / 5503 / 5540 | 측정값 저장: 고른 스터디 / 뷰어의 탭 / 표의 행 |

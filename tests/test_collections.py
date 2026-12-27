@@ -553,6 +553,7 @@ class ManifestTests(CollectionCase):
 
         def again(lib):
             lib.wipe()
+            time.sleep(0.02)                    # (the clock of Windows moves on every 16 ms)
             self.assertEqual(lib.adopt_collection(self.path)[0], 1)
 
         def rows(lib):
