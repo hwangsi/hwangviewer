@@ -583,7 +583,8 @@ class ViewerTabTests(unittest.TestCase):
             for n in (0, 3, 120, 0):
                 win._series_list = series * (n // 3)
                 win._update_page_label()
-                self.app.processEvents()
+                for _ in range(2):              # (a real window is laid out after the first)
+                    self.app.processEvents()
                 seen = [a for tb in win._dynamic_toolbars if tb.isVisible() for a in tb.actions()
                         if not a.isSeparator() and tb.widgetForAction(a).isVisible()]
                 self.assertEqual([a.text() for a in seen], [a.text() for a in wanted], (width, n))

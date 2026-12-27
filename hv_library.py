@@ -1365,12 +1365,12 @@ class Library:
     def mark_counts(self, study_uid=None):
         """{study UID: (annotations, how many of them are measurements, key images)}"""
         out = {}
-        for uid, kind, n in self._conn().execute(
-                "SELECT study_uid, type, COUNT(*) FROM mark WHERE type<>'' "
+        for uid, kind, n, images in self._conn().execute(
+                "SELECT study_uid, type, COUNT(*), COUNT(DISTINCT image || '#' || frame) FROM mark WHERE type<>'' "
                 + ("" if study_uid is None else "AND study_uid=? ") + "GROUP BY study_uid, type",
                 () if study_uid is None else (study_uid,)):
             notes, measured, keys = out.get(uid, (0, 0, 0))
-            out[uid] = ((notes, measured, keys + n) if kind == 'key' else
+            out[uid] = ((notes, measured, images) if kind == 'key' else
                         (notes + n, measured + n * (kind in hvm.MEASURED), keys))
         return out
 
@@ -1978,7 +1978,8 @@ class Library:
         key, conn = self._anon_key(root_id), self._conn()
         carried, held_back = 0, []
         for plan in plans:
-            marks = [m for m in self.marks_of(plan['source_uid']) if m['type'] in hvm.KINDS]
+            marks = [m for m in map(hvm.clean, self.marks_of(plan['source_uid']))
+                     if m is not None and m['type'] in hvm.KINDS]
             if not marks or not plan['dir']:
                 continue
             there = {n for _d, _dirs, names in os.walk(os.path.join(folder, plan['dir'])) for n in names}

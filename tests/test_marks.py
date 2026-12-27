@@ -239,7 +239,7 @@ class Case(test_anon_collections.Case):
         return {k: [sop for _n, sop in sorted(v)] for k, v in out.items()}
 
     def snapshot(self, folder):
-        return {p: test_anon_collections.read(os.path.join(folder, p)) for p in self.files(folder)}
+        return {p.replace(os.sep, '/'): test_anon_collections.read(os.path.join(folder, p)) for p in self.files(folder)}
 
     def move_on(self, library, m, **change):
         library.put_marks([{**m, **change, 'changed': hvm.stamp(m)}])
@@ -648,6 +648,18 @@ class InDeidentifiedCopies(Case):
         self.assertEqual({m['type']: m.get('value') for m in self.lib.marks_of(uid)},
                          {'arrow': None, 'key': None, 'text': None, 'roi': None,
                           'measure': {'length': 1.0, 'unit': 'mm'}, 'polygon': {**values, 'unit': 'HU'}})
+
+    def test_marks_that_are_not_as_they_should_be_do_not_stop_a_copy(self):
+        """Library.put_marks takes them as they are."""
+        sop = self.sops_a[1][0]
+        text = mark('text', self.uid, sop, points=[(1, 1)], text='S7')
+        del text['text']
+        self.lib.put_marks([text, mark('measure', self.uid, sop, value={}), mark('roi', self.uid, sop, value={'unit': 'HU'}),
+                            mark('arrow', self.uid, sop, points=[(1, 1)]), mark('text', self.uid, sop, points=[(1, 1)], text='S8')])
+        self.assertEqual(self.copy()['marks'], 3)
+        uid = self.rows(self.col)[0]['study_uid']
+        self.assertEqual(sorted((m['type'], m.get('text'), m.get('value')) for m in self.lib.marks_of(uid)),
+                         [('measure', None, None), ('roi', None, None), ('text', 'S8', None)])
 
     def test_texts_that_tell_who_it_is_stay_behind(self):
         sop = self.sops_a[1][0]

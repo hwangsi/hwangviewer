@@ -167,10 +167,12 @@ class ReviewTests(unittest.TestCase):
     def text(self, key):
         return hv_library_ui.STRINGS['en'][key]
 
-    def ask(self, dlg, answer):
-        """Press the button that adds them, and answer the question about clips
-        that were not watched to the end -> its text, or None if there was none.
-        answer: the text of a button, a key, or 0: the question goes away by itself."""
+    def ask(self, dlg, answer, meanwhile=None, press=None, late=False):
+        """Press the button that adds them (or another), and answer the question
+        about clips that were not watched to the end -> its text, or None if there
+        was none.  answer: the text of a button, a key, or 0: the question goes away
+        by itself.  meanwhile: what happens before the answer, or, if it is late,
+        when the question has just closed."""
         asked, since = [], time.time()
 
         def reply():
@@ -179,20 +181,26 @@ class ReviewTests(unittest.TestCase):
                 return
             if box.text() not in asked:
                 asked.append(box.text())
-                self.assertFalse(dlg._timer.isActive())     # nothing goes on behind it
+                if press is None:
+                    self.assertFalse(dlg._timer.isActive())     # nothing goes on behind it
+                if meanwhile is not None and not late:
+                    meanwhile()
                 if isinstance(answer, str):
                     next(b for b in box.buttons() if b.text() == answer).click()
                 elif answer == 0:
                     box.done(0)
                 elif answer:
                     QTest.keyClick(box, answer)             # (Esc takes 0.1 s on a Mac)
+                if late:
+                    self.app.processEvents()
+                    meanwhile()
             elif time.time() - since > 5:                   # not expected, or the key does nothing
                 asked.append('still there')
                 box.done(0)
         timer = QTimer()
         timer.timeout.connect(reply)
         timer.start(20)
-        dlg.ok.click()
+        (press or dlg.ok.click)()
         timer.stop()
         self.assertLess(len(asked), 2)
         return asked[0] if asked else None
@@ -576,6 +584,119 @@ class ReviewTests(unittest.TestCase):
             go_on.set()
         self.pump_until(lambda: all(f.done() for f in running))
         self.assertEqual(self.copies(), {})
+
+    def held_back(self, *images):
+        """-> (dialog, reads): of the images only the first frame of the first one can
+        be read until reads() is called.  It is on the screen, and stands still."""
+        go_on, real = threading.Event(), hva.erased_picture
+        self.addCleanup(go_on.set)
+
+        def slow(args, *rest):
+            if not args[0].endswith('1.dcm') or args[1:2] not in ((), (0,)):
+                go_on.wait(20)
+            return real(args, *rest)
+        for w in self.app.topLevelWidgets():                # (one of a subtest that failed)
+            if isinstance(w, ReviewDialog) and w.isVisible():
+                w.done(0)
+        patch = mock.patch.object(hva, 'erased_picture', slow)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.dialogs = getattr(self, 'dialogs', 0) + 1
+        dlg = self.add(self.study(f'us{self.dialogs}', *images), name=f'US{self.dialogs}')
+        dlg._get_executor = None
+        self.shown(dlg)
+        if dlg.item.frames > 1:
+            QTest.keyClick(dlg.list, Qt.Key.Key_S)
+        self.assertEqual([set(i.shown) for i in dlg.items], [{0}] + [set()] * (len(images) - 1))
+
+        def reads():
+            go_on.set()
+            self.pump_until(lambda: (id(dlg.item), dlg._frame) in dlg._pictures)
+            self.pump(0.1)
+        return dlg, reads
+
+    def test_what_comes_behind_the_question_does_not_count(self):
+        """The question is about what was looked at before it was asked."""
+        slow, look, add = dict(frames=9, tags={'CineRate': 1}), 'lib_rv_part_look', 'lib_rv_part_add'
+        for what, second, frame, late in (('an image', {}, 0, False), ('just as it closes', {}, 0, True),
+                                          ('a clip nobody saw', slow, 0, False), ('more of the clip', None, 4, False)):
+            for answer in (look, add):
+                with self.subTest(what, answer=answer):
+                    dlg, reads = self.held_back(slow, *([] if second is None else [second]))
+                    item = dlg.items[-1]
+                    if second is None:
+                        dlg.slider.setValue(frame)
+                    else:
+                        QTest.keyClick(dlg.list, Qt.Key.Key_Down)
+                    self.pump(0.1)
+                    self.assertEqual(dlg.canvas.text, self.text('lib_rv_loading'))
+                    behind = []
+
+                    def meanwhile():
+                        reads()
+                        behind.append((dlg.ok.text(), [set(i.shown) for i in dlg.items]))
+                    self.assertEqual(self.ask(dlg, self.text(answer), meanwhile, late=late),
+                                     self.text('lib_rv_part').format(n=1, frames=8))
+                    self.assertEqual(behind, [(self.text('lib_rv_ok').format(n=1),
+                                               [{0}] + [set()] * (len(dlg.items) - 1))])
+                    if answer == add:
+                        self.assertEqual([(set(look['shown']), about['frames']) for about, look in dlg.approved()],
+                                         [({0}, 9)])
+                        self.wait()
+                        self.assertEqual({k: ds.DeidentificationMethod[-1] for k, ds in self.copies().items()},
+                                         {1: 'Screen around the image erased, result looked at in part'})
+                        self.left_out()
+                        continue
+                    self.assertIs(dlg.item, dlg.items[0])       # and then it can be looked at
+                    if second is None:
+                        dlg.slider.setValue(frame)
+                    else:
+                        self.assertFalse(item.seen)
+                        dlg.list.setCurrentRow(dlg._rows.index(item))
+                    self.pump_until(lambda: frame in item.shown)
+                    self.assertIsNotNone(dlg.canvas.image)
+                    dlg.done(0)
+                    self.left_out()
+
+    def test_what_comes_behind_another_question_does_not_count(self):
+        """Whether to cancel: there is nobody to see what comes, and a clip waits."""
+        dlg, reads = self.held_back({}, {}, dict(frames=9, tags={'CineRate': 100}))
+        dlg.items[1].shown[0] = b''                         # (two, so that it asks)
+        QTest.keyClick(dlg.list, Qt.Key.Key_Down)
+        QTest.keyClick(dlg.list, Qt.Key.Key_Down)
+        clip, behind = dlg.items[2], []
+
+        def meanwhile():
+            reads()
+            self.pump(0.2)
+            behind.append((dict(clip.shown), dlg._frame))
+        self.assertEqual(self.ask(dlg, Qt.Key.Key_Escape, meanwhile, dlg.reject), self.text('lib_rv_really').format(n=2))
+        self.assertEqual(behind, [({}, 0)])
+        self.assertTrue(dlg.isVisible())
+        self.assertIn(0, clip.shown)                        # now it is there to be seen, and goes on
+        self.pump_until(lambda: not clip.unseen)
+
+    def test_what_comes_behind_a_message_does_not_count(self):
+        """Another copy or an export may end meanwhile, and says so."""
+        for images, row in (([{}, {}], 1), ([dict(frames=9, tags={'CineRate': 100})], 0)):
+            with self.subTest(images=len(images)):
+                dlg, reads = self.held_back(*images)
+                dlg.list.setCurrentRow(dlg._rows.index(dlg.items[row]))
+                if not row:
+                    dlg._toggle_play()
+                before = [set(i.shown) for i in dlg.items]
+                box = QMessageBox(QMessageBox.Icon.Information, '', 'Done', parent=self.page)
+                box.open()
+                self.assertIs(self.app.activeModalWidget(), box)
+                reads()
+                if not row:
+                    self.pump_until(lambda: (id(dlg.item), 1) in dlg._pictures)
+                    self.pump(0.2)
+                self.assertEqual([set(i.shown) for i in dlg.items], before)
+                box.done(0)
+                self.pump_until(lambda: not dlg.item.unseen)        # by itself
+                dlg.done(0)
+                self.left_out()
 
     def test_images_that_cannot_be_read_do_not_go_in(self):
         uid = self.study('us', {}, dict(frames=3), {})

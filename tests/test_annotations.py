@@ -710,17 +710,49 @@ class Shared(Case):
         self.assertEqual(self.library.mark_counts(uid), {uid: (2, 2, 0)})
         self.assertEqual(panel.annotations()[0]['study'], uid)
 
-    def test_a_region_on_all_b_values_and_in_the_group(self):
-        folder, place = os.path.join(self.data, 'dwi'), generate_uid()
+    def dwi(self):
+        """A folder with one series of two b-values, 3 images each."""
+        folder, series = os.path.join(self.data, 'dwi'), generate_uid()
         for b in (0, 1000):
             for k in range(1, 4):
                 path = os.path.join(folder, f'{b}-{k}.dcm')
-                write_file(path, study_uid=self.uid, series_uid=place, modality='MR', series_number=5,
+                write_file(path, study_uid=self.uid, series_uid=series, modality='MR', series_number=5,
                            series_description='DWI', instance_number=k + (3 if b else 0))
                 ds = pydicom.dcmread(path)
                 ds.ImagePositionPatient = [0, 0, k * 3.0]
                 ds.DiffusionBValue = float(b)
                 ds.save_as(path)
+        return folder
+
+    def test_a_region_is_on_an_image_once(self):
+        """The panels of a group can show the same images."""
+        self.dwi()
+        for folder, there, images in (('a', 0, 1), ('dwi', 0, 2), ('dwi', 3, 2)):       # (3: of the other b-value)
+            with self.subTest(folder, there=there):
+                self.open(folder)
+                self.win._change_layout('1x2')
+                self.pump(0.05)
+                first, second = self.win.viewer_grid.panels[:2]
+                self.win.viewer_grid._activate(second)
+                second.load_series(first.series)
+                first.show_frame(0)
+                second.show_frame(there)
+                first.sync_manager.ctrl_clear()
+                for panel in (first, second):
+                    first.sync_manager.ctrl_add(panel)
+                self.assertTrue(first.sync_manager.is_active)
+                for tool, points in (('roi', ((10, 10), (20, 20), (30, 30))), ('polygon', ((10, 20), (10, 40), (30, 40), (30, 20)))):
+                    self.tool(tool)
+                    self.drag(first, *points)
+                    marks = self.library.marks_of(self.uid)
+                    self.assertEqual(len(marks), images)
+                    self.assertEqual(len({m['image'] for m in marks}), images)
+                    self.assertIn(first.mark_key()[0], {m['image'] for m in marks})
+                    self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+                    self.assertEqual(self.library.marks_of(self.uid), [])
+
+    def test_a_region_on_all_b_values_and_in_the_group(self):
+        folder = self.dwi()
         # another series with half the pixel size
         fine = generate_uid()
         for k in range(1, 4):
@@ -858,6 +890,20 @@ class KeyImages(Case):
         self.win._reload_marks()
         self.assertIsNone(panel.key_mark())
         self.win._toggle_key_image()
+        self.assertEqual(self.library.mark_counts(), {self.uid: (0, 0, 1)})
+
+    def test_an_image_that_is_marked_twice_is_one(self):
+        """By another version, which gives the marks other ids."""
+        panel = self.open()[0]
+        self.win._toggle_key_image()
+        self.library.put_marks([{**panel.key_mark(), 'id': 'key-other'}])
+        self.win._reload_marks()
+        self.assertEqual(len(panel._store.on(panel.mark_key())), 2)
+        self.assertEqual(self.library.mark_counts(), {self.uid: (0, 0, 1)})
+        self.win._toggle_key_image()
+        self.assertIsNone(panel.key_mark())
+        self.assertEqual(self.library.mark_counts(), {})
+        self.win.marks.undo(panel.series)
         self.assertEqual(self.library.mark_counts(), {self.uid: (0, 0, 1)})
 
     def test_they_stay_through_layouts(self):

@@ -10,11 +10,11 @@ import functools
 import math
 from concurrent.futures import BrokenExecutor, CancelledError, ThreadPoolExecutor
 
-from PyQt6.QtCore import QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
-    QPushButton, QSizePolicy, QSlider, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QMessageBox, QPushButton, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
 import numpy as np
@@ -205,6 +205,7 @@ class ReviewDialog(QDialog):
         self._jobs = {}                                # (item, frame) -> future that is wanted
         self._reads = set()                            # all that have not ended
         self._over = False
+        self._asking = False                           # from before a question until its answer is dealt with
         self._pictures = {}                            # (item, frame) -> (QImage, hva._digest), oldest first
         self._frame = 0
         self._playing = False
@@ -383,7 +384,8 @@ class ReviewDialog(QDialog):
         item = self.item
         picture, digest = self._pictures.get((id(item), self._frame), (None, None))
         if picture is not None:
-            item.shown[self._frame] = digest
+            if not self._covered():
+                item.shown[self._frame] = digest
             if self.bright.isChecked():
                 picture = _brighter(picture)
         self._want()
@@ -511,7 +513,21 @@ class ReviewDialog(QDialog):
         self._frame = frame % self.item.frames
         self._refresh()
 
+    def _covered(self):
+        """Whether something is in front of the picture: a question of this window,
+        or what the program says when another job has ended.  What gets there
+        meanwhile has not been looked at, and a clip does not go on."""
+        return self._asking or QApplication.activeModalWidget() not in (None, self)
+
+    def event(self, ev):
+        out = super().event(ev)
+        if ev.type() == QEvent.Type.WindowUnblocked and not self._over:
+            self._refresh()                     # now it can be seen
+        return out
+
     def _play_on(self):
+        if self._covered():
+            return
         item = self.item
         after = (self._frame + 1) % item.frames
         if (id(item), after) in self._pictures:
@@ -575,8 +591,8 @@ class ReviewDialog(QDialog):
         looked at to the end are asked about; Esc goes on looking, too."""
         part = [i for i in self.items if i.in_part()]
         if part:
-            self._playing = False                # nothing changes behind the question
-            self._timer.stop()
+            self._asking = True                  # what goes in is what the question is about
+            self._playing = False
             self._refresh()
             box = QMessageBox(QMessageBox.Icon.Warning, self._tr('lib_rv_title'), self._tr('lib_rv_part').format(
                 n=len(part), frames=sum(i.unseen for i in part)), parent=self)
@@ -586,6 +602,7 @@ class ReviewDialog(QDialog):
             box.setEscapeButton(look)
             box.exec()
             if box.clickedButton() is not add:           # however it was closed
+                self._asking = False
                 self._look_at(part[0])
                 return
         self.accept()
@@ -606,11 +623,15 @@ class ReviewDialog(QDialog):
         """Cancel, Esc and the window's own button: not without asking when the
         work of looking at them would be lost."""
         going = sum(i.goes_in() for i in self.items)
+        self._asking = True
         if going < 2 or QMessageBox.question(
                 self, self._tr('lib_rv_title'), self._tr('lib_rv_really').format(n=going),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             super().reject()
+            return
+        self._asking = False
+        self._refresh()
 
     def _end(self):
         self._over = True

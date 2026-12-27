@@ -1974,9 +1974,9 @@ class _Marks(QObject):
 
     def toggle_key(self, image, window):
         """Make an image a key image, or an ordinary one again -> whether it is one now."""
-        now = next((m for m in self.on(self.key(image)) if m['type'] == 'key'), None)
-        new = self.make('key', image, window=[round(v, 2) for v in window]) if now is None else None
-        self.put([hvm.deleted(now) if now is not None else new])
+        marked = [m for m in self.on(self.key(image)) if m['type'] == 'key']     # (one, but for other versions)
+        new = None if marked else self.make('key', image, window=[round(v, 2) for v in window])
+        self.put([hvm.deleted(m) for m in marked] or [new])
         return new is not None
 
     def key_images(self, images):
@@ -2692,7 +2692,8 @@ class DicomPanel(QWidget):
 
     def _with_copies(self, mark):
         """A region that was drawn, and the same one on the other b-values of a
-        DWI and on the images of a synchronised group."""
+        DWI and on the images of a synchronised group: one for each image, though
+        several panels may show it."""
         kind, points = mark['type'], mark['points']
         out = [mark]
         di = self.dwi_info
@@ -2719,7 +2720,11 @@ class DicomPanel(QWidget):
                     continue
                 panel.show_frame(i)
                 out.append(panel._new_mark(kind, [(r + 0.5, c + 0.5) for r, c in to]))
-        return [m for m in out if m is not None]
+        first = {}
+        for m in out:
+            if m is not None:
+                first.setdefault((m['study'], m['image'], m['frame']), m)
+        return list(first.values())
 
     # drawing
     _MARK_COLOURS = {'arrow': QColor(255, 145, 0), 'text': QColor(255, 255, 255),
