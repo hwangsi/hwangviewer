@@ -833,7 +833,7 @@ class LibraryPageTests(Waits, unittest.TestCase):
         self.page.open_current()
         self.assertEqual([self.who(paths) for paths, *_ in self.opened], [{('TWO', 'ONE')[k]}])
 
-    def while_reading(self, *acts, until=32):
+    def while_reading(self, *acts, until=32, then=lambda: None):
         """Open the twins that are listed, once for each of acts: it is called
         with the dialog once that says that so many of their files were read.
         The others are not read before self.go is set.  -> how far the dialog
@@ -864,6 +864,7 @@ class LibraryPageTests(Waits, unittest.TestCase):
                 look.start()
                 self.page.open_current()
                 look.stop()
+            then()
             self.go.set()
             self.pump_until(lambda: not any(t.name == 'lib-read-again' for t in threading.enumerate()))
         self.assertIsNone(QApplication.overrideCursor())
@@ -907,6 +908,39 @@ class LibraryPageTests(Waits, unittest.TestCase):
                          [(32, 80, 33), (0, 80, 33)])
         self.assertEqual([len(paths) for paths, *_ in self.opened], [40])
         self.assertEqual(self.warned, [])
+
+    def test_folders_are_taken_away_after_reading_again_was_stopped(self):
+        """It may end later, on a slow drive: no patient comes back with it."""
+        for act in (lambda: self.page.remove_folder(self.lib.roots()[0]['id']), lambda: self.page.wipe_all(),
+                    lambda: self.page.rebuild_index()):
+            shutil.rmtree(os.path.join(self.data, 'twins'), ignore_errors=True)
+            self.page.add_folders([self.data])
+            self.wait()
+            self.many_twins()
+            late = []
+
+            def taken_away():
+                with mock.patch.object(hv_library_ui, '_LATE_WAIT', 0.05), \
+                        mock.patch.object(self.page, 'rescan'):
+                    act()
+                late.extend(t.name for t in threading.enumerate() if t.name == 'lib-read-again')
+            self.while_reading(lambda dlg: dlg.cancel.click(), then=taken_away)
+            self.pump(0.2)
+            self.assertEqual(late, ['lib-read-again'])              # it was reading still
+            count = lambda table: self.lib._conn().execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            self.assertEqual([count(t) for t in ('study', 'series', 'file', 'study_root')], [0] * 4)
+            self.assertEqual(self.page.model.rows, [])
+
+    def test_taking_a_folder_away_waits_for_what_is_being_read(self):
+        self.many_twins()
+        left = []
+
+        def taken_away():
+            threading.Timer(0.1, self.go.set).start()
+            self.page.remove_folder(self.lib.roots()[0]['id'])
+            left.extend(t for t in threading.enumerate() if t.name == 'lib-read-again')
+        self.while_reading(lambda dlg: dlg.cancel.click(), then=taken_away)
+        self.assertEqual((left, len(self.begun)), ([], 64))
 
     def test_the_window_is_closed_while_files_are_read_again(self):
         self.many_twins()

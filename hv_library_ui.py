@@ -79,6 +79,7 @@ _MEMO_HEIGHT = 64           # at least; and always the other in a research or te
 _MEMO_HEIGHT_TYPED = 72
 _READ_NOW = 2000            # files that are read again on the spot; see LibraryPage._certain
 _READ_QUIETLY = 0.4         # s; what takes longer is shown, and can be stopped
+_LATE_WAIT = 3.0            # s, for files that are still being read again after that was stopped
 # Width that the values of the other columns take.  Wider where the title is.
 _WIDTHS = {C_STATUS: 58, C_PATIENT: 166, C_ID: 112, C_SEXAGE: 78, C_DATE: 102, C_MOD: 72,
            C_COUNTS: 108, **{c: cols[f] for c, f in _COL_FIELDS.items()
@@ -4743,19 +4744,19 @@ class LibraryPage(QWidget):
     def _read_again(self, files, total):
         """Read the files of Library.unread(), on a thread: a folder may be on a
         slow drive -> False if the user did not want to wait for it."""
-        read, stop = [0], threading.Event()
+        read, stop, library = [0], threading.Event(), self._library
         earlier = [t for t, _stop in self._rereads]
 
         def work():
             try:
                 for t in earlier:                  # one that was stopped ends first: Windows
                     t.join()                       # moves no folder in which a file is open
-                self._library.read_again(files, *self._executors, stop.is_set,
-                                         lambda n: read.__setitem__(0, n))
+                library.read_again(files, *self._executors, stop.is_set,
+                                   lambda n: read.__setitem__(0, n))
             except Exception:
                 traceback.print_exc()              # they stay as they are
             finally:
-                self._library.close()              # this thread's connection
+                library.close()                    # this thread's connection
                 if stop.is_set():
                     with contextlib.suppress(RuntimeError):      # (the page is gone)
                         self._read_late.emit()
@@ -4775,6 +4776,17 @@ class LibraryPage(QWidget):
             dlg.deleteLater()
         self.reload()
         return not stop.is_set()
+
+    def _stop_reading(self, timeout=15.0):
+        """Before the folders of the library change: nothing reads for its index
+        any more, neither the scan nor what the user has stopped (_read_again).
+        That may take longer on a slow drive, and then finds its files gone."""
+        self.scanner.stop(wait=True, timeout=timeout)
+        end = time.monotonic() + _LATE_WAIT
+        for _thread, stop in self._rereads:
+            stop.set()
+        for thread, _stop in self._rereads:
+            thread.join(max(0, end - time.monotonic()))
 
     def _still_here(self, uids, rid=None):
         """Those of the selected studies that are in the list after _certain(),
@@ -4967,6 +4979,8 @@ class LibraryPage(QWidget):
         """Ask for a name; studies given go into the new collection, from the
         folder or collection `source` as in add_to_collection."""
         self._flush_edits()                 # what was just typed goes along
+        if uids and (not self._certain(uids) or not (uids := self._still_here(uids))):
+            return                          # before there is a collection, that would stay empty
         source = self._viewed_root() if source is None else source
         made = []
 
@@ -5612,7 +5626,7 @@ class LibraryPage(QWidget):
     def _paused(self, fn):
         """Run fn with no scan in progress, then resume scanning if one was."""
         was_busy = self.scanner.busy()
-        self.scanner.stop(wait=True)
+        self._stop_reading()
         try:
             return fn()
         finally:
@@ -5710,11 +5724,7 @@ class LibraryPage(QWidget):
         finally:
             self._memo_timer.stop()
             self._fields_timer.stop()
-            self.scanner.stop(wait=True, timeout=3.0)
-            for _thread, stop in self._rereads:
-                stop.set()
-            for thread, _stop in self._rereads:
-                thread.join(3.0)
+            self._stop_reading(3.0)
             # An export also deletes what it made, retrying if a file is open.
             self.copier.stop(wait=True, timeout=20.0 if self.copier.busy_exporting() else 5.0)
             self._finish_sync(5.0)
@@ -5890,7 +5900,7 @@ class LibraryPage(QWidget):
     def use_library(self, library):
         """Continue in another library file (an exact copy of the one in use)."""
         self._flush_edits()
-        self.scanner.stop(wait=True)
+        self._stop_reading()
         self.copier.stop(wait=True)
         self._finish_sync(15.0)
         old, self._library = self._library, library
@@ -5947,7 +5957,7 @@ class LibraryPage(QWidget):
         """Throw the index away and read every folder again.  Status, stars,
         memos and tags are kept."""
         self._flush_edits()
-        self.scanner.stop(wait=True)
+        self._stop_reading()
         self._library.clear_index()
         self.reload()
         self.rescan()
@@ -5958,7 +5968,7 @@ class LibraryPage(QWidget):
         self._flush_edits()                    # collections keep theirs
         self._memo_timer.stop()
         self._detail_uid = None
-        self.scanner.stop(wait=True)
+        self._stop_reading()
         self.copier.stop(wait=True)
         self._finish_sync(15.0)
         self._library.wipe()

@@ -1193,12 +1193,15 @@ class CollectionPageTests(Waits, unittest.TestCase):
             self.page.add_to_collection([lacking], rid)
             self.assertEqual(self.warnings, [self.page._tr('lib_msg_unread')])
             self.assertFalse(self.page.copier.busy())
+            with mock.patch.object(_NewCollectionDialog, 'exec', side_effect=AssertionError('asked before')):
+                self.page.new_collection_dialog([lacking])      # nor is there an empty one
+            self.assertEqual(len(self.warnings), 2)
             self.wait()
             self.assertEqual(self.rows_in(rid), [])
             self.page.add_to_collection([lacking], rid)
             self.wait()
             self.assertEqual([r['n_images'] for r in self.rows_in(rid)], [5])
-        self.assertEqual(len(self.warnings), 1)
+        self.assertEqual(len(self.warnings), 2)
 
     def test_only_what_is_still_in_a_collection_is_taken_out(self):
         """The copy listed there as the one patient's is the other's."""

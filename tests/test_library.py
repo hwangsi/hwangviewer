@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -817,6 +818,112 @@ class StorageTests(LibraryCase):
         lib.read_again(lib.unread([lacking, other], whole=True), progress=told.append)
         self.assertEqual((told, told[-1]), (sorted(told), 90))
         self.assertEqual((count([lacking, other]), len(lib.study_files(lacking, rid))), ({}, 42))
+
+    def rows(self, lib):
+        return {t: lib._conn().execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                for t in ('study', 'series', 'file', 'study_root')}
+
+    def test_what_is_read_again_late_brings_nothing_back(self):
+        """Its reading was stopped, and ends after the folder was taken off the
+        list, or everything was erased: nothing of the patients comes back, nor
+        does it get into another folder that has the number now."""
+        write_twins(os.path.join(self.data, '1'), os.path.join(self.data, '2'), n=20)
+        other = os.path.join(self.tmp, 'other')                     # with files of the same names
+        others = set(write_twins(os.path.join(other, '1'), os.path.join(other, '2'), n=20)[:2])
+        rid = self.add()
+        self.lib.scan_root(rid)
+        self.lib.close()
+        nothing = dict.fromkeys(('study', 'series', 'file', 'study_root'), 0)
+
+        def another(lib):
+            lib.remove_root(rid)
+            self.assertEqual(lib.add_root(other)[0], rid)            # the number is used again
+            lib.scan_root(rid)
+            with lib._conn() as conn:                               # and they have to be read again as well
+                conn.execute("UPDATE file SET mtime_ns=NULL")
+            return self.rows(lib)
+
+        def again(lib):
+            lib.wipe()
+            self.assertEqual(lib.add_root(self.data)[0], rid)
+            return self.rows(lib)
+
+        def scanned(lib):                                           # with a file gone, and another changed
+            gone, changed = (os.path.join(self.data, '2', f'{k}.dcm') for k in (1, 2))
+            os.remove(gone)
+            ds = dcmread(changed)
+            ds.StudyInstanceUID = generate_uid()
+            ds.save_as(changed)
+            lib.scan_root(rid)
+            return self.rows(lib)
+        for what, act in (('taken off the list', lambda lib: lib.remove_root(rid)), ('erased', Library.wipe),
+                          ('index made anew', Library.clear_index), ('another folder', another),
+                          ('erased and added again', again), ('scanned', scanned)):
+            with self.subTest(what):
+                path = os.path.join(self.tmp, what + '.db')
+                shutil.copy(self.lib.db_path, path)
+                as_version(2, path)
+                lib, window = Library(path), Library(path)          # the reading has a connection of its own
+                self.addCleanup(lib.close)
+                self.addCleanup(window.close)
+                files, expected = lib.unread([lib.studies()[0]['study_uid']], whole=True), []
+                self.assertEqual([len(rels) for rels in files.values()], [40])
+                lib.read_again(files, is_cancelled=lambda: bool(expected),
+                               progress=lambda n: expected or expected.append(act(window) or nothing))
+                self.assertEqual(self.rows(lib), expected[0])
+                self.assertEqual(self.rows(lib), self.rows(window))
+                if what == 'another folder':
+                    self.assertEqual({s['study_uid'] for s in window.studies()}, others)
+                self.assertEqual(self.rows(lib)['study'], {'another folder': 2, 'scanned': 3}.get(what, 0))
+
+    def test_what_is_read_again_is_written_for_the_folder_that_was_read(self):
+        write_twins(os.path.join(self.data, '1'), os.path.join(self.data, '2'))
+        rid = self.add()
+        self.lib.scan_root(rid)
+        lib = self.reopened(2)
+        files = lib.unread([lib.studies()[0]['study_uid']])
+        looked, root_path, read = [], lib.root_path, hv_library.read_index_record
+
+        def look(root_id):
+            looked.append(root_id)
+            if len(looked) == 2:               # it is still there; and nobody can take it away before the end
+                other = sqlite3.connect(lib.db_path, timeout=0)
+                try:
+                    with self.assertRaises(sqlite3.OperationalError):
+                        other.execute("DELETE FROM root")
+                finally:
+                    other.close()
+            return root_path(root_id)
+
+        def changed(path):                      # just after it was read
+            rec = read(path)
+            os.utime(path, (1, 1))
+            return rec
+        with mock.patch.object(lib, 'root_path', look), mock.patch.object(hv_library, 'read_index_record', changed):
+            lib.read_again(files)
+        self.assertEqual((looked, len(lib.studies())), ([rid, rid], 2))
+        self.assertEqual(lib.scan_root(rid)['read'], 6)              # so the scan reads them once more
+
+    def test_reading_again_that_was_stopped_looks_at_nothing_more(self):
+        """Not at the rest of the folder, nor at the next one."""
+        places = [os.path.join(self.tmp, name) for name in ('f1', 'f2')]
+        for place in places:
+            write_twins(os.path.join(place, '1'), os.path.join(place, '2'), n=40)
+        for place in places:
+            self.lib.scan_root(self.lib.add_root(place)[0])
+        lib = self.reopened(2)
+        files = lib.unread([s['study_uid'] for s in lib.studies()], whole=True)
+        self.assertEqual([len(rels) for rels in files.values()], [80, 80])
+        looked, told, stat = [], [], os.stat
+
+        def look(path, *args, **kwargs):
+            if str(path).endswith('.dcm'):
+                looked.append(str(path))
+            return stat(path, *args, **kwargs)
+        with mock.patch.object(hv_library.os, 'stat', look):
+            lib.read_again(files, is_cancelled=lambda: bool(told), progress=told.append)
+        self.assertEqual((told, len(set(looked))), ([32], 32))
+        self.assertEqual(sum(map(len, lib.unread([s['study_uid'] for s in lib.studies()], whole=True).values())), 128)
 
     def test_a_file_whose_series_is_not_in_an_earlier_index_is_read_again(self):
         uid, (series, _other) = write_study(os.path.join(self.data, 'a'), series=[(1, 'Ax', 3), (2, 'Co', 2)])
