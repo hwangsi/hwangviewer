@@ -125,7 +125,8 @@ CREATE TABLE IF NOT EXISTS file(
     sop_uid         TEXT,
     series_id       INTEGER,
     instance_number INTEGER,
-    patient         TEXT,           -- [ID, name, birth date]; NULL: not read since version 2
+    patient         TEXT,           -- [ID, name, birth date]; NULL: not read since version 2.
+                                    -- '' for one that is not DICOM: see _NOT_DICOM
     UNIQUE(root_id, relpath));
 CREATE INDEX IF NOT EXISTS file_series ON file(series_id, root_id);
 CREATE INDEX IF NOT EXISTS file_unread ON file(series_id) WHERE mtime_ns IS NULL;
@@ -199,7 +200,10 @@ ON CONFLICT(root_id, relpath) DO UPDATE SET
     size=excluded.size, mtime_ns=excluded.mtime_ns, sop_uid=excluded.sop_uid,
     series_id=excluded.series_id, instance_number=excluded.instance_number, patient=excluded.patient
 """
-_NOT_DICOM = (None,) * 5            # of those, for a file that is not to be read again
+# Of those, for a file that is not DICOM and need not be read again.  Up to v4.9.2
+# the patient of such a file was NULL, and it may have been one that could not be
+# opened just then: those are read once more.
+_NOT_DICOM = (None, None, None, None, '')
 
 
 def _index_rows(root_id, rel, size, mtime_ns, r, now):
@@ -271,13 +275,19 @@ def _age_text(age, birth, study_date):
         return ''
 
 
+UNOPENED = False                    # in place of a record, like None
+
+
 def read_index_record(path_str):
-    """The handful of tags the study list needs from one file, or None if it
-    is not a DICOM image."""
+    """The handful of tags the study list needs from one file; None if it is
+    not a DICOM image; UNOPENED if that cannot be told, because the file could
+    not be opened or read (in use, a drive that is gone, no permission)."""
     try:
         ds = pydicom.dcmread(path_str, stop_before_pixels=True, force=True,
                              specific_tags=_INDEX_TAGS)
         return index_record(ds) if _is_image_header(ds) else None
+    except OSError as exc:
+        return None if exc.errno is None else UNOPENED      # (pydicom raises some of its own)
     except Exception:
         return None
 
@@ -310,13 +320,13 @@ def index_record(ds):
 
 
 def read_index_records(path_strs):
-    """One worker task: records in the same order as the paths (None = not DICOM)."""
+    """One worker task: what read_index_record says, in the order of the paths."""
     return [read_index_record(s) for s in path_strs]
 
 
 def read_with_stat(path_strs):
     """Another one: (size, mtime_ns, record), as the file was before it was read;
-    None if it is not there or is not DICOM."""
+    None (or UNOPENED) if it is not there, cannot be read or is not DICOM."""
     out = []
     for s in path_strs:
         try:
@@ -332,7 +342,7 @@ def read_with_stat(path_strs):
 # ─────────────────────────────────────────────────────────────
 #  Folder walk and batched reading
 # ─────────────────────────────────────────────────────────────
-def _walk_candidates(root, is_cancelled, leave_out=(), parts=None):
+def _walk_candidates(root, is_cancelled, leave_out=(), parts=None, shut=None):
     """{relpath: (size, mtime_ns)} of the files under root worth a header read.
 
     Same rules as opening a folder in the viewer (skip dot files and the
@@ -341,7 +351,10 @@ def _walk_candidates(root, is_cancelled, leave_out=(), parts=None):
     extension-less file names.  size and mtime come from the directory listing,
     so an unchanged tree costs no per-file system call on Windows.
     leave_out: folders (normcase'd paths) that are indexed on their own.
-    parts: a list that gets the paths of half-written copies."""
+    parts: a list that gets the paths of half-written copies.
+    shut: a set that gets the relpaths of what could not be looked at ('' = root
+    itself): what is in such a folder is not known, which is not the same as
+    nothing."""
     out = {}
     stack = [(root, '')]
     while stack:
@@ -367,6 +380,8 @@ def _walk_candidates(root, is_cancelled, leave_out=(), parts=None):
                             continue
                         st = e.stat()
                     except OSError:
+                        if shut is not None:
+                            shut.add(sub)
                         continue
                     ext = os.path.splitext(name)[1].lower()
                     if ext == '.dcm':
@@ -374,6 +389,8 @@ def _walk_candidates(root, is_cancelled, leave_out=(), parts=None):
                     elif ext not in _NON_DICOM_EXTS and name.lower() not in _NON_DICOM_NAMES:
                         other.append((sub, st))
         except OSError:
+            if shut is not None:
+                shut.add(rel)
             continue
         for sub, st in (dcm or other):
             out[sub] = (st.st_size, st.st_mtime_ns)
@@ -1037,6 +1054,7 @@ class Library:
                              "WHERE root_id=?", (new_id, prefix, rid))
                 conn.execute("DELETE FROM study_root WHERE root_id=?", (rid,))
                 conn.execute("DELETE FROM root WHERE id=?", (rid,))
+                conn.execute("DELETE FROM meta WHERE key=?", (f"counted:{rid}",))
                 self._online.pop(rid, None)
             if inner:
                 self._summarise_root(conn, new_id)
@@ -1058,7 +1076,7 @@ class Library:
             conn.execute("DELETE FROM study_fields WHERE root_id=?", (root_id,))   # ids are used again
             conn.execute("DELETE FROM root WHERE id=?", (root_id,))
             conn.executemany("DELETE FROM meta WHERE key=?", [
-                (f"{what}:{root_id}",) for what in ('manifest', 'entries', 'parts', 'marks')])
+                (f"{what}:{root_id}",) for what in ('manifest', 'entries', 'parts', 'marks', 'counted')])
             self._prune(conn)
         self._online.pop(root_id, None)
 
@@ -1106,15 +1124,18 @@ class Library:
         0 while the folder is being listed; committed says the visible study
         list changed.  Returns a dict of counts.
 
+        A file that could not be opened ('unopened' counts them) stays as it is
+        in the index, or out of it, and the next scan tries again.
+
         One that was stopped may end late, on a slow drive, when the folder has
         been taken off the list: 'missing', as if it had never been there."""
         res = {'root_id': root_id, 'missing': False, 'offline': False, 'cancelled': False,
-               'files': 0, 'read': 0, 'added': 0, 'removed': 0, 'seconds': 0.0,
+               'files': 0, 'read': 0, 'added': 0, 'removed': 0, 'unopened': 0, 'seconds': 0.0,
                'pool_error': None}
         try:
             self._scan(root_id, res, progress, cancel, get_executor, discard_executor)
         except _Gone:
-            res['missing'] = True
+            res.update(missing=True, added=0, removed=0, unopened=0)
         return res
 
     def _scan(self, root_id, res, progress, cancel, get_executor, discard_executor):
@@ -1136,18 +1157,29 @@ class Library:
         if progress:
             progress(0, 0, False)
         parts = [] if is_collection else None        # nothing is ever deleted in a folder
+        shut = set()
         found = _walk_candidates(root_path, is_cancelled, {
             os.path.normcase(p) for (p,) in conn.execute(
-                "SELECT path FROM root WHERE kind<>'folder'") if _is_inside(p, root_path)}, parts)
+                "SELECT path FROM root WHERE kind<>'folder'") if _is_inside(p, root_path)}, parts, shut)
         if is_cancelled():
             res['cancelled'] = True
             return
+        if '' in shut:                              # unplugged just now
+            self._online[root_id], res['offline'] = False, True
+            return
         if is_collection:
-            self._drop_parts(root_id, root_path, parts)
+            self._drop_parts(root_id, root, parts)
 
+        def is_shut(rel):
+            while rel and rel not in shut:
+                rel = rel.rpartition('/')[0]
+            return rel in shut
+
+        # (-2: noted as not DICOM up to v4.9.2, see _NOT_DICOM)
         known = {rel: (size, mt) for rel, size, mt in conn.execute(
-            "SELECT relpath, size, mtime_ns FROM file WHERE root_id=?", (root_id,))}
-        gone = [(root_id, rel) for rel in known if rel not in found]
+            "SELECT relpath, size, CASE WHEN series_id IS NULL AND patient IS NULL THEN -2 ELSE mtime_ns END "
+            "FROM file WHERE root_id=?", (root_id,))}
+        gone = [(root_id, rel) for rel in known if rel not in found and not is_shut(rel)]
         # Files indexed up to v4.3 with an ID made from the folder's path are
         # read once more, for one that survives a move.
         old_ids = {} if is_collection else dict(conn.execute(
@@ -1158,6 +1190,7 @@ class Library:
                       if known.get(rel) != sig or rel in old_ids)
         synthetic = _SyntheticIds(conn, root_id, root_path, found, is_collection)
         res['files'], res['removed'] = len(found), len(gone)
+        res['unopened'] = sum(rel not in found for rel in known) - len(gone)
 
         if gone:
             with self._writing(root_id, root):
@@ -1188,6 +1221,9 @@ class Library:
             for k, r in enumerate(recs):
                 rel = todo[offset + k]
                 size, mt = found[rel]
+                if r is UNOPENED:
+                    res['unopened'] += 1
+                    continue
                 if r is None:
                     files.append((root_id, rel, size, mt, *_NOT_DICOM))
                     continue
@@ -1206,9 +1242,9 @@ class Library:
             if len(files) >= _FLUSH_EVERY:
                 with self._writing(root_id, root):
                     write()
-                    if since_notify >= _NOTIFY_EVERY:
-                        self._summarise_root(conn, root_id)
-                        since_notify, committed = 0, True
+                if since_notify >= _NOTIFY_EVERY:
+                    self._recount(root_id, root)
+                    since_notify, committed = 0, True
             if progress:
                 progress(done, total, committed)
 
@@ -1218,7 +1254,8 @@ class Library:
             write()
             for old, new in synthetic.renamed.items():
                 self._move_user_entry(conn, old, new)
-            self._summarise_root(conn, root_id)
+        self._recount(root_id, root)
+        with self._writing(root_id, root):
             self._prune(conn)
             if not res['cancelled']:
                 conn.execute("UPDATE root SET last_scan=? WHERE id=?", (time.time(), root_id))
@@ -1277,20 +1314,42 @@ class Library:
                     if rec and rec[2]['study_uid'] and rec[2]['series_uid']:
                         read[rel] = _index_rows(root_id, rel, *rec, now)
             done += len(rels)
-            with contextlib.suppress(_Gone), self._writing(root_id, root):
-                rows = [read[rel] for (rel,) in conn.execute(
-                    "SELECT relpath FROM file WHERE root_id=? AND mtime_ns IS NULL AND series_id>0", (root_id,))
-                    if rel in read]
-                if rows:
+            with contextlib.suppress(_Gone):
+                with self._writing(root_id, root):
+                    rows = [read[rel] for (rel,) in conn.execute(
+                        "SELECT relpath FROM file WHERE root_id=? AND mtime_ns IS NULL AND series_id>0", (root_id,))
+                        if rel in read]
                     conn.executemany(_UPSERT_STUDY, {study[0]: study for study, _s, _f in rows}.values())
                     conn.executemany(_UPSERT_SERIES, {one[:2]: one for _s, one, _f in rows}.values())
                     conn.executemany(_UPSERT_FILE, [file for _s, _o, file in rows])
-                    self._summarise_root(conn, root_id)
-                    self._prune(conn)
+                if rows:
+                    self._recount(root_id, root)
+                    with self._writing(root_id, root):
+                        self._prune(conn)
+
+    def _recount(self, root_id, root):
+        """_summarise_root, for a folder whose files have just been written.
+
+        Counting takes seconds in a big one, and whoever wants to save a memo or
+        to open a study meanwhile would have to wait.  So it is done before the
+        transaction, and once more if another count of this folder was written
+        in between (read_again, another window): this one may be the older one."""
+        while True:
+            times = self.setting(f"counted:{root_id}")
+            rows = self._count(self._conn(), root_id)
+            with self._writing(root_id, root):
+                if self.setting(f"counted:{root_id}") == times:
+                    self._put_count(self._conn(), root_id, rows)
+                    return
+
+    @classmethod
+    def _summarise_root(cls, conn, root_id):
+        """Recount which studies this folder holds, where in it, and whose they are."""
+        cls._put_count(conn, root_id, cls._count(conn, root_id))
 
     @staticmethod
-    def _summarise_root(conn, root_id):
-        """Recount which studies this folder holds, where in it, and whose they are."""
+    def _count(conn, root_id):
+        """-> the rows of study_root for a folder, as its files say."""
         def patients(uid, lo, hi):
             return (lo or '') if lo == hi else '\n'.join(who for (who,) in conn.execute(
                 f"SELECT DISTINCT f.patient {_FILES_OF_STUDY} AND f.patient IS NOT NULL", (uid, root_id)))
@@ -1298,19 +1357,22 @@ class Library:
             "SELECT se.study_uid, COUNT(*), MIN(f.relpath), MAX(f.relpath), MIN(f.patient), MAX(f.patient) "
             "FROM file f JOIN series se ON se.id = f.series_id "
             "WHERE f.root_id=? GROUP BY se.study_uid", (root_id,)).fetchall()
+        return [(uid, root_id, n, _common_dir(lo, hi), patients(uid, *who)) for uid, n, lo, hi, *who in rows]
+
+    @staticmethod
+    def _put_count(conn, root_id, rows):
         conn.execute("DELETE FROM study_root WHERE root_id=?", (root_id,))
         conn.executemany(
-            "INSERT INTO study_root(study_uid, root_id, n_files, subdir, patients) VALUES(?, ?, ?, ?, ?)",
-            [(uid, root_id, n, _common_dir(lo, hi), patients(uid, *who)) for uid, n, lo, hi, *who in rows])
-        conn.execute(
-            "UPDATE root SET n_files=(SELECT COUNT(*) FROM file WHERE root_id=? "
-            "AND series_id IS NOT NULL) WHERE id=?", (root_id, root_id))
+            "INSERT INTO study_root(study_uid, root_id, n_files, subdir, patients) VALUES(?, ?, ?, ?, ?)", rows)
+        conn.execute("UPDATE root SET n_files=? WHERE id=?", (sum(row[2] for row in rows), root_id))
+        conn.execute("INSERT INTO meta(key, value) VALUES(?, 1) ON CONFLICT(key) DO UPDATE SET value=value+1",
+                     (f"counted:{root_id}",))
 
     @staticmethod
     def _prune(conn):
         """Drop series and studies that no longer have a file anywhere."""
-        conn.execute("DELETE FROM series WHERE id NOT IN "
-                     "(SELECT DISTINCT series_id FROM file WHERE series_id IS NOT NULL)")
+        conn.execute("DELETE FROM series WHERE NOT EXISTS "        # (looks up each one, not all the files)
+                     "(SELECT 1 FROM file WHERE file.series_id = series.id)")
         conn.execute("DELETE FROM study WHERE study_uid NOT IN "
                      "(SELECT DISTINCT study_uid FROM series)")
         conn.execute("DELETE FROM study_root WHERE study_uid NOT IN "
@@ -2094,18 +2156,24 @@ class Library:
             self._put_exports(busy)
         return found
 
-    def _drop_parts(self, root_id, folder, found):
+    def _drop_parts(self, root_id, root, found):
         """Delete half-written copies in a collection: those a copy job of this
         library had to leave behind, in this run of the program or an earlier
-        one, and whatever else of the kind is a day old."""
+        one, and whatever else of the kind is a day old.  `found` was found in
+        `root` (_root_now), and that can be long ago."""
+        folder = root[0]
         known = json.loads(self.setting(f"parts:{root_id}", '[]'))
+        if self._root_now(root_id) != root:
+            raise _Gone
         for rel in known:
             hvc.drop_leftover(os.path.join(folder, rel), over=True)
         for path in found:
             hvc.drop_leftover(path)
         left = [rel for rel in known if os.path.exists(os.path.join(folder, rel))]
         if left != known:
-            self.set_setting(f"parts:{root_id}", json.dumps(left))
+            with self._writing(root_id, root):
+                self._conn().execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+                                     (f"parts:{root_id}", json.dumps(left)))
 
     # ── de-identified copies ──────────────────────────────────
     def _anon_key(self, root_id):
@@ -2712,7 +2780,9 @@ class Library:
         with conn:
             for t in _INDEX_TABLES:
                 conn.execute(f"DELETE FROM {t}")
-            conn.execute("UPDATE root SET last_scan=NULL, n_files=0")
+            for (rid,) in conn.execute("SELECT id FROM root").fetchall():
+                self._summarise_root(conn, rid)         # (for a scan that is just counting, see _recount)
+            conn.execute("UPDATE root SET last_scan=NULL")
 
     def wipe(self):
         """Erase everything the library stored, user entries included, and

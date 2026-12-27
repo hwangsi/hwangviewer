@@ -33,8 +33,24 @@
 | 15 | 컬렉션 | 새 컬렉션을 만들고 검사 셋을 끌어다 놓는다. 하나를 뺀다. 연구 컬렉션의 입력 칸 | 복사본이 생기고, 뺀 것은 휴지통에 있다. 원본은 그대로다. 시험이 끝나도 휴지통을 비우지 않는다 |
 | 16 | 익명화 | 익명화 컬렉션에 `kim`, `clip`, `twins`를 넣는다. 초음파 확인 창에서 `넣기`. 연결표 저장 | 사본의 헤더와 폴더 이름에 이름과 번호가 없다. 초음파는 확인 창을 거친다. 연결표에 원래 이름이 있다 |
 | 17 | 내보내기 | `kim`을 DICOM으로, NIfTI로. 도중에 한 번 중지 | DICOMDIR 또는 `series.csv`가 있고, 중지하면 DICOM 폴더가 남지 않는다 |
-| 18 | 네트워크 | 11~17을 하는 동안 `Get-NetTCPConnection -OwningProcess <PID>`(워커 포함) | 다른 컴퓨터로 가는 연결이 없다 |
-| 19 | 끝내기 | 재생 중, 스캔 중에 창을 닫는다 | 프로세스와 `_MEI` 폴더가 남지 않는다. `crash_log.txt`가 없거나 비어 있다. `viewer.log`에 이름, 번호, 경로가 없다 |
+| 18 | 여는 방법, 언어 | 한글과 빈칸이 든 경로의 폴더를 창에 끌어다 놓고, EXE 위에도 놓는다. 언어를 바꿨다가 한국어로 돌아온다 | 어느 쪽이든 열린다. 메뉴, 단추, 라이브러리가 바꾼 언어로 나오고 잘린 글이 없다 |
+| 19 | 라이브러리 관리 | 라이브러리 내보내기, 색인 다시 만들기, 모두 지우기, 내보낸 파일 가져오기. 스캔하는 도중에 폴더를 목록에서 뺀다 | 다시 만들거나 가져온 뒤에 메모, 태그, 주석이 그대로다. 모두 지운 뒤와 뺀 뒤에는 그 검사가 다시 나오지 않는다 |
+| 20 | 이전 버전의 라이브러리 | 지난 버전의 EXE로 시험 폴더에 만든 라이브러리(메모, 주석, 일반·익명화 컬렉션)를 새 EXE로 연다. 사용자의 라이브러리로 하지 않는다 | 목록, 메모, 주석, 연결표가 그대로다. 첫 스캔이 오류 없이 끝나고, 두 번째 스캔은 읽는 파일이 없다 |
+| 21 | 네트워크 | 켤 때부터 끌 때까지 아래의 명령을 다른 창에서 돌려 둔다 | 다른 컴퓨터로 가는 연결이 한 번도 없다 |
+| 22 | 끝내기 | 재생 중, 스캔 중에 창을 닫는다 | 프로세스와 `_MEI` 폴더가 남지 않는다. `crash_log.txt`가 없거나 비어 있다. `viewer.log`에 이름, 번호, 경로가 없다 |
+
+21번의 명령(PowerShell). 1초마다 뷰어와 워커의 TCP 연결을 보고, 이 컴퓨터 안의 것이 아니면 적는다. 그보다 짧은 연결과 이름 조회는 `tests/test_editions.py`가 본다.
+
+```powershell
+$local = '0.0.0.0', '::', '127.0.0.1', '::1'
+while ($true) {
+    $ids = (Get-Process HwangViewer* -ErrorAction SilentlyContinue).Id
+    Get-NetTCPConnection -ErrorAction SilentlyContinue |
+        Where-Object { $ids -contains $_.OwningProcess -and $local -notcontains $_.RemoteAddress } |
+        ForEach-Object { "$(Get-Date -Format T) $($_.OwningProcess) $($_.RemoteAddress):$($_.RemotePort)" }
+    Start-Sleep 1
+}
+```
 
 ## 적어 둘 숫자
 

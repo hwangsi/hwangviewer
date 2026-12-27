@@ -15,6 +15,7 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 CORE = sorted(os.path.basename(p) for p in [os.path.join(ROOT, 'dicom_viewer.py'), *glob.glob(
     os.path.join(ROOT, 'hv_*.py'))])
 
@@ -84,7 +85,8 @@ class SourceTests(unittest.TestCase):
                                          'pyqt6'])
 
 
-# Runs in a process of its own: what is imported and connected to is known for all of it.
+# The program as main() starts it, up to where it would wait for the user.  In a
+# process of its own: what is imported and connected to is known for all of it.
 VIEWER = '''
 import os, sys
 asked = []
@@ -102,30 +104,33 @@ from unittest import mock
 from PyQt6.QtWidgets import QApplication, QDockWidget
 from qt_cleanup import close_viewer
 from qt_wait import pump, pump_until, at_once
-app = QApplication(sys.argv[:1])
+def use(app):
+    [win] = [w for w in app.topLevelWidgets() if isinstance(w, dv.DicomViewer)]
+    page = win.library_page
+    with at_once(page):
+        page.add_folders([data])
+        pump_until(lambda: not page.scanner.busy())
+        pump(0.1)
+        page.table.selectRow(0)
+        page.open_selected()
+        pump(0.1)
+    dv._ensure_pool_warm()
+    print('IMAGES', len(win._session.images()))
+    print('MENUS', [a.text() for a in win.menuBar().actions()])
+    print('LAST', [a.text() for a in win._all_tb_actions][-1])
+    print('ADDED', win._extensions, win.findChildren(QDockWidget), win.windowTitle().endswith(dv.APP_VERSION))
+    print('MODULES', sorted(m for m in sys.modules if m.split('.')[0] in (
+        'research', 'ai_panel', 'anthropic', 'openai', 'httpx', 'requests', 'torch') or m == 'PyQt6.QtNetwork'))
+    print('IN', win.extend('research'), win.extend('ai_panel'))     # and if somebody wants them, though they are broken
+    pump(0.05)
+    print('SAID', win.statusBar().currentMessage())
+    close_viewer(win)
+    print('ASKED', asked)
+    return 0
 dv.LocaleManager.instance()._lang = 'en'
-win = dv.DicomViewer()
-win.resize(1400, 900)
-page = win.library_page
-with at_once(page):
-    page.add_folders([data])
-    pump_until(lambda: not page.scanner.busy())
-    pump(0.1)
-    page.table.selectRow(0)
-    page.open_selected()
-    pump(0.1)
-dv._ensure_pool_warm()
-print('IMAGES', len(win._session.images()))
-print('MENUS', [a.text() for a in win.menuBar().actions()])
-print('LAST', [a.text() for a in win._all_tb_actions][-1])
-print('ADDED', win._extensions, win.findChildren(QDockWidget), win.windowTitle().endswith(dv.APP_VERSION))
-print('MODULES', sorted(m for m in sys.modules if m.split('.')[0] in (
-    'research', 'ai_panel', 'anthropic', 'openai', 'httpx', 'requests', 'torch') or m == 'PyQt6.QtNetwork'))
-print('IN', win.extend('research'), win.extend('ai_panel'))     # and if somebody wants them, though they are broken
-pump(0.05)
-print('SAID', win.statusBar().currentMessage())
-close_viewer(win)
-print('ASKED', asked)
+del sys.argv[1:]
+with mock.patch.object(QApplication, 'exec', use):
+    dv.main()
 '''
 
 

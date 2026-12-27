@@ -190,6 +190,7 @@ STRINGS = {
         'lib_msg_offline':    "드라이브가 연결되어 있지 않아 열 수 없습니다: {name}",
         'lib_msg_open_many':  "한 번에 {n}개까지 엽니다. 나머지는 열지 않았습니다.",
         'lib_msg_scan_done':  "색인 완료: {name}  —  새 파일 {added}개, 없어진 파일 {removed}개",
+        'lib_msg_unopened':   "열지 못한 파일 {n}개는 다음 스캔에서 다시 읽습니다.",
         'lib_msg_root_offline': "폴더를 찾을 수 없습니다 (오프라인): {name}",
         'lib_status_hint':    "W: 뷰어로 전환  |  Enter·더블클릭: 열기  |  Esc: 검색 지우기",
         'lib_collections':    "컬렉션",
@@ -514,6 +515,7 @@ STRINGS = {
         'lib_msg_offline':    "Cannot open: the drive is not connected ({name})",
         'lib_msg_open_many':  "Opened {n} studies; the rest of the selection was left closed.",
         'lib_msg_scan_done':  "Indexed {name}  —  {added} new files, {removed} gone",
+        'lib_msg_unopened':   "Files that could not be opened: {n}. The next scan reads them again.",
         'lib_msg_root_offline': "Folder not found (offline): {name}",
         'lib_status_hint':    "W: switch to the viewer  |  Enter / double-click: open  |  Esc: clear search",
         'lib_collections':    "Collections",
@@ -838,6 +840,7 @@ STRINGS = {
         'lib_msg_offline':    "No se puede abrir: la unidad no está conectada ({name})",
         'lib_msg_open_many':  "Se abrieron {n} estudios; el resto de la selección no se abrió.",
         'lib_msg_scan_done':  "Indexado {name}  —  {added} archivos nuevos, {removed} eliminados",
+        'lib_msg_unopened':   "Archivos que no se pudieron abrir: {n}. El próximo escaneo los leerá de nuevo.",
         'lib_msg_root_offline': "Carpeta no encontrada (sin conexión): {name}",
         'lib_status_hint':    "W: cambiar al visor  |  Enter / doble clic: abrir  |  Esc: borrar búsqueda",
         'lib_collections':    "Colecciones",
@@ -1162,6 +1165,7 @@ STRINGS = {
         'lib_msg_offline':    "ドライブが接続されていないため開けません: {name}",
         'lib_msg_open_many':  "一度に開けるのは {n} 件までです。残りは開いていません。",
         'lib_msg_scan_done':  "インデックス完了: {name}  —  新規 {added} 件、削除 {removed} 件",
+        'lib_msg_unopened':   "開けなかったファイル {n} 件は次のスキャンで読み直します。",
         'lib_msg_root_offline': "フォルダが見つかりません（オフライン）: {name}",
         'lib_status_hint':    "W: ビューアに切り替え  |  Enter・ダブルクリック: 開く  |  Esc: 検索をクリア",
         'lib_collections':    "コレクション",
@@ -1486,6 +1490,7 @@ STRINGS = {
         'lib_msg_offline':    "无法打开：驱动器未连接（{name}）",
         'lib_msg_open_many':  "一次最多打开 {n} 个检查，其余未打开。",
         'lib_msg_scan_done':  "索引完成: {name}  —  新增 {added} 个文件，移除 {removed} 个",
+        'lib_msg_unopened':   "有 {n} 个文件无法打开，下次扫描时会重新读取。",
         'lib_msg_root_offline': "找不到文件夹（离线）: {name}",
         'lib_status_hint':    "W: 切换到查看器  |  Enter / 双击: 打开  |  Esc: 清除搜索",
         'lib_collections':    "合集",
@@ -6076,16 +6081,23 @@ class LibraryPage(QWidget):
         name = self._root_name(rid)
         # Counts only: folder names can carry patient names.
         self._log("[LIBRARY] scan folder #{}: {} files, {} read, {} added, {} removed, "
-                  "{:.2f}s{}{}{}".format(
+                  "{:.2f}s{}{}{}{}".format(
                       rid, res.get('files', 0), res.get('read', 0), res.get('added', 0),
                       res.get('removed', 0), res.get('seconds', 0.0),
+                      f"  [{res['unopened']} not opened]" if res.get('unopened') else "",
                       "  [offline]" if res.get('offline') else "",
                       "  [stopped]" if res.get('cancelled') else "",
                       f"  [workers failed: {res['pool_error']}]" if res.get('pool_error')
                       else ("  [error]" if res.get('error') else "")))
         self.reload()
-        if rid in self._after_copy:            # the copy has been reported
-            self._after_copy.discard(rid)
+        reported = rid in self._after_copy     # the copy, as far as it went well
+        self._after_copy.discard(rid)
+        if res.get('unopened'):
+            self.message.emit(self._tr('lib_msg_scan_done').format(
+                name=name, added=f"{res['added']:,}", removed=f"{res['removed']:,}")
+                + '   ' + self._tr('lib_msg_unopened').format(n=f"{res['unopened']:,}"))
+        elif reported:
+            pass
         elif res.get('offline'):
             self.message.emit(self._tr('lib_msg_root_offline').format(name=name))
         elif res.get('added') or res.get('removed'):

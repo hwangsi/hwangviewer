@@ -282,6 +282,32 @@ class CopyTests(CollectionCase):
             self.assertEqual(self.parts(folder), [])
             self.assertEqual(self.lib.setting(f'parts:{cid}'), '[]')
 
+    def test_what_was_held_is_not_noted_again_for_a_collection_that_is_gone(self):
+        """Its scan ended late.  The names of folders are those of patients."""
+        walk = hv_library._walk_candidates
+        with open(os.path.join(self.lib.root_path(self.cid), '.hv-copy-a-3.part'), 'w'):
+            pass
+        for when in 'walk', 'drop':
+            for name, act in ('taken off', lambda lib: lib.remove_root(1)), ('erased', Library.wipe):
+                lib, window = (self.library(f'{when} {name}') for _ in range(2))
+                self.assertEqual(lib.adopt_collection(self.lib.root_path(self.cid))[0], 1)
+                lib.set_setting('parts:1', '["KIM_1/.hv-copy-a-1.part", "KIM_1/.hv-copy-a-2.part"]')
+                dropped = []
+
+                def listed(*args):
+                    if when == 'walk':
+                        act(window)
+                    return walk(*args)
+
+                def drop(path, over=False):
+                    dropped.append(path)
+                    act(window)
+                with self.subTest(name, when=when), mock.patch.object(hv_library, '_walk_candidates', listed), \
+                        mock.patch.object(hvc, 'drop_leftover', drop):
+                    self.assertTrue(lib.scan_root(1)['missing'])
+                    self.assertEqual(len(dropped), 0 if when == 'walk' else 3)
+                    self.assertEqual([k for (k,) in window._conn().execute("SELECT key FROM meta") if ':' in k], [])
+
     def test_scanning_clears_old_leftovers_in_collections_only(self):
         self.copy(self.cid, self.kim, self.src)
         folder = self.lib.root_path(self.cid)

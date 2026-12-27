@@ -3,8 +3,10 @@
     python -m unittest discover -s tests
 """
 
+import contextlib
 import json
 import os
+import pickle
 import shutil
 import sqlite3
 import sys
@@ -64,6 +66,18 @@ def as_version(version, db_path):
         """)
     conn.commit()
     conn.close()
+
+
+def shut(*paths):
+    """Files and folders that cannot be opened."""
+    def closed(real):
+        def act(path, *args, **kwargs):
+            if str(path) in paths:
+                raise PermissionError(13, 'Permission denied')
+            return real(path, *args, **kwargs)
+        return act
+    return (mock.patch.object(hv_library.pydicom, 'dcmread', closed(dcmread)),
+            mock.patch.object(hv_library.os, 'scandir', closed(os.scandir)))
 
 
 class LibraryCase(unittest.TestCase):
@@ -161,6 +175,104 @@ class ScanTests(LibraryCase):
         self.assertEqual((res['files'], res['added']), (3, 2))    # .exe never considered
         self.assertEqual(self.lib.scan_root(rid)['read'], 0)
         self.assertEqual(self.lib.roots()[0]['n_files'], 2)
+
+    def scan(self, rid, closed=()):
+        """-> (read, added, removed, unopened), and how many images each study has then"""
+        opened, listed = shut(*closed)
+        with opened, listed:
+            res = self.lib.scan_root(rid)
+        return (tuple(res[k] for k in ('read', 'added', 'removed', 'unopened')),
+                {s['description']: s['n_images'] for s in self.lib.studies()})
+
+    def test_the_list_grows_while_a_folder_is_scanned(self):
+        for k in range(4):
+            write_study(os.path.join(self.data, str(k)), series=((1, 'Axial', 32),))
+        grown = []
+        with mock.patch.multiple(hv_library, _FLUSH_EVERY=32, _NOTIFY_EVERY=64):
+            self.lib.scan_root(self.add(), lambda done, total, committed: grown.append(
+                (done, committed, len(self.lib.studies()))))
+        self.assertEqual(grown, [(0, False, 0), (32, False, 0), (64, True, 2), (96, False, 2), (128, True, 4)])
+
+    def test_what_is_kept_about_a_folder_goes_with_it(self):
+        write_study(os.path.join(self.data, 'in', 'a'), series=((1, 'Axial', 2),))
+        write_study(os.path.join(self.data, 'b'), series=((1, 'Axial', 2),))
+
+        def left():
+            return [self.lib._conn().execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                    for t in ('root', 'study', 'series', 'file', 'study_root', 'meta')]
+        inner = self.add(os.path.join(self.data, 'in'))
+        self.lib.scan_root(inner)
+        rid = self.add()                                                # takes over what is inside
+        self.assertEqual(left(), [1, 1, 1, 2, 1, 2])
+        self.lib.scan_root(rid)
+        self.assertEqual(left(), [1, 2, 2, 4, 2, 2])
+        shutil.rmtree(os.path.join(self.data, 'b'))
+        self.lib.scan_root(rid)
+        self.assertEqual(left(), [1, 1, 1, 2, 1, 2])
+        self.lib.remove_root(rid)
+        self.assertEqual(left(), [0, 0, 0, 0, 0, 1])                    # the version
+
+    def test_a_file_that_could_not_be_opened_is_not_taken_for_another_kind(self):
+        write_study(os.path.join(self.data, 'a'), series=((1, 'Axial', 10),), study_description='A')
+        os.makedirs(os.path.join(self.data, 'b'))
+        notes = os.path.join(self.data, 'b', 'notes')
+        with open(notes, 'w') as f:
+            f.write('nothing')
+        images = [os.path.join(self.data, 'a', 'S001', f'IM{k:04d}.dcm') for k in range(1, 11)]
+        rid = self.add()
+        self.assertEqual(self.scan(rid, images[:3]), ((11, 7, 0, 3), {'A': 7}))
+        self.assertEqual(self.scan(rid, images[1:3]), ((3, 1, 0, 2), {'A': 8}))
+        self.assertEqual(self.scan(rid), ((2, 2, 0, 0), {'A': 10}))
+        self.assertEqual(self.scan(rid), ((0, 0, 0, 0), {'A': 10}))                      # nor are the notes read again
+        os.utime(images[0], (1, 1))                                      # one that is listed stays so
+        self.assertEqual(self.scan(rid, images[:1]), ((1, 0, 0, 1), {'A': 10}))
+        self.assertEqual(self.scan(rid), ((1, 1, 0, 0), {'A': 10}))
+        os.utime(notes, (1, 1))
+        with mock.patch.object(hv_library.pydicom, 'dcmread', side_effect=OSError("No tag to read")):    # pydicom's own
+            self.assertEqual(self.lib.scan_root(rid)['unopened'], 0)
+        self.assertEqual(self.scan(rid)[0], (0, 0, 0, 0))
+        self.assertIs(pickle.loads(pickle.dumps(hv_library.UNOPENED)), hv_library.UNOPENED)      # from a worker
+
+    def test_a_folder_that_could_not_be_listed_is_not_taken_for_an_empty_one(self):
+        """A network drive that goes away while it is looked through."""
+        for name in 'ab':
+            write_study(os.path.join(self.data, name), series=((1, 'Axial', 3), (2, 'Cor', 2)), study_description=name)
+        rid = self.add()
+        self.scan(rid)
+        os.remove(os.path.join(self.data, 'a', 'S001', 'IM0001.dcm'))
+        b = os.path.join(self.data, 'b')
+        self.assertEqual(self.scan(rid, [b]), ((0, 0, 1, 5), {'a': 4, 'b': 5}))
+        self.assertEqual(self.scan(rid, [os.path.join(b, 'S002')]), ((0, 0, 0, 2), {'a': 4, 'b': 5}))
+
+        real = os.scandir
+
+        class Entry:                                   # one file of which nothing is known
+            def __init__(self, entry):
+                self._entry = entry
+
+            def __getattr__(self, name):
+                return getattr(self._entry, name)
+
+            def stat(self):
+                if self.name == 'IM0002.dcm':
+                    raise PermissionError(13, 'Permission denied')
+                return self._entry.stat()
+
+        @contextlib.contextmanager
+        def entries(path):
+            with real(path) as it:
+                yield map(Entry, it)
+        with mock.patch.object(hv_library.os, 'scandir', entries):
+            self.assertEqual(self.scan(rid), ((0, 0, 0, 4), {'a': 4, 'b': 5}))
+        before = self.lib.roots()
+        opened, listed = shut(self.data)
+        with opened, listed:
+            res = self.lib.scan_root(rid)                                   # the whole folder: as if unplugged before
+        self.assertEqual((res['offline'], res['removed'], self.lib.root_online(rid)), (True, 0, False))
+        self.assertEqual(self.lib.roots(), [{**before[0], 'online': False}])
+        shutil.rmtree(b)
+        self.assertEqual(self.scan(rid), ((0, 0, 5, 0), {'a': 4}))
+        self.assertTrue(self.lib.root_online(rid))
 
     def test_dcm_wins_is_decided_per_directory(self):
         a, _ = write_study(os.path.join(self.data, 'with_ext'), series=[(1, 'Ax', 2)])
@@ -646,7 +758,7 @@ class StorageTests(LibraryCase):
         return lib
 
     def test_earlier_index_is_upgraded_without_reading_all_files_again(self):
-        """One of each series, to know whose it is."""
+        """One of each series, to know whose it is, and what was not DICOM, to be sure."""
         uid, _ = write_study(os.path.join(self.data, 'grp', 'a'), series=[(1, 'Ax', 2), (2, 'Co', 2)])
         write_study(os.path.join(self.data, 'grp', 'b'), series=[(1, 'Ax', 2)])
         with open(os.path.join(self.data, 'grp', 'notes.dcm'), 'w') as f:
@@ -660,7 +772,7 @@ class StorageTests(LibraryCase):
             self.assertEqual({s['study_uid']: s for s in lib.studies()}, before)
             self.assertEqual((before[uid]['comment'], before[uid]['subdirs']), ('still here', {rid: 'grp/a'}))
             res = lib.scan_root(rid)
-            self.assertEqual((res['files'], res['read'], res['added'], res['removed']), (7, 3, 0, 0))
+            self.assertEqual((res['files'], res['read'], res['added'], res['removed']), (7, 4, 0, 0))
             self.assertEqual({s['study_uid']: s for s in lib.studies()}, before)
             self.assertEqual(lib.scan_root(rid)['read'], 0)
             fresh = Library(os.path.join(self.tmp, 'fresh', 'library.db'))       # laid out like a new one
@@ -937,6 +1049,7 @@ class StorageTests(LibraryCase):
                             self.assertEqual([s['n_images'] for s in window.studies()], [30] * 4)
                             continue
                         self.assertTrue(res['missing'] or when == 'listed' and stopped)
+                        self.assertEqual((res['added'], res['removed'], res['unopened']), (0, 0, 0))
                         self.assertEqual((self.rows(window), window.roots()), after[0])
                         self.assertEqual({s['study_uid'] for s in window.studies()},
                                          others if what == 'another folder' else set())
@@ -981,11 +1094,78 @@ class StorageTests(LibraryCase):
             return rec
         with mock.patch.object(lib, '_root_now', look), mock.patch.object(hv_library, 'read_index_record', changed):
             lib.read_again(files)
-        self.assertEqual((looked, len(lib.studies())), ([rid, rid], 2))
+        self.assertEqual((looked, len(lib.studies())), ([rid] * 4, 2))
         looked.clear()
         with mock.patch.object(lib, '_root_now', look), mock.patch.object(hv_library, '_FLUSH_EVERY', 1):
             self.assertEqual(lib.scan_root(rid)['read'], 6)          # so the scan reads them once more
-        self.assertEqual(looked, [rid] * 3)
+        self.assertEqual(looked, [rid] * 5)
+
+    def test_nobody_waits_while_a_folder_is_counted(self):
+        """That takes long in a big one: memos are saved meanwhile.  And when its
+        files have changed meanwhile the older count is not written."""
+        write_twins(os.path.join(self.data, '1'), os.path.join(self.data, '2'))
+        write_study(os.path.join(self.data, '3'), series=((1, 'Axial', 4),))
+        rid = self.add()
+        self.lib.scan_root(rid)
+        self.lib.close()
+        as_version(2, self.lib.db_path)
+
+        def listed(lib):
+            return sorted(lib._conn().execute("SELECT * FROM study_root").fetchall())
+
+        def taken_out(lib):                                         # as forget_copy does
+            with lib._conn() as conn:
+                conn.execute("DELETE FROM file WHERE relpath LIKE '1/%'")
+                lib._summarise_root(conn, rid)
+        for what in 'scan', 'half a scan', 'read again':
+            for act in (lambda lib: lib.set_comment('x', 'memo'), Library.clear_index, taken_out,
+                        lambda lib: lib.scan_root(rid)):
+                folder = tempfile.mkdtemp(dir=self.tmp)
+                shutil.copy(self.lib.db_path, folder)
+                lib, window = (Library(os.path.join(folder, 'library.db')) for _ in range(2))
+                self.addCleanup(lib.close)
+                self.addCleanup(window.close)
+                window._conn().execute("PRAGMA busy_timeout=0")                 # it would not wait
+                files = lib.unread([s['study_uid'] for s in lib.studies()], whole=True)
+                count, counts = lib._count, []
+
+                def counting(conn, root_id):
+                    rows = count(conn, root_id)
+                    counts.append(rows)
+                    if len(counts) == 1:
+                        act(window)
+                    return rows
+                with self.subTest(what), mock.patch.object(lib, '_count', counting), \
+                        mock.patch.multiple(hv_library, _FLUSH_EVERY=1 if what == 'half a scan' else 400,
+                                            _NOTIFY_EVERY=1 if what == 'half a scan' else 2000):
+                    if what == 'read again':
+                        lib.read_again(files)
+                    else:
+                        lib.scan_root(rid)
+                    self.assertEqual(listed(lib), sorted(count(lib._conn(), rid)))
+                    self.assertEqual(window.roots()[0]['n_files'], sum(row[2] for row in listed(lib)))
+
+    def test_what_an_earlier_version_took_for_another_kind_is_read_once_more(self):
+        """Up to v4.9.2 a file that could not be opened was "not DICOM" for good."""
+        write_study(os.path.join(self.data, 'a'), series=((1, 'Axial', 5),))
+        for name in 'xy':
+            with open(os.path.join(self.data, name), 'w') as f:
+                f.write('nothing')
+        self.lib.scan_root(self.add())
+        conn = self.lib._conn()
+        with conn:
+            conn.execute("UPDATE file SET series_id=NULL, sop_uid=NULL, instance_number=NULL, patient=NULL "
+                         "WHERE series_id IS NULL OR relpath LIKE 'a/S001/IM000_.dcm' AND relpath<'a/S001/IM0003'")
+        self.lib.close()
+        shutil.copy(self.lib.db_path, os.path.join(self.tmp, 'other.db'))
+        other = Library(os.path.join(self.tmp, 'new.db'))
+        self.addCleanup(other.close)
+        other.import_from(os.path.join(self.tmp, 'other.db'))
+        for lib in self.lib, other:
+            for read, added in (4, 2), (0, 0):
+                res = lib.scan_root(1)
+                self.assertEqual((res['read'], res['added'], res['removed']), (read, added, 0))
+            self.assertEqual([s['n_images'] for s in lib.studies()], [5])
 
     def test_reading_again_that_was_stopped_looks_at_nothing_more(self):
         """Not at the rest of the folder, nor at the next one."""
