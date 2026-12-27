@@ -37,6 +37,7 @@ import hv_dicom as hd                                                    # noqa:
 from make_dicom import QUARTERS, region, us_frame, write_file, write_us  # noqa: E402
 from test_jpeg import jpeg                                              # noqa: E402
 from qt_cleanup import close_viewer, stop_timer                          # noqa: E402
+from qt_wait import Waits                                                # noqa: E402
 import pydicom                                                           # noqa: E402
 from pydicom.encaps import encapsulate                                   # noqa: E402
 from pydicom.pixels import get_decoder                                   # noqa: E402
@@ -44,7 +45,7 @@ from pydicom.uid import JPEGBaseline8Bit, RLELossless, generate_uid      # noqa:
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
-class ClipTests(unittest.TestCase):
+class ClipTests(Waits, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -70,19 +71,6 @@ class ClipTests(unittest.TestCase):
         self.win.showNormal()
         self.win.resize(1400, 900)
         self.pump(0.05)
-
-    def pump(self, seconds):
-        end = time.time() + seconds
-        while time.time() < end:
-            self.app.processEvents()
-            time.sleep(0.002)
-
-    def pump_until(self, done, seconds=10):
-        end = time.time() + seconds
-        while not done() and time.time() < end:
-            self.app.processEvents()
-            time.sleep(0.001)
-        self.assertTrue(done())
 
     def series(self, *images, number=1, folder='us', **kwargs):
         """One series: an image per dictionary of arguments for write_us."""

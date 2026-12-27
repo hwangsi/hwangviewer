@@ -9,7 +9,6 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -31,13 +30,14 @@ import pydicom                                                      # noqa: E402
 from pydicom.uid import generate_uid                                # noqa: E402
 import hv_marks as hvm                                              # noqa: E402
 from qt_cleanup import close_viewer                                 # noqa: E402
+from qt_wait import Waits, at_once                                  # noqa: E402
 from make_dicom import region, write_file, write_study, write_twins, write_us     # noqa: E402
 
 LEFT = getattr(Qt, 'MouseButton', None) and Qt.MouseButton.LeftButton if HAVE_QT else None
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
-class Case(unittest.TestCase):
+class Case(Waits, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -62,21 +62,9 @@ class Case(unittest.TestCase):
         self.addCleanup(close_viewer, win)
         win.showNormal()
         win.resize(1400, 900)
-        self.pump(0.05)
+        with at_once(win.library_page):
+            self.pump(0.05)
         return win
-
-    def pump(self, seconds):
-        end = time.time() + seconds
-        while time.time() < end:
-            self.app.processEvents()
-            time.sleep(0.002)
-
-    def pump_until(self, done, seconds=20):
-        end = time.time() + seconds
-        while not done() and time.time() < end:
-            self.app.processEvents()
-            time.sleep(0.002)
-        self.assertTrue(done())
 
     def open(self, folder='a', win=None):
         win = win or self.win

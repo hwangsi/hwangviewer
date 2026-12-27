@@ -6,7 +6,6 @@ import shutil
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from datetime import date
 from unittest import mock
@@ -29,12 +28,13 @@ import hv_export as hve                             # noqa: E402
 from hv_library import Library                      # noqa: E402
 from make_dicom import write_study                  # noqa: E402
 from qt_cleanup import close_page                   # noqa: E402
+from qt_wait import Waits, at_once                  # noqa: E402
 
 TODAY = f'{date.today():%Y%m%d}'
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
-class ExportPageTests(unittest.TestCase):
+class ExportPageTests(Waits, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -64,22 +64,10 @@ class ExportPageTests(unittest.TestCase):
         self.lib.set_setting('export_home', self.out)
         self.page.resize(1400, 900)
         self.page.show()
-        self.page.add_folders([self.data])
-        self.wait()
+        with at_once(self.page):
+            self.page.add_folders([self.data])
+            self.wait()
         self.src = self.lib.roots()[0]['id']
-
-    def pump(self, seconds):
-        end = time.time() + seconds
-        while time.time() < end:
-            self.app.processEvents()
-            time.sleep(0.005)
-
-    def wait(self):
-        self.pump(0.05)
-        end = time.time() + 30
-        while (self.page.scanner.busy() or self.page.copier.busy()) and time.time() < end:
-            self.pump(0.02)
-        self.pump(0.15)
 
     def ask(self, *what, do=None):
         """Open the dialog as the page does, look at it with do(dialog), then

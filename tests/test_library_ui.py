@@ -10,7 +10,6 @@ import re
 import shutil
 import sys
 import tempfile
-import time
 import unittest
 from concurrent.futures import Future
 from datetime import date, timedelta
@@ -37,6 +36,7 @@ from hv_library import Library                      # noqa: E402
 from make_dicom import write_study, write_twins     # noqa: E402
 from test_library import as_version                 # noqa: E402
 from qt_cleanup import close_page                   # noqa: E402
+from qt_wait import Waits, at_once, show_now        # noqa: E402
 
 
 def _day(n):
@@ -44,7 +44,7 @@ def _day(n):
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
-class LibraryPageTests(unittest.TestCase):
+class LibraryPageTests(Waits, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -76,22 +76,9 @@ class LibraryPageTests(unittest.TestCase):
         self.page.open_files.connect(lambda *a: self.opened.append(a))
         self.page.resize(1400, 900)
         self.page.show()
-        self.page.add_folders([self.data])
-        self.wait_idle()
-
-    def pump(self, seconds):
-        end, rounds = time.time() + seconds, 0
-        while time.time() < end or rounds < 4:       # on a slow PC, one can take all of the time
-            self.app.processEvents()
-            time.sleep(0.005)
-            rounds += 1
-
-    def wait_idle(self):
-        self.pump(0.1)
-        end = time.time() + 30
-        while self.page.scanner.busy() and time.time() < end:
-            self.pump(0.02)
-        self.pump(0.2)
+        with at_once(self.page):
+            self.page.add_folders([self.data])
+            self.wait()
 
     def shown(self):
         proxy = self.page.proxy
@@ -101,10 +88,7 @@ class LibraryPageTests(unittest.TestCase):
     def select(self, uid):
         src = self.page.model.index(self.page.model.row_of(uid), 0)
         self.page.table.selectRow(self.page.proxy.mapFromSource(src).row())
-        self.pump(0.15)
-        while self.page._select_timer.isActive():
-            self.pump(0.02)
-        self.pump(0)                                             # and laid out
+        show_now(self.page)
 
     def stored(self, uid):
         return next(s for s in self.lib.studies() if s['study_uid'] == uid)
@@ -337,7 +321,7 @@ class LibraryPageTests(unittest.TestCase):
         self.assertNotIn(('saved', 'Lee'), self.entries()[0])
         self.assertEqual((page._view, page._applied), (('quick', 'all'), None))
         page.add_folders([self.data])
-        self.wait_idle()
+        self.wait()
         self.assertIn(('saved', 'Lee'), self.entries()[0])
 
     def test_counts_of_filters_follow_the_studies(self):
@@ -348,7 +332,7 @@ class LibraryPageTests(unittest.TestCase):
         self.assertEqual(self.entries()[0][('saved', 'to read')][1], '1')
         write_study(os.path.join(self.data, 'new'), series=[(1, 'x', 2)], modality='CT')
         page.rescan()
-        self.wait_idle()
+        self.wait()
         self.assertEqual(self.entries()[0][('saved', 'to read')][1], '2')
         self.assertEqual(self.entries()[1], ('saved', 'to read'))
         self.assertEqual(len(self.shown()), 2)
@@ -361,7 +345,7 @@ class LibraryPageTests(unittest.TestCase):
                 write_study(os.path.join(self.data, f'{m}{n}'), series=[(1, 'x', 1)], modality=m)
         page = self.page
         page.rescan()
-        self.wait_idle()
+        self.wait()
         self.assertEqual(list(page._mod_chips), ['AA', 'BB', 'CC', 'DD', 'EE', 'FF', 'GG'])
         self.lib.save_filter('rare', ('quick', 'all'), mods={'CR', 'AA'})
         page.reload()
@@ -731,7 +715,7 @@ class LibraryPageTests(unittest.TestCase):
     def test_thumbnails_of_two_patients_with_the_same_series_uid(self):
         one, two, _series = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'))
         self.page.rescan()
-        self.wait_idle()
+        self.wait()
         for _ in range(2):                          # made, and from the folder of thumbnails
             corner = {}
             for uid in (one, two):
@@ -761,7 +745,7 @@ class LibraryPageTests(unittest.TestCase):
         white.fill(Qt.GlobalColor.white)
         self.assertTrue(white.save(old))
         self.page.rescan()
-        self.wait_idle()
+        self.wait()
         with mock.patch.object(self.page._thumb_pool, 'submit', return_value=Future()):
             self.select(one)
             self.assertIsNone(self.corner())
@@ -796,7 +780,7 @@ class LibraryPageTests(unittest.TestCase):
         has read them the page must not show the other's under that name."""
         twins = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'))[:2]
         self.page.rescan()
-        self.wait_idle()
+        self.wait()
         self.earlier()
         (listed,) = {r['study_uid'] for r in self.page.model.rows} & set(twins)
         self.select(listed)
@@ -825,7 +809,7 @@ class LibraryPageTests(unittest.TestCase):
         and nothing else about the study changes."""
         shutil.copytree(os.path.join(self.data, 'kim'), os.path.join(self.data, 'kim again'))
         self.page.rescan()
-        self.wait_idle()
+        self.wait()
         self.earlier()
 
         def pictures():
@@ -836,7 +820,7 @@ class LibraryPageTests(unittest.TestCase):
         self.pump(0.3)
         self.assertEqual(pictures(), [False, False])
         self.page.rescan()
-        self.wait_idle()
+        self.wait()
         self.pump(0.3)
         self.assertEqual(pictures(), [True, True])
 
@@ -871,7 +855,7 @@ class LibraryPageTests(unittest.TestCase):
     def test_many_mixed_up_files_have_to_wait_for_the_scan(self):
         twins = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'))[:2]
         self.page.rescan()
-        self.wait_idle()
+        self.wait()
         self.earlier()
         (listed,) = {r['study_uid'] for r in self.page.model.rows} & set(twins)
         with mock.patch.object(hv_library_ui, '_READ_NOW', 5):
@@ -882,7 +866,7 @@ class LibraryPageTests(unittest.TestCase):
             self.assertFalse({source.partition(':')[2].partition('@')[0] for _paths, source, _series in self.opened}
                              & {listed, self.kim})
             self.assertTrue(self.page.scanner.busy())
-            self.wait_idle()
+            self.wait()
             self.opened.clear()
             for uid in twins:
                 self.select(uid)
@@ -895,7 +879,7 @@ class LibraryPageTests(unittest.TestCase):
         folders = [os.path.join(self.tmp, name) for name in ('f1', 'f2')]
         twins = write_twins(*folders)[:2]
         self.page.add_folders(folders)
-        self.wait_idle()
+        self.wait()
         self.earlier()
         (listed,) = {r['study_uid'] for r in self.page.model.rows} & set(twins)
         k = twins.index(listed)
@@ -915,7 +899,7 @@ class LibraryPageTests(unittest.TestCase):
             ds.StudyInstanceUID = one
             ds.save_as(path)
         self.page.rescan()
-        self.wait_idle()
+        self.wait()
         model = self.page.model
         icon, tip = Qt.ItemDataRole.DecorationRole, Qt.ItemDataRole.ToolTipRole
         for uid in (one, self.kim, self.lee, self.old):
@@ -944,7 +928,7 @@ class LibraryPageTests(unittest.TestCase):
     def test_unplugged_folder_is_kept_and_cannot_be_opened(self):
         os.rename(self.data, self.data + '-gone')
         self.page.rescan()
-        self.wait_idle()
+        self.wait()
         self.assertEqual(len(self.shown()), 3)
         self.assertFalse(any(r['online'] for r in self.page.model.rows))
         self.select(self.kim)
@@ -956,7 +940,7 @@ class LibraryPageTests(unittest.TestCase):
 
         os.rename(self.data + '-gone', self.data)
         self.page.rescan()
-        self.wait_idle()
+        self.wait()
         self.assertTrue(all(r['online'] for r in self.page.model.rows))
 
     def test_drive_pulled_after_the_last_scan(self):
@@ -1050,7 +1034,7 @@ class LibraryPageTests(unittest.TestCase):
                                         patient_name='ANON', patient_id=case, modality='MR',
                                         study_date=_day(5))
         self.page.add_folders([base])
-        self.wait_idle()
+        self.wait()
         rid = next(r['id'] for r in self.lib.roots() if r['path'].endswith('research'))
         return rid, uids
 
@@ -1080,7 +1064,7 @@ class LibraryPageTests(unittest.TestCase):
 
         # A rescan rebuilds the tree: what was open stays open, the choice stays.
         self.page.rescan()
-        self.wait_idle()
+        self.wait()
         self.assertEqual(self.page._view, ('dir', rid, 'benign/case 10'))
         self.assertEqual(self.page.tree.currentItem().text(0), 'case 10')
         self.assertEqual(self.below(self.source(('root', rid))), [('benign', '2'), ('cancer', '1')])
@@ -1089,7 +1073,7 @@ class LibraryPageTests(unittest.TestCase):
         # The folder goes away: fall back to the registered folder.
         shutil.rmtree(os.path.join(self.tmp, 'research', 'benign', 'case 10'))
         self.page.rescan()
-        self.wait_idle()
+        self.wait()
         self.assertEqual(self.page._view, ('root', rid))
         self.assertEqual(sorted(self.shown()), sorted([uids['case 2'], uids['case 9']]))
 
@@ -1099,7 +1083,7 @@ class LibraryPageTests(unittest.TestCase):
             write_study(os.path.join(base, f"case {k}"), series=[(1, 'A', 1), (2, 'B', 1)],
                         patient_id=f"M{k}", study_date=_day(8))
         self.page.add_folders([base])
-        self.wait_idle()
+        self.wait()
         rid = next(r['id'] for r in self.lib.roots() if r['path'].endswith('many'))
         self.source(('root', rid)).setExpanded(True)
         self.pump(0.1)
@@ -1143,7 +1127,7 @@ class LibraryPageTests(unittest.TestCase):
         self.select(self.kim)
         QTest.keyClicks(self.page.memo, 'keep this')
         self.page.rebuild_index()                         # memo typed just before is saved
-        self.wait_idle()
+        self.wait()
         self.assertEqual(len(self.shown()), 3)
         self.assertEqual(self.stored(self.kim)['comment'], 'keep this')
 
@@ -1156,7 +1140,7 @@ class LibraryPageTests(unittest.TestCase):
         self.assertEqual(self.page.stack.currentIndex(), 1)   # "no folders yet"
 
         self.page.add_folders([self.data])
-        self.wait_idle()
+        self.wait()
         self.assertEqual(self.stored(self.kim)['comment'], 'keep this')
         self.page.wipe_all()
         self.assertEqual((self.lib.roots(), self.lib.studies()), ([], []))
@@ -1165,7 +1149,7 @@ class LibraryPageTests(unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(self.data, 'kim', 'S002')))   # files untouched
 
         self.page.add_folders([self.data])
-        self.wait_idle()
+        self.wait()
         self.assertEqual(self.stored(self.kim)['comment'], '')
 
     def test_export_then_import_into_an_empty_library(self):
@@ -1181,7 +1165,7 @@ class LibraryPageTests(unittest.TestCase):
         self.assertTrue(self.page.import_library(dest))
         self.assertEqual(len(self.shown()), 3)                # listed at once, from the file
         self.assertIn('1 folder', self.messages[-1])
-        self.wait_idle()
+        self.wait()
         self.assertEqual(len(self.shown()), 3)
         self.assertEqual(self.stored(self.kim)['comment'], 'from the first PC')
 
@@ -1196,7 +1180,7 @@ class LibraryPageTests(unittest.TestCase):
         self.assertIn('Now using', self.messages[-1])
         self.lib = self.page._library                         # closed by close_page()
         self.assertEqual(self.lib.db_path, dest)
-        self.wait_idle()
+        self.wait()
         self.assertEqual(len(self.shown()), 3)
         self.select(self.kim)
         QTest.keyClicks(self.page.memo, 'after the export')
@@ -1220,7 +1204,7 @@ class LibraryPageTests(unittest.TestCase):
         dest = os.path.join(program, hv_library.PORTABLE_NAME)
         self.assertEqual(self.page.export_library(dest), dest)
         self.lib = self.page._library                         # closed by close_page()
-        self.wait_idle()
+        self.wait()
         self.assertEqual(self.page._view, ('dir', rid, 'benign'))
         self.assertEqual(self.below(self.source(('root', rid))), [('benign', '2'), ('cancer', '1')])
         self.assertEqual(sorted(self.shown()), sorted([uids['case 2'], uids['case 10']]))
@@ -1234,7 +1218,7 @@ class LibraryPageTests(unittest.TestCase):
         root = self.source(('root', rid))
         root.setExpanded(True)                                # the scan has not reported yet
         self.assertEqual(self.below(root), [('benign', '2'), ('cancer', '1')])
-        self.wait_idle()                                      # ...and it rebuilds the tree
+        self.wait()                                           # ...and it rebuilds the tree
         self.assertEqual(self.below(self.source(('root', rid))), [('benign', '2'), ('cancer', '1')])
         self.page.tree.setCurrentItem(self.source(('dir', rid, 'cancer')))
         self.pump(0.1)
@@ -1246,14 +1230,14 @@ class LibraryPageTests(unittest.TestCase):
         self.page.rescan()
         self.page.scanner.stop()                          # "Stop", then "Rescan" at once
         self.page.rescan()
-        self.wait_idle()
+        self.wait()
         self.assertEqual(self.stored(big)['n_images'], 400)
         self.assertFalse(self.page.scanner.busy())
         self.assertFalse(self.page.scan_box.isVisible())
 
     def test_adding_the_same_or_a_nested_folder_adds_nothing(self):
         self.page.add_folders([self.data, os.path.join(self.data, 'kim')])
-        self.wait_idle()
+        self.wait()
         self.assertEqual(len(self.lib.roots()), 1)
         self.assertIn('already in the list', self.messages[-2])
         self.assertIn('inside the folder', self.messages[-1])

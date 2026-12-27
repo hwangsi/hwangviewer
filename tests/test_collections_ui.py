@@ -38,6 +38,7 @@ from hv_library import Library                      # noqa: E402
 from make_dicom import write_study, write_twins     # noqa: E402
 from test_library import as_version                 # noqa: E402
 from qt_cleanup import close_page, stop_timer       # noqa: E402
+from qt_wait import Waits, at_once, show_now        # noqa: E402
 
 
 def cells(path):
@@ -58,7 +59,7 @@ def cells(path):
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
-class CollectionPageTests(unittest.TestCase):
+class CollectionPageTests(Waits, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -89,8 +90,9 @@ class CollectionPageTests(unittest.TestCase):
         self.page.open_files.connect(lambda *a: self.opened.append(a))
         self.page.resize(1400, 900)
         self.page.show()
-        self.page.add_folders([self.data])
-        self.wait()
+        with at_once(self.page):
+            self.page.add_folders([self.data])
+            self.wait()
         self.src = self.lib.roots()[0]['id']
 
     def earlier(self):
@@ -126,21 +128,6 @@ class CollectionPageTests(unittest.TestCase):
         self.trashed.append(path)
         return True
 
-    def pump(self, seconds):
-        end = time.time() + seconds
-        while time.time() < end:
-            self.app.processEvents()
-            time.sleep(0.005)
-
-    def wait(self):
-        self.pump(0.05)
-        end = time.time() + 30
-        while (self.page.scanner.busy() or self.page.copier.busy()) and time.time() < end:
-            self.pump(0.02)
-            if not (self.page.scanner.busy() or self.page.copier.busy()):
-                self.pump(0.1)               # a finished copy starts a scan
-        self.pump(0.1)
-
     def make(self, name='HCC'):
         rid, problem = self.page.new_collection(name, self.home)
         self.assertEqual(problem, '')
@@ -149,7 +136,7 @@ class CollectionPageTests(unittest.TestCase):
     def show(self, rid):
         item = self.item(rid)
         self.page.tree.setCurrentItem(item)
-        self.pump(0.15)
+        show_now(self.page)
 
     def item(self, rid):
         return self.item_of(('root', rid))
@@ -171,7 +158,7 @@ class CollectionPageTests(unittest.TestCase):
     def select(self, uid):
         src = self.page.model.index(self.page.model.row_of(uid), 0)
         self.page.table.selectRow(self.page.proxy.mapFromSource(src).row())
-        self.pump(0.12)
+        show_now(self.page)
 
     def manifest(self, rid):
         with open(os.path.join(self.lib.root_path(rid), 'collection.json'), encoding='utf-8') as f:

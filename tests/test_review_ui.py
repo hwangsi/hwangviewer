@@ -37,6 +37,7 @@ import hv_dicom as hvd                              # noqa: E402
 from hv_library import Library                      # noqa: E402
 from make_dicom import region, write_study, write_us      # noqa: E402
 from qt_cleanup import close_page, close_review     # noqa: E402
+from qt_wait import Waits, at_once, until_idle      # noqa: E402
 import numpy as np                                  # noqa: E402
 import pydicom                                      # noqa: E402
 from pydicom.data import get_testdata_file          # noqa: E402
@@ -45,7 +46,7 @@ from pydicom.uid import RLELossless, generate_uid   # noqa: E402
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
-class ReviewTests(unittest.TestCase):
+class ReviewTests(Waits, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -66,28 +67,12 @@ class ReviewTests(unittest.TestCase):
         self.page.resize(1400, 900)
         self.page.show()
 
+    def wait(self):
+        until_idle(self.page, 0.1)                          # (a clip that plays never comes to rest)
+
     def _close_reviews(self):
         for dialog in self.page.findChildren(ReviewDialog):
             close_review(dialog)
-
-    def pump(self, seconds):
-        end = time.time() + seconds
-        while time.time() < end:
-            self.app.processEvents()
-            time.sleep(0.002)
-
-    def pump_until(self, done, seconds=20):
-        end = time.time() + seconds
-        while not done() and time.time() < end:
-            self.app.processEvents()
-            time.sleep(0.002)
-        self.assertTrue(done())
-
-    def wait(self):
-        self.pump(0.05)
-        for _ in range(2):
-            self.pump_until(lambda: not (self.page.scanner.busy() or self.page.copier.busy()))
-            self.pump(0.1)
 
     def study(self, folder, *images, name='HONG^GILDONG', pid='12345678'):
         uid, series = generate_uid(), generate_uid()
@@ -101,14 +86,16 @@ class ReviewTests(unittest.TestCase):
         """Drop studies on a new collection of de-identified copies -> the dialog, if there is one."""
         self.page.add_folders([self.data])
         self.page.rescan(list(self.page._roots))            # (when it was there already)
-        self.wait()
+        with at_once(self.page):
+            self.wait()
         self.col, problem = self.page.new_collection(name, os.path.join(self.tmp, 'home'), ('US', 'shift'))
         self.assertEqual(problem, '')
         return self.again(*uids)
 
     def again(self, *uids):
         self.page.add_to_collection(list(uids), self.col)
-        self.wait()
+        with at_once(self.page):
+            self.wait()
         return self.dialog()
 
     def dialog(self):
