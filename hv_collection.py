@@ -167,20 +167,24 @@ def load_manifest(folder):
     return data, hashlib.sha1(raw).hexdigest()
 
 
-def save_manifest(folder, data):
-    """Replace collection.json in one step -> digest of what was written."""
-    raw = json.dumps(data, ensure_ascii=False, indent=1).encode('utf-8')
-    path = os.path.join(folder, MANIFEST)
+def write_whole(folder, name, raw):
+    """Write a file in one step: under its name it is always whole."""
     tmp = os.path.join(folder, f"{_PART}{RUN}.json")
     try:
         with open(tmp, 'wb') as f:
             f.write(raw)
             f.flush()
             os.fsync(f.fileno())
-        when_free(os.replace, tmp, path)
+        when_free(os.replace, tmp, os.path.join(folder, name))
     except OSError:
         remove_quietly(tmp)             # or the next one written takes its place
         raise
+
+
+def save_manifest(folder, data):
+    """Replace collection.json in one step -> digest of what was written."""
+    raw = json.dumps(data, ensure_ascii=False, indent=1).encode('utf-8')
+    write_whole(folder, MANIFEST, raw)
     return hashlib.sha1(raw).hexdigest()
 
 

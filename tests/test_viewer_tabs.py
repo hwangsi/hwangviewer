@@ -569,6 +569,29 @@ class ViewerTabTests(unittest.TestCase):
         close.trigger()
         self.assertEqual(self.titles(), ['KIM YOUNGHEE · MR · 2026-12-24'])
 
+    # ── toolbar ───────────────────────────────────────────────
+    def test_no_button_of_the_toolbar_is_hidden(self):
+        """Its rows go by the widths of the buttons, and 'Series 1-4 / 4 (p1/1)' is a wider
+        one than the 'Series -' of an empty tab."""
+        win = self.win
+        win._load_path(self.a)
+        series = win._series_list
+        wanted = [a for a in win._all_tb_actions if not a.isSeparator()]
+        larger = 0
+        for width in [*range(1100, 2100, 50), *range(2100, 5000, 200)]:
+            win.resize(width, 900)
+            for n in (0, 3, 120, 0):
+                win._series_list = series * (n // 3)
+                win._update_page_label()
+                for _ in range(2):              # (a real window is laid out after the first)
+                    self.app.processEvents()
+                seen = [a for tb in win._dynamic_toolbars if tb.isVisible() for a in tb.actions()
+                        if not a.isSeparator() and tb.widgetForAction(a).isVisible()]
+                self.assertEqual([a.text() for a in seen], [a.text() for a in wanted], (width, n))
+            larger += win._tb_font_applied > win._toolbar_params()['font_px']
+        self.assertGreater(larger, 0)                       # (letters that grew to fill one row, too)
+        win._series_list = series
+
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
 class StringTests(unittest.TestCase):

@@ -459,6 +459,12 @@ class FieldsPageTests(unittest.TestCase):
             self.app.processEvents()
             time.sleep(0.005)
 
+    def pump_until(self, done, seconds=20):
+        end = time.time() + seconds
+        while not done() and time.time() < end:
+            self.pump(0.02)
+        self.assertTrue(done())
+
     def wait(self):
         self.pump(0.05)
         end = time.time() + 20
@@ -580,7 +586,7 @@ class FieldsPageTests(unittest.TestCase):
         self.select(self.uids[0])
         QTest.keyClicks(self.form.editors['title'], 'Liver mass ')
         self.form.editors['findings'].setPlainText('washout\ncapsule')
-        self.pump(0.9)                                           # by itself, after a moment
+        self.pump_until(lambda: self.stored(rid, self.uids[0]))  # by itself, after a moment
         self.assertEqual(self.stored(rid, self.uids[0]), {'title': 'Liver mass', 'findings': 'washout\ncapsule'})
         QTest.keyClicks(self.form.editors['title'], 'S8')
         self.select(self.uids[1])                                # at once, when it is left
@@ -618,7 +624,7 @@ class FieldsPageTests(unittest.TestCase):
         title.setFocus()
         self.pump(0.05)
         QTest.keyClicks(title, 'Liver ')
-        self.pump(0.9)                                           # stored without the space
+        self.pump_until(lambda: self.stored(rid, self.uids[0]))  # without the space
         self.lib.set_fields(rid, [self.uids[0]], {'history': 'from elsewhere'})
         for _ in range(2):
             self.page.reload()                                   # a scan that is going on does this

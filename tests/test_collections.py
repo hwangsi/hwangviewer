@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hv_collection as hvc                         # noqa: E402
 import hv_library                                   # noqa: E402
+import hv_marks as hvm                              # noqa: E402
 from hv_library import Library                      # noqa: E402
 from make_dicom import write_file, write_study      # noqa: E402
 
@@ -711,13 +712,18 @@ class NoUidTests(CollectionCase):
                 conn.execute("UPDATE file SET series_uid=?", (old_series,))
                 conn.execute("UPDATE study_root SET study_uid=?", (old_study,))
                 conn.execute("UPDATE study_user SET study_uid=?", (old_study,))
+                conn.execute("UPDATE mark SET study_uid=?", (old_study,))
             return new
 
         self.lib.set_comment(self.only()['study_uid'], 'memo')
+        mark = hvm.new('key', self.only()['study_uid'], hvm.content_id(os.path.join(folder, 'IM1.dcm')), 0,
+                       window=[40, 400])
+        self.lib.put_marks([mark])
         new = as_v43()
         res = self.lib.scan_root(rid)
         self.assertEqual((res['read'], res['added']), (3, 0))
         self.assertEqual((self.only()['study_uid'], self.only()['comment']), (new, 'memo'))
+        self.assertEqual(self.lib.marks_of(new), [mark])
         self.assertEqual(self.lib.scan_root(rid)['read'], 0)      # once only
 
         as_v43()                                                   # an index rebuilt by this version

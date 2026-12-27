@@ -1,6 +1,7 @@
 """De-identification of single files (hv_anonymize): python -m unittest discover -s tests"""
 
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -80,6 +81,11 @@ class Case(unittest.TestCase):
         n = len(pydicom.dcmread(out).PixelData)
         with open(out, 'rb') as f:
             return f.read()[:-n]
+
+    def digits_left(self):
+        """The same without the digits that are there by chance or on purpose:
+        the new UIDs, and the edition of the standard."""
+        return re.sub(rb'2\.25\.\d+|PS3\.15 2026e', b'', self.header_bytes())
 
 
 class Identity(Case):
@@ -263,7 +269,7 @@ class Dates(Case):
         self.assertEqual(ds.RadiopharmaceuticalInformationSequence[0]
                          .RadiopharmaceuticalStartDateTime, '20230606093000')
         self.assertEqual(ds.StudyUpdateDateTime, '20230608')
-        self.assertNotIn(b'2026', self.header_bytes().replace(b'PS3.15 2026e', b''))
+        self.assertNotIn(b'2026', self.digits_left())
 
     def test_dates_and_times_can_go(self):
         ds = self.copy(self.make(self.change), days=None)
@@ -274,7 +280,7 @@ class Dates(Case):
         self.assertEqual(ds.PatientAge, '055Y')
         self.assertEqual(ds.LongitudinalTemporalInformationModified, 'REMOVED')
         self.assertNotIn('113107', [c.CodeValue for c in ds.DeidentificationMethodCodeSequence])
-        raw = self.header_bytes().replace(b'PS3.15 2026e', b'')
+        raw = self.digits_left()
         for left in (b'2026', b'1015', b'0930'):
             self.assertNotIn(left, raw)
 

@@ -150,6 +150,19 @@ class ScanTests(LibraryCase):
         self.assertEqual(len(st), 1)
         self.assertEqual((st[0]['n_series'], st[0]['n_images']), (1, 2))
 
+    def test_the_study_of_a_file(self):
+        folders = [os.path.join(self.data, 'one', 'a'), os.path.join(self.data, 'one', 'b'),
+                   os.path.join(self.tmp, 'two', 'a')]
+        studies = [write_study(folder)[0] for folder in folders]
+        for root in (os.path.join(self.data, 'one'), os.path.join(self.tmp, 'two')):
+            self.lib.scan_root(self.add(root))
+        for folder, uid in zip(folders, studies):
+            for name in ('IM0001.dcm', 'IM0004.dcm'):
+                self.assertEqual(self.lib.study_at(os.path.join(folder, 'S001', name)), uid)
+        self.assertEqual(self.lib.study_at(os.path.join(folders[0], '..', 'b', 'S001', 'IM0002.dcm')), studies[1])
+        for other in (os.path.join(folders[0], 'S001', 'IM0009.dcm'), os.path.join(self.tmp, 'x.dcm'), folders[0]):
+            self.assertEqual(self.lib.study_at(other), '')
+
     def test_same_instance_twice_is_opened_once(self):
         study, series, sop = generate_uid(), generate_uid(), generate_uid()
         for name in ('IM1.dcm', 'copy of IM1.dcm'):

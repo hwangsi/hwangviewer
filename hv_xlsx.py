@@ -8,6 +8,7 @@ Standard library only, no Qt.
 """
 
 import io
+import math
 import re
 import unicodedata
 import zipfile
@@ -76,8 +77,12 @@ def _width(value):
                for line in str(value).split('\n'))
 
 
+def _is_number(value):
+    return isinstance(value, int) or isinstance(value, float) and math.isfinite(value)
+
+
 def _cell(at, value, heading):
-    if isinstance(value, int):
+    if _is_number(value):
         return f'<c r="{at}" s="0"><v>{value}</v></c>'
     return (f'<c r="{at}" s="{2 if heading else 1}" t="inlineStr">'
             f'<is><t xml:space="preserve">{escape(value)}</t></is></c>')
@@ -92,9 +97,9 @@ def csv_cell(value):
 
 
 def workbook(rows):
-    """The .xlsx file, as bytes, of rows of text and whole numbers.  The first
-    row is the heading."""
-    rows = [[v if isinstance(v, int) else
+    """The .xlsx file, as bytes, of rows of text and numbers.  The first row
+    is the heading."""
+    rows = [[v if _is_number(v) else
              _NOT_XML.sub('', '' if v is None else str(v))[:_LONGEST] for v in row] for row in rows]
     n_columns = max(map(len, rows))
     lines = []

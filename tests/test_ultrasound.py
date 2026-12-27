@@ -355,14 +355,14 @@ class Distances(unittest.TestCase):
     """The regions are those of a screen with a B-mode image on the left (0.05
     cm per pixel), an M-mode strip on the right and a colour bar."""
 
-    def scale(self, p1, p2, *regions, **tags):
+    def scale(self, p1, p2, *regions, more=(), **tags):
         ds = Dataset()
         ds.Rows, ds.Columns = 450, 900
         if regions:
             ds.SequenceOfUltrasoundRegions = Sequence(regions)
         for name, value in tags.items():
             setattr(ds, name, value)
-        return hd.scale_between(ds, p1, p2)
+        return hd.scale_between(ds, p1, p2, *more)
 
     NONE = (None, None)
     B_MODE = staticmethod(lambda **k: region(100, 50, 499, 449, 0.05, 0.04, **k))
@@ -412,6 +412,16 @@ class Distances(unittest.TestCase):
         self.assertAlmostEqual(row, 0.2)
         self.assertAlmostEqual(col, 0.2)
         self.assertEqual(self.scale((60, 110), (150, 250), self.B_MODE(low_priority=True), zoomed), self.NONE)
+
+    def test_more_than_two_points(self):
+        zoomed = region(400, 50, 499, 150, 0.01, 0.01)           # in the corner at the top right
+        ends, others = ((60, 110), (400, 480)), ((60, 480), (400, 110))
+        for low in (False, True):
+            tissue = self.B_MODE(low_priority=low)
+            self.assertNotEqual(self.scale(*ends, tissue, zoomed), self.NONE)
+            self.assertEqual(self.scale(*others, tissue, zoomed), self.NONE)
+            self.assertEqual(self.scale(*ends, tissue, zoomed, more=others), self.NONE)
+        self.assertNotEqual(self.scale(*ends, self.B_MODE(), more=others), self.NONE)
 
     def test_a_region_without_its_borders(self):
         broken = self.B_MODE()
