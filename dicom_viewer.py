@@ -310,6 +310,7 @@ try:
     import sqlite3
     from hv_library import Library, PORTABLE_NAME, _person_name
     from hv_library_ui import LibraryPage, as_image, STRINGS as _LIBRARY_STRINGS
+    import hv_extend
     PYQT_OK = True
 except ImportError:
     PYQT_OK = False
@@ -801,6 +802,7 @@ _TRANSLATIONS = {
         'mark_undone':          "되돌렸습니다.",
         'mark_no_undo':         "되돌릴 것이 없습니다.",
         'mark_not_saved':       "주석을 저장하지 못했습니다({error}). 다음에 주석을 고칠 때 다시 시도합니다.",
+        'ext_failed':           "{name}에서 오류가 났습니다. 뷰어의 다른 기능은 그대로 쓸 수 있습니다.",
         'mark_outline':         "윤곽을 끌어서 따라 그리거나, 한 점씩 클릭하고 더블클릭으로 닫습니다.  Backspace: 한 점 취소  Esc: 그만두기",
         'key_on':               "대표 영상으로 표시했습니다.  Shift+K: 대표 영상만 보기",
         'key_off':              "대표 영상 표시를 지웠습니다.",
@@ -888,6 +890,7 @@ _TRANSLATIONS = {
         'mark_undone':          "Undone.",
         'mark_no_undo':         "There is nothing to undo.",
         'mark_not_saved':       "The annotations could not be saved ({error}). This is tried again with the next one.",
+        'ext_failed':           "There was an error in {name}. The rest of the viewer works as before.",
         'mark_outline':         "Drag along the outline, or click point by point and double-click to close it.  Backspace: one point back  Esc: cancel",
         'key_on':               "Marked as a key image.  Shift+K: key images only",
         'key_off':              "No longer a key image.",
@@ -975,6 +978,7 @@ _TRANSLATIONS = {
         'mark_undone':          "Deshecho.",
         'mark_no_undo':         "No hay nada que deshacer.",
         'mark_not_saved':       "No se pudieron guardar las anotaciones ({error}). Se intentará de nuevo con la próxima.",
+        'ext_failed':           "Se produjo un error en {name}. El resto del visor funciona como antes.",
         'mark_outline':         "Arrastre siguiendo el contorno, o haga clic punto por punto y doble clic para cerrarlo.  Retroceso: un punto atrás  Esc: cancelar",
         'key_on':               "Marcada como imagen clave.  Mayús+K: solo imágenes clave",
         'key_off':              "Ya no es una imagen clave.",
@@ -1062,6 +1066,7 @@ _TRANSLATIONS = {
         'mark_undone':          "元に戻しました。",
         'mark_no_undo':         "元に戻すものがありません。",
         'mark_not_saved':       "注釈を保存できませんでした({error})。次に注釈を変更したときに再試行します。",
+        'ext_failed':           "{name}でエラーが発生しました。ビューアのほかの機能はそのまま使えます。",
         'mark_outline':         "輪郭をドラッグしてなぞるか、1点ずつクリックしてダブルクリックで閉じます。  Backspace: 1点戻す  Esc: 中止",
         'key_on':               "代表画像にしました。  Shift+K: 代表画像だけを表示",
         'key_off':              "代表画像の印を外しました。",
@@ -1149,6 +1154,7 @@ _TRANSLATIONS = {
         'mark_undone':          "已撤销。",
         'mark_no_undo':         "没有可撤销的操作。",
         'mark_not_saved':       "无法保存标注（{error}）。下次修改标注时会再试。",
+        'ext_failed':           "{name}发生错误。查看器的其他功能不受影响。",
         'mark_outline':         "沿轮廓拖动描画，或逐点单击并双击闭合。  Backspace：退回一点  Esc：取消",
         'key_on':               "已标为关键图像。  Shift+K：只看关键图像",
         'key_off':              "已取消关键图像标记。",
@@ -1837,6 +1843,21 @@ class _ClipBar(QWidget):
 # ─────────────────────────────────────────────────────────────
 #  Annotations and key images
 # ─────────────────────────────────────────────────────────────
+def _measure(kind, points, image, pixels):
+    """-> what `value` of a mark is on a (path, header), or None: no pixel is
+    inside, or the image cannot be read.  pixels() -> those of the image"""
+    ds = image[1]
+    if kind == 'measure':
+        return hvm.length(*points, scale_between(ds, *points))
+    rows, columns = zip(*points)
+    spacing = scale_between(ds, *((r, c) for r in (min(rows), max(rows)) for c in (min(columns), max(columns))))
+    found = luminance(pixels())
+    if found is None:
+        return None
+    unit = 'HU' if str(ds.get('Modality') or '').upper() == 'CT' else 'SI'
+    return hvm.region(kind, points, found, spacing, unit)
+
+
 class _Marks(QObject):
     """The annotations and key images on all images that are open (hv_marks).
 
@@ -1925,6 +1946,16 @@ class _Marks(QObject):
         """A new mark on an image, not yet put -> it, or None."""
         key = self.key(image, make=True)
         return hvm.new(kind, self._study_of(image), *key[:2], **rest) if key else None
+
+    def draw(self, kind, image, points, pixels, **rest):
+        """The same with its points, and measured -> it, or None also if there is
+        nothing to measure.  pixels() -> those of the image"""
+        points = hvm.rounded(points)
+        if kind in hvm.MEASURED:
+            rest['value'] = _measure(kind, points, image, pixels)
+            if rest['value'] is None:
+                return None
+        return self.make(kind, image, points=points, **rest)
 
     def _place(self, mark):
         """-> what was in its place"""
@@ -2152,6 +2183,13 @@ class DicomPanel(QWidget):
             self.idx = idx
             self._render()
 
+    def bring(self, idx):
+        """Show an image that somebody asks for, whichever b-value was chosen."""
+        self.player.stop()
+        if self._active_bval_filter is not None and self.dwi_info['slice_bval'][idx] != self._active_bval_filter:
+            self._active_bval_filter = None
+        self.show_frame(idx)
+
     def is_ready(self, idx):
         """Whether showing this one will not have to wait for the disk or the decoder."""
         fut = self._prefetch.get(idx)
@@ -2372,6 +2410,8 @@ class DicomPanel(QWidget):
     def _render(self):
         if self._drawing is not None and self._drawing['key'] != self.mark_key():
             self._drawing = None            # the group has moved on, or a clip plays: that was on another image
+        if self._layers is not None and self._layers.holds(self):
+            self._layers.cancel(self, image_key(self.series[self.idx]) if self.series else '')
         try:
             self._follow_window()
             arr = self._get_array()
@@ -2513,6 +2553,8 @@ class DicomPanel(QWidget):
             y = ((self.height() - self._disp_pix.height()) // 2
                  + self._paint_offset_y + self._pan_offset_y)
             p.drawPixmap(x, y, self._disp_pix)
+            if self.show_annotations and self._layers is not None:
+                self._layers.paint(self, p)
 
             # ?? clip ?댁젣 ??letterbox ?곸뿭 ?꾩뿉 ?띿뒪???뚮몢由??ㅻ쾭?덉씠 ??
             # zoom怨?臾닿??섍쾶 ??긽 letterbox ??媛?μ옄由ъ뿉 ?쒖떆?섎룄濡?paintEvent?먯꽌 洹몃┝
@@ -2678,27 +2720,13 @@ class DicomPanel(QWidget):
         """-> what `value` of a mark is on an image of the series, or None: no
         pixel is inside, or the image cannot be read."""
         idx = self.idx if idx is None else idx
-        ds = self.series[idx][1]
-        if kind == 'measure':
-            return hvm.length(*points, scale_between(ds, *points))
-        rows, columns = zip(*points)
-        spacing = scale_between(ds, *((r, c) for r in (min(rows), max(rows)) for c in (min(columns), max(columns))))
-        pixels = luminance(self._get_pixel(idx))
-        if pixels is None:
-            return None
-        unit = 'HU' if str(ds.get('Modality') or '').upper() == 'CT' else 'SI'
-        return hvm.region(kind, points, pixels, spacing, unit)
+        return _measure(kind, points, self.series[idx], lambda: self._get_pixel(idx))
 
     def _new_mark(self, kind, points, idx=None, **rest):
         """A mark on an image of the series, measured -> it, or None if there is
         nothing to measure or the image has nothing to be recognised by."""
         idx = self.idx if idx is None else idx
-        points = hvm.rounded(points)
-        if kind in hvm.MEASURED:
-            rest['value'] = self._measured(kind, points, idx)
-            if rest['value'] is None:
-                return None
-        return self._store.make(kind, self.series[idx], points=points, **rest)
+        return self._store.draw(kind, self.series[idx], points, lambda: self._get_pixel(idx), **rest)
 
     def _with_copies(self, mark):
         """A region that was drawn, and the same one on the other b-values of a
@@ -2907,6 +2935,25 @@ class DicomPanel(QWidget):
         if hasattr(win, 'statusBar'):
             win.statusBar().showMessage(f"Annotation error: {exc}", 5000)
         self.update()
+
+    # what other modules draw on the image (hv_extend.Layers)
+    @property
+    def _layers(self):
+        return getattr(self.window(), 'layers', None)
+
+    def _press_layer(self, real, pos):
+        """A press of the left button at pos in the panel `real`, which is seen
+        there -> whether it was for a layer."""
+        win, layers = self.window(), self._layers
+        if (layers is None or not real.show_annotations or real._raw_pix is None
+                or self._annotation_tool() != 'none' or win._pan_mode or not layers.press(real, pos)):
+            return False
+        real.player.stop()
+        win.viewer_grid._activate(real)
+        real._ann_press = True
+        if real is not self and QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
+            real.grabMouse()            # (else it was let go while the layer asked something)
+        return True
 
     # the mouse
     def _annotation_press(self, pos):
@@ -3130,6 +3177,10 @@ class DicomPanel(QWidget):
                     real.grabMouse()
                 event.accept()
                 return
+            if (event.modifiers() == Qt.KeyboardModifier.NoModifier
+                    and self._press_layer(real, ann_pos)):
+                event.accept()
+                return
 
         if event.button() == Qt.MouseButton.RightButton:
             ann_pos = QPoint(gx - real.x(), gy - real.y()) if real is not self else event.pos()
@@ -3214,7 +3265,8 @@ class DicomPanel(QWidget):
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and (
-                self._annotation_release(event.pos()) or self._ann_press):
+                self._layers is not None and self._layers.release(self, event.pos())
+                or self._annotation_release(event.pos()) or self._ann_press):
             self._ann_press = False
             if QWidget.mouseGrabber() is self:
                 self.releaseMouse()
@@ -3267,6 +3319,10 @@ class DicomPanel(QWidget):
             else:
                 self.mousePressEvent(event)
             return
+        if (real is not None and event.modifiers() == Qt.KeyboardModifier.NoModifier
+                and not real._annotation_at(at := event.pos() + self.pos() - real.pos())
+                and self._press_layer(real, at)):
+            return                          # taken hold of a second time, quickly
         win = self.window()
         if hasattr(win, '_toggle_panel_zoom'):
             win._toggle_panel_zoom()
@@ -3651,7 +3707,9 @@ class DicomPanel(QWidget):
         self.update()
 
     def mouseMoveEvent(self, event):
-        if self._annotation_move(event.pos()):
+        if (self._layers is not None and self._layers.move(
+                self, event.pos(), bool(event.buttons() & Qt.MouseButton.LeftButton))
+                or self._annotation_move(event.pos())):
             event.accept()
             return
 
@@ -5100,6 +5158,7 @@ class _ViewerSession:
         self.layout_chosen = False  # the user picked the layout (it was not chosen by series count)
         self.series_list = []
         self.series_page = 0
+        self.study       = None     # hv_extend.Study: what is loaded, once it is all there
 
         self.page = QWidget()
         hbox = QHBoxLayout(self.page)
@@ -5142,6 +5201,7 @@ class _ViewerSession:
             p._reset_pixel_cache()
 
     def dispose(self):
+        self.study = None
         for p in list(self.grid.panels):
             p.clear()
             self.sync_manager.unregister(p)
@@ -5161,8 +5221,12 @@ class DicomViewer(QMainWindow):
             hv_jpeg.install()
         except Exception:
             traceback.print_exc()       # (JPEG is slower without)
-        self.setWindowTitle(f"Hwang Viewer for Radiologic Presentation v{APP_VERSION}")
+        self._notes = {}
+        self.set_note('', '')
         self.setAcceptDrops(True)
+        self._extensions = {}                  # module name -> its hv_extend.Host
+        self._told = [], None                  # see _tell_studies
+        self.layers = hv_extend.Layers()
         self._pan_mode    = False
         self._annotation_tool = 'none'
         self._annotation_actions = {}
@@ -5173,6 +5237,7 @@ class DicomViewer(QMainWindow):
         self.marks.edited.connect(self._on_marks_edited)
         self.marks.failed.connect(lambda why: self.statusBar().showMessage(
             tr('mark_not_saved').format(error=why), 15000))
+        self.marks.changed.connect(lambda: self._tell('marks'))
 
         self._build_ui()
         self._loading_show("Building menus", 35, 100)
@@ -5190,6 +5255,88 @@ class DicomViewer(QMainWindow):
         self.showMaximized()       # ???쒖옉遺???꾩껜?붾㈃
         self._loading_show("Ready", 100, 100)
         self._loading_hide()
+
+    # ── Modules that add to the viewer (hv_extend) ─────────────
+    def extend(self, name):
+        """Load a module that adds to the viewer -> whether it is in.  The only
+        place where the program calls code that it does not know."""
+        if name not in self._extensions:
+            host = self._extensions[name] = hv_extend.Host(self, name)
+            if not host.attach():
+                del self._extensions[name]
+                return False
+        return True
+
+    def drop_extension(self, name):
+        host = self._extensions.pop(name, None)
+        if host is not None:
+            host.detach()
+
+    def drop_extensions(self):
+        for name in reversed(list(self._extensions)):
+            self.drop_extension(name)
+
+    def _tell(self, event, *args):
+        for host in list(self._extensions.values()):
+            host.tell(event, *args)
+
+    def _tell_studies(self):
+        """Tell what has been opened and closed and what is looked at now, as far
+        as that is news.  Not while something is loading: a tab is half full then."""
+        if self._loading:
+            return
+        now = [s.study for s in self._sessions if s.study is not None]
+        shown = None if self.shows_library() else self._session.study
+        (before, shown_before), self._told = self._told, (now, shown)
+        for study in before:
+            if study not in now:
+                self._tell('closed', study)
+        for study in now:
+            if study not in before:
+                self._tell('opened', study)
+        if shown is not shown_before:
+            self._tell('shown', shown)
+
+    def shows_library(self):
+        return self.library_page is not None and self._stack.currentWidget() is self.library_page
+
+    def set_note(self, name, text):
+        """Something that is to be seen all the time; '' takes it away."""
+        self._notes = {k: v for k, v in {**self._notes, name: text}.items() if v}
+        self.setWindowTitle(" · ".join(
+            (f"Hwang Viewer for Radiologic Presentation v{APP_VERSION}", *self._notes.values())))
+
+    def toolbar_changed(self):
+        """There are other actions in _all_tb_actions, or one has another text."""
+        self._tb_widths_stale = True
+        QTimer.singleShot(0, self._fit_toolbar)          # once for all that are added now
+
+    def _fit_toolbar(self):
+        if self._tb_widths_stale:
+            self._update_toolbar_layout()
+
+    def show_image(self, image):
+        """Bring an image of an open study on screen -> the panel it is in, or
+        None.  Rather in the active panel, but in another one if that has the series."""
+        wanted = image_key(image)
+
+        def at(images):
+            return next((i for i, x in enumerate(images) if image_key(x) == wanted), None)
+        for session in () if self._loading else sorted(self._sessions, key=lambda s: s is not self._session):
+            pairs = next((pairs for _label, pairs in session.series_list if at(pairs) is not None), None)
+            if pairs is None:
+                continue
+            self._activate_session(session)
+            self._show_library(False)
+            grid = session.grid
+            panel = next((p for p in (grid.active_panel, *grid.panels) if at(p.series) is not None), None)
+            if panel is None:
+                panel = grid.active_panel
+                panel.load_series(pairs, start_idx=at(pairs))
+            panel.bring(at(panel.series))
+            grid._activate(panel)
+            return panel
+        return None
 
     # The viewer state lives in the current tab.  The rest of this class keeps
     # the names it used when there was a single viewer.
@@ -5359,7 +5506,7 @@ class DicomViewer(QMainWindow):
         self._viewer_menus = (fm, em, vm, am)
         self._always_actions = keep
 
-        hm = mb.addMenu("Help")
+        hm = self._help_menu = mb.addMenu("Help")
         self._act(hm, "Keyboard & Mouse Shortcuts...", "F1", self._show_shortcuts)
         hm.addSeparator()
         self._act(hm, "About...", "", self._show_about)
@@ -5566,6 +5713,7 @@ class DicomViewer(QMainWindow):
         self.viewer_grid.update()
         if self.library_page is not None:
             self.library_page.retranslate()
+        self._tell('language', LocaleManager.instance().lang())
 
     def _loading_show(self, label, value=0, total=100):
         if getattr(self, '_loading_window', None):
@@ -6145,6 +6293,7 @@ class DicomViewer(QMainWindow):
                                        or f"files:{time.monotonic_ns()}")
         finally:
             self._loading = False
+            self._tell_studies()
 
     def _load_into_tab(self, candidates, cache_key, source):
         total = len(candidates)
@@ -6200,7 +6349,7 @@ class DicomViewer(QMainWindow):
         if session is None:
             self._progress_hide()
             return False
-        session.source, session.n_files = source, total
+        session.source, session.n_files, session.study = source, total, None
         session.grid.hide_diagnosis(self._hides_diagnosis(source))
         self._activate_session(session)
         self._show_library(False)
@@ -6278,6 +6427,7 @@ class DicomViewer(QMainWindow):
               f"(총 {total}개 파일, {len(self._series_list)}개 시리즈)")
 
         self._name_session(session)
+        session.study = hv_extend.Study(session)
         self._update_page_label()
         self._progress_hide()
         self.statusBar().showMessage(msg + tr('status_multi_hint'))
@@ -6303,17 +6453,18 @@ class DicomViewer(QMainWindow):
             # act on hidden panels, and those letters should reach the search box.
             for a in self._viewer_actions():
                 a.setEnabled(not on)
-        if not changed:
-            return
-        if on:
+            for host in self._extensions.values():
+                host.library_shown(on)
+        if changed and on:
             self.library_page.focus_list()
             self.statusBar().showMessage(tr('lib_status_hint'))
-        else:
+        elif changed:
             if was_on:
                 self.statusBar().clearMessage()
             panel = self.viewer_grid.active_panel
             if panel is not None:
                 panel.setFocus()
+        self._tell_studies()
 
     # ── Viewer tabs ────────────────────────────────────────────
     def _new_session(self):
@@ -6523,6 +6674,7 @@ class DicomViewer(QMainWindow):
             return
         if self._loading and not force:
             return                             # a load is using the tabs
+        session.study = None
         showing = self._stack.currentWidget() is session.page
         if session is self._session:
             i = self._sessions.index(session)
@@ -6545,6 +6697,7 @@ class DicomViewer(QMainWindow):
                       and self._stack.currentWidget() is self.library_page)
         self._select_tab('library' if on_library else self._session)
         self._update_tab_strip()
+        self._tell_studies()
 
     def _hides_diagnosis(self, source):
         return self.library_page is not None and self.library_page.hides_diagnosis(source)
@@ -6596,7 +6749,8 @@ class DicomViewer(QMainWindow):
         for m in self._viewer_menus:
             walk(m)
         acts += [a for a in self._all_tb_actions if not a.isSeparator()]
-        return [a for a in dict.fromkeys(acts) if a not in self._always_actions]
+        added = {a for host in self._extensions.values() for a in host.actions}      # these see to it themselves
+        return [a for a in dict.fromkeys(acts) if a not in self._always_actions and a not in added]
 
     def _open_from_library(self, paths, cache_key, series_uid):
         """A study chosen in the library: load its files, then bring the series
@@ -7247,6 +7401,7 @@ def main():
     if start_path:
         QTimer.singleShot(0, lambda: win._load_path(start_path))
     win.start_library(show=not start_path)
+    app.aboutToQuit.connect(win.drop_extensions)
     app.aboutToQuit.connect(win._shutdown_library)    # stop indexing before the workers go
     app.aboutToQuit.connect(_shutdown_pools)
     sys.exit(app.exec())
