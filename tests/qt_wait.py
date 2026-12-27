@@ -105,7 +105,11 @@ def pump_until(done, seconds=20):
 @contextmanager
 def at_once(page):
     """While a test gets ready: the page shows what is selected without waiting
-    for more arrow keys (70 ms).  What a test is about has the viewer's own times."""
+    for more arrow keys (70 ms).  What a test is about has the viewer's own times.
+    page: None in a viewer without a library."""
+    if page is None:
+        yield
+        return
     timer = page._select_timer
     usual = timer.interval()
     timer.setInterval(0)

@@ -790,6 +790,34 @@ class StorageTests(LibraryCase):
         self.assertLessEqual(lib.scan_root(rid)['read'], 5 + 1)
         self.assertEqual([lib.scan_root(r)['read'] for r in (rid, away)], [0, 0])
 
+    def test_what_a_study_may_lack_is_looked_for_in_its_folders(self):
+        """The one that is listed with fewer images than it has does not say so:
+        its series is under the other patient.  All files that may be another's
+        in the folders of a study count, but not those of another folder."""
+        other, _ = write_study(os.path.join(self.tmp, 'apart', 'x'), series=[(1, 'Ax', 2)])
+        places = [self.data, os.path.join(self.tmp, 'apart')]
+        twins = write_twins(os.path.join(self.data, '1'), os.path.join(self.data, '2'), n=40)[:2]
+        write_twins(os.path.join(places[1], '3'), os.path.join(places[1], '4'), n=5)
+        for k in (0, 1):
+            write_study(os.path.join(self.data, f'own {k}'), study_uid=twins[k], series=[(7, 'Own', 2)],
+                        patient_name=('ONE', 'TWO')[k], patient_id=str(k + 1))
+        rid, apart = (self.lib.add_root(p)[0] for p in places)
+        for r in (rid, apart):
+            self.lib.scan_root(r)
+        lib = self.reopened(2)
+        n = {uid: s['n_images'] for uid, s in ((s['study_uid'], s) for s in lib.studies())}
+        lacking = min(twins, key=n.get)
+        self.assertEqual((n[lacking], lib.unread([lacking])), (2, {}))
+        count = lambda *a: {r: len(rels) for r, rels in lib.unread(*a, whole=True).items()}
+        self.assertEqual(count([lacking]), {rid: 80})
+        self.assertEqual((count([lacking], apart), count([other]), count([])), ({}, {apart: 10}, {}))
+        self.assertEqual(count([lacking, other]), {rid: 80, apart: 10})
+        # over several folders, it says how many files of all of them it has read
+        told = []
+        lib.read_again(lib.unread([lacking, other], whole=True), progress=told.append)
+        self.assertEqual((told, told[-1]), (sorted(told), 90))
+        self.assertEqual((count([lacking, other]), len(lib.study_files(lacking, rid))), ({}, 42))
+
     def test_a_file_whose_series_is_not_in_an_earlier_index_is_read_again(self):
         uid, (series, _other) = write_study(os.path.join(self.data, 'a'), series=[(1, 'Ax', 3), (2, 'Co', 2)])
         rid = self.add()

@@ -1181,12 +1181,15 @@ class Library:
         res['seconds'] = time.monotonic() - t0
         return res
 
-    def unread(self, study_uids, root_id=None):
+    def unread(self, study_uids, root_id=None, whole=False):
         """{folder id: [paths in it]} of the files that have to be read again
         before these studies are shown, copied or taken away: where an index up
         to v4.9.0 may have mixed up two patients (see _shared_series), theirs
         and all others of a series with the same UID.  Also those of their
-        de-identified copies.  Of one folder, or of all that can be reached."""
+        de-identified copies.  Of one folder, or of all that can be reached.
+        whole: also every other such file of the folders these studies are in.
+        A series that one of them lacks may be listed under another patient,
+        and nothing here tells which."""
         conn, out = self._conn(), {}
         if not conn.execute("SELECT 1 FROM file WHERE mtime_ns IS NULL AND series_id>0 LIMIT 1").fetchone():
             return out
@@ -1197,13 +1200,21 @@ class Library:
             for rid, rel in conn.execute("SELECT root_id, relpath FROM file WHERE series_id=? "
                                          "AND mtime_ns IS NULL", (sid,)) if uid in uids else ():
                 if root_id in (None, rid):
-                    out.setdefault(rid, []).append(rel)
-        return {rid: sorted(rels) for rid, rels in out.items() if self.check_root(rid)}
+                    out.setdefault(rid, set()).add(rel)
+        roots = {rid for study in study_uids for (rid,) in conn.execute(
+            "SELECT root_id FROM study_root WHERE study_uid=?", (study,))} if whole else ()
+        for rid in roots:
+            if root_id in (None, rid):
+                out.setdefault(rid, set()).update(rel for (rel,) in conn.execute(
+                    "SELECT relpath FROM file WHERE root_id=? AND mtime_ns IS NULL AND series_id>0", (rid,)))
+        return {rid: sorted(rels) for rid, rels in out.items() if rels and self.check_root(rid)}
 
-    def read_again(self, files, get_executor=None, discard_executor=None):
+    def read_again(self, files, get_executor=None, discard_executor=None, is_cancelled=lambda: False,
+                   progress=lambda n: None):
         """Read the files of unread() now, and list them where they belong.  One
-        that is not there, or cannot be read, stays as it is: for the scan."""
-        conn = self._conn()
+        that is not there, or cannot be read, stays as it is: for the scan.  So
+        do those that are left when it is stopped.  progress(files read so far)"""
+        conn, done = self._conn(), 0
         for root_id, rels in files.items():
             root, now = self.root_path(root_id), time.time()
             studies, series, rows, sizes = {}, {}, [], []
@@ -1214,7 +1225,8 @@ class Library:
                 except OSError:
                     sizes.append(None)
             for offset, recs in _read_in_batches([_abs(root, rel) for rel in rels],
-                                                 get_executor, discard_executor, lambda: False):
+                                                 get_executor, discard_executor, is_cancelled):
+                progress(done + offset + len(recs))
                 for k, r in enumerate(recs, offset):
                     if sizes[k] and r and r['study_uid'] and r['series_uid']:
                         study, one, row = _index_rows(root_id, rels[k], *sizes[k], r, now)
@@ -1226,6 +1238,7 @@ class Library:
                 conn.executemany(_UPSERT_FILE, rows)
                 self._summarise_root(conn, root_id)
                 self._prune(conn)
+            done += len(rels)
 
     @staticmethod
     def _summarise_root(conn, root_id):

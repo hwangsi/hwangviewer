@@ -45,7 +45,7 @@ def _delete(widget):
 def _finish_page(page):
     # stop() can release the scanner's current thread before its finally
     # closes SQLite, and a previous scan may still be winding down.
-    names = {'library-scan', 'collection-copy', 'lib-sync', 'lib-thumb-trim'}
+    names = {'library-scan', 'collection-copy', 'lib-sync', 'lib-thumb-trim', 'lib-read-again'}
     _join(t for t in threading.enumerate() if t.name in names)
     _join(page._thumb_pool._threads)
     for timer in (page._select_timer, page._fit_timer, page._memo_timer,

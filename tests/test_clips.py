@@ -538,13 +538,21 @@ class ClipTests(Waits, unittest.TestCase):
     def test_it_waits_while_nobody_can_see_it(self):
         panel = self.clip()
         panel.player.start()
+        self.pump_until(lambda: panel._pixel_cache)
         self.win.toggle_library()
         self.pump(0.05)
         idx = panel.idx
+        panel.player.hold('capture')
+        panel.player.release('capture')             # that is over; the panel is hidden still
         self.pump(0.15)
         self.assertEqual((panel.idx, panel.player.on), (idx, True))
         self.win.toggle_library()
         self.assertGreater(len(self.watch(panel, 0.2)), 1)
+        panel._reset_pixel_cache()
+        panel._request_prefetch()                   # just turned a page, and off to the library
+        self.win.toggle_library()
+        self.pump(0.15)
+        self.assertEqual((panel._prefetch, len(panel._pixel_cache)), ({}, 0))
 
     def test_space_goes_on_playing(self):
         self.series(dict(frames=12, tags={'CineRate': 40}), number=1)

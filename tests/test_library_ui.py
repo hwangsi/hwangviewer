@@ -10,6 +10,8 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from concurrent.futures import Future
 from datetime import date, timedelta
@@ -20,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
     from PyQt6.QtGui import QImage, QInputMethodEvent, QInputMethodQueryEvent, QMouseEvent
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox
@@ -766,6 +768,7 @@ class LibraryPageTests(Waits, unittest.TestCase):
         self.addCleanup(close_page, self.page)
         self.warned = []
         self.page._warn = self.warned.append
+        self.page.message.connect(self.messages.append)
         self.page.open_files.connect(lambda *a: self.opened.append(a))
         self.page.resize(1400, 900)
         self.page.show()
@@ -803,6 +806,177 @@ class LibraryPageTests(Waits, unittest.TestCase):
             self.pump(0.3)
             self.assertEqual(self.corner() > 128, name == 'TWO')
         self.assertEqual((self.warned, len(self.opened), self.page.scanner.busy()), ([], 3, False))
+
+    def test_a_study_that_is_not_there_after_all_says_so(self):
+        """All that is left of the one listed are the files of the other."""
+        folders = [os.path.join(self.tmp, name) for name in ('f1', 'f2')]
+        twins = write_twins(*folders)[:2]
+        rid, problem = self.page.new_collection('HCC', os.path.join(self.tmp, 'collections'))
+        self.assertEqual(problem, '')
+        for act in (lambda uid: self.page.add_to_collection([uid], rid),
+                    lambda uid: self.page.export_studies_dialog([uid]),
+                    lambda uid: self.page.measurements_dialog([uid]),
+                    lambda uid: self.page.open_current()):
+            self.page.add_folders(folders)
+            self.wait()
+            self.earlier()
+            (listed,) = {r['study_uid'] for r in self.page.model.rows} & set(twins)
+            k = twins.index(listed)
+            self.page.remove_folder(next(r['id'] for r in self.lib.roots() if r['name'] == ('f1', 'f2')[k]))
+            self.select(listed)
+            self.messages.clear()
+            act(listed)
+            self.assertEqual((self.opened, self.warned, self.messages),
+                             ([], [], [self.page._tr('lib_msg_regrouped')]))
+            self.assertFalse(self.page.copier.busy())
+        self.select(twins[1 - k])
+        self.page.open_current()
+        self.assertEqual([self.who(paths) for paths, *_ in self.opened], [{('TWO', 'ONE')[k]}])
+
+    def while_reading(self, *acts, until=32):
+        """Open the twins that are listed, once for each of acts: it is called
+        with the dialog once that says that so many of their files were read.
+        The others are not read before self.go is set.  -> how far the dialog
+        said it was, of how many, and how many files had been begun by then"""
+        self.go, real, seen = threading.Event(), hv_library.read_index_record, []
+        self.begun = begun = []
+
+        def read(path):
+            begun.append(path)
+            if len(begun) > until:
+                self.go.wait(20)
+            return real(path)
+        look = QTimer(interval=20)
+
+        def looks():
+            dlg = QApplication.activeModalWidget()
+            if isinstance(dlg, hv_library_ui._ReadingDialog) and (
+                    dlg.bar.value() >= until or time.monotonic() > self.enough):
+                look.stop()
+                self.assertTrue(dlg.isVisible())
+                seen.append((dlg.bar.value(), dlg.bar.maximum(), len(begun)))
+                act(dlg)
+        look.timeout.connect(looks)
+        with mock.patch.object(hv_library, 'read_index_record', read), \
+                mock.patch.object(hv_library_ui, '_READ_QUIETLY', 0.05):
+            for act in acts:
+                self.enough = time.monotonic() + (0.3 if seen else 20)
+                look.start()
+                self.page.open_current()
+                look.stop()
+            self.go.set()
+            self.pump_until(lambda: not any(t.name == 'lib-read-again' for t in threading.enumerate()))
+        self.assertIsNone(QApplication.overrideCursor())
+        return seen
+
+    def many_twins(self):
+        """As they are listed after v4.9.0, the listed one selected -> their UIDs, that one first."""
+        twins = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'), n=40)[:2]
+        self.page.rescan()
+        self.wait()
+        self.earlier()
+        (listed,) = {r['study_uid'] for r in self.page.model.rows} & set(twins)
+        self.select(listed)
+        return sorted(twins, key=listed.__ne__)
+
+    def test_reading_again_goes_on_by_itself(self):
+        """From a slow drive it takes a while: the window shows how far it is."""
+        twins = self.many_twins()
+        self.assertEqual(self.while_reading(lambda dlg: self.go.set()), [(32, 80, 33)])
+        self.assertEqual([(len(paths), source.partition('@')[0]) for paths, source, _s in self.opened],
+                         [(40, f'study:{twins[0]}')])
+        self.assertEqual((self.warned, self.lib.unread(twins)), ([], {}))
+
+    def test_reading_again_can_be_stopped(self):
+        twins = self.many_twins()
+        self.assertEqual(self.while_reading(lambda dlg: dlg.cancel.click()), [(32, 80, 33)])
+        self.assertEqual((self.opened, self.warned), ([], []))
+        self.pump(0.2)                               # what was read until then is listed
+        self.assertEqual({r['study_uid'] for r in self.page.model.rows} & set(twins), set(twins))
+        self.assertEqual([len(rels) for rels in self.lib.unread(twins).values()], [16])     # of 32 + 32 + 16
+        for uid in twins:                            # and the rest is read now
+            self.select(uid)
+            self.page.open_current()
+        self.assertEqual([(len(paths), len(self.who(paths))) for paths, *_ in self.opened], [(40, 1)] * 2)
+        self.assertEqual((self.warned, self.lib.unread(twins)), ([], {}))
+
+    def test_one_that_was_stopped_ends_before_the_next_begins(self):
+        """It has a file open, and Windows moves no folder in which one is."""
+        self.many_twins()
+        self.assertEqual(self.while_reading(lambda dlg: dlg.cancel.click(), lambda dlg: self.go.set()),
+                         [(32, 80, 33), (0, 80, 33)])
+        self.assertEqual([len(paths) for paths, *_ in self.opened], [40])
+        self.assertEqual(self.warned, [])
+
+    def test_the_window_is_closed_while_files_are_read_again(self):
+        self.many_twins()
+
+        def close(_dlg):
+            threading.Timer(0.1, self.go.set).start()
+            self.page.shutdown()
+            left.extend(t for t in threading.enumerate() if t.name == 'lib-read-again')
+        left = []
+        self.assertEqual(self.while_reading(close), [(32, 80, 33)])
+        self.assertEqual((self.opened, left, len(self.begun)), ([], [], 64))      # the 32 it was at
+
+    def test_a_file_that_cannot_be_read_again_is_for_the_scan(self):
+        twins = self.many_twins()
+        os.remove(os.path.join(self.data, 'twins', '1', 'S001', 'IM0001.dcm'))
+        self.page.open_current()
+        self.assertEqual((self.warned, self.opened), ([self.page._tr('lib_msg_unread')], []))
+        self.assertTrue(self.page.scanner.busy())
+        self.wait()
+        for uid in twins:
+            self.select(uid)
+            self.page.open_current()
+        self.assertEqual(sorted(len(paths) for paths, *_ in self.opened), [39, 40])
+
+    def test_a_thumbnail_that_comes_late_is_not_shown_for_another_patient(self):
+        """Whose series has the same UID."""
+        one, two, _series = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'))
+        self.page.rescan()
+        self.wait()
+        jobs = []
+
+        def later(fn, path):
+            jobs.append((fn, path, fut := Future()))
+            return fut
+        with mock.patch.object(self.page._thumb_pool, 'submit', later), \
+                mock.patch.object(Future, 'cancel', return_value=False):       # it had begun
+            self.select(one)
+            self.select(two)
+        self.assertEqual(len(jobs), 2)
+        for fn, path, fut in reversed(jobs):
+            fut.set_result(fn(path))
+            self.pump(0.1)
+            self.assertGreater(self.corner(), 200)
+
+    def test_a_long_scan_shows_what_it_has_found_and_can_be_stopped(self):
+        for k in range(3):
+            write_study(os.path.join(self.data, 'more', str(k)), series=[(1, 'Ax', 40)], patient_id=str(k))
+        go, scan = threading.Event(), self.lib.scan_root
+
+        def held(rid, progress, **kw):
+            def tell(done, total, committed):
+                progress(done, total, committed)
+                if committed:
+                    go.wait(20)
+            return scan(rid, progress=tell, **kw)
+        with mock.patch.object(hv_library, '_FLUSH_EVERY', 32), mock.patch.object(hv_library, '_NOTIFY_EVERY', 64), \
+                mock.patch.object(self.lib, 'scan_root', held):
+            self.page.rescan()
+            try:
+                self.pump_until(lambda: len(self.page.model.rows) > 3, 10)
+                self.assertTrue(self.page.scanner.busy())
+                self.page.scanner.stop()
+            finally:
+                go.set()
+            self.pump_until(lambda: not any(t.name == 'library-scan' for t in threading.enumerate()))
+            self.pump(0.1)
+        self.assertEqual(sum(r['n_images'] for r in self.page.model.rows), 13 + 64)
+        self.page.rescan()
+        self.wait()
+        self.assertEqual(sum(r['n_images'] for r in self.page.model.rows), 13 + 120)
 
     def test_a_study_in_two_places_gets_its_thumbnails_after_the_scan(self):
         """There may be another patient's among its files; mostly there is not,
