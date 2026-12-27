@@ -7,7 +7,6 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-import time
 import unittest
 import pydicom
 from datetime import date, timedelta
@@ -33,6 +32,7 @@ import hv_collection as hvc                         # noqa: E402
 from hv_library import Library                      # noqa: E402
 from make_dicom import write_file, write_study      # noqa: E402
 from qt_cleanup import close_page                   # noqa: E402
+from qt_wait import Waits, at_once, show_now        # noqa: E402
 
 
 class MergeTests(unittest.TestCase):
@@ -421,7 +421,7 @@ class CarriedTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
-class FieldsPageTests(unittest.TestCase):
+class FieldsPageTests(Waits, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -443,29 +443,10 @@ class FieldsPageTests(unittest.TestCase):
         self.page._trash = lambda _p: False                      # never the real recycle bin
         self.page.resize(1400, 900)
         self.page.show()
-        self.page.add_folders([self.data])
-        self.wait()
+        with at_once(self.page):
+            self.page.add_folders([self.data])
+            self.wait()
         self.form = self.page.fields
-
-    def pump(self, seconds):
-        end, rounds = time.time() + seconds, 0
-        while time.time() < end or rounds < 4:       # on a slow PC, one can take all of the time
-            self.app.processEvents()
-            time.sleep(0.005)
-            rounds += 1
-
-    def pump_until(self, done, seconds=20):
-        end = time.time() + seconds
-        while not done() and time.time() < end:
-            self.pump(0.02)
-        self.assertTrue(done())
-
-    def wait(self):
-        self.pump(0.05)
-        end = time.time() + 20
-        while (self.page.scanner.busy() or self.page.copier.busy()) and time.time() < end:
-            self.pump(0.02)
-        self.pump(0.15)
 
     def make(self, purpose, anon=None, name=None):
         rid, problem = self.page.new_collection(name or purpose, self.home, anon, purpose)
@@ -482,7 +463,7 @@ class FieldsPageTests(unittest.TestCase):
             for k in range(top.childCount()):
                 if top.child(k).data(0, Qt.ItemDataRole.UserRole) == view:
                     self.page.tree.setCurrentItem(top.child(k))
-        self.pump(0.12)
+        show_now(self.page)
         self.assertEqual(self.page._view, view)
 
     def select(self, *uids):
@@ -492,9 +473,7 @@ class FieldsPageTests(unittest.TestCase):
             i = self.page.proxy.mapFromSource(self.page.model.index(self.page.model.row_of(uid), 0))
             sm.select(i, sm.SelectionFlag.Select | sm.SelectionFlag.Rows)
             sm.setCurrentIndex(i, sm.SelectionFlag.NoUpdate)
-        self.pump(0.12)
-        self.pump_until(lambda: not self.page._select_timer.isActive())
-        self.pump(0)                                             # and laid out
+        show_now(self.page)
 
     def stored(self, rid, uid):
         return next(s for s in self.lib.studies() if s['study_uid'] == uid)['fields'].get(rid, {})

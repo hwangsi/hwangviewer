@@ -314,6 +314,21 @@ def read_index_records(path_strs):
     return [read_index_record(s) for s in path_strs]
 
 
+def read_with_stat(path_strs):
+    """Another one: (size, mtime_ns, record), as the file was before it was read;
+    None if it is not there or is not DICOM."""
+    out = []
+    for s in path_strs:
+        try:
+            st = os.stat(s)
+        except OSError:
+            out.append(None)
+            continue
+        rec = read_index_record(s)
+        out.append(rec and (st.st_size, st.st_mtime_ns, rec))
+    return out
+
+
 # ─────────────────────────────────────────────────────────────
 #  Folder walk and batched reading
 # ─────────────────────────────────────────────────────────────
@@ -1181,12 +1196,15 @@ class Library:
         res['seconds'] = time.monotonic() - t0
         return res
 
-    def unread(self, study_uids, root_id=None):
+    def unread(self, study_uids, root_id=None, whole=False):
         """{folder id: [paths in it]} of the files that have to be read again
         before these studies are shown, copied or taken away: where an index up
         to v4.9.0 may have mixed up two patients (see _shared_series), theirs
         and all others of a series with the same UID.  Also those of their
-        de-identified copies.  Of one folder, or of all that can be reached."""
+        de-identified copies.  Of one folder, or of all that can be reached.
+        whole: also every other such file of the folders these studies are in.
+        A series that one of them lacks may be listed under another patient,
+        and nothing here tells which."""
         conn, out = self._conn(), {}
         if not conn.execute("SELECT 1 FROM file WHERE mtime_ns IS NULL AND series_id>0 LIMIT 1").fetchone():
             return out
@@ -1197,35 +1215,50 @@ class Library:
             for rid, rel in conn.execute("SELECT root_id, relpath FROM file WHERE series_id=? "
                                          "AND mtime_ns IS NULL", (sid,)) if uid in uids else ():
                 if root_id in (None, rid):
-                    out.setdefault(rid, []).append(rel)
-        return {rid: sorted(rels) for rid, rels in out.items() if self.check_root(rid)}
+                    out.setdefault(rid, set()).add(rel)
+        roots = {rid for study in study_uids for (rid,) in conn.execute(
+            "SELECT root_id FROM study_root WHERE study_uid=?", (study,))} if whole else ()
+        for rid in roots:
+            if root_id in (None, rid):
+                out.setdefault(rid, set()).update(rel for (rel,) in conn.execute(
+                    "SELECT relpath FROM file WHERE root_id=? AND mtime_ns IS NULL AND series_id>0", (rid,)))
+        return {rid: sorted(rels) for rid, rels in out.items() if rels and self.check_root(rid)}
 
-    def read_again(self, files, get_executor=None, discard_executor=None):
+    def read_again(self, files, get_executor=None, discard_executor=None, is_cancelled=lambda: False,
+                   progress=lambda n: None):
         """Read the files of unread() now, and list them where they belong.  One
-        that is not there, or cannot be read, stays as it is: for the scan."""
-        conn = self._conn()
+        that is not there, or cannot be read, stays as it is: for the scan.  So
+        do those that are left when it is stopped.  progress(files read so far)
+
+        A read that was stopped may end late, on a slow drive.  Meanwhile the
+        folder may be gone from the list, with everything about its patients,
+        and its number be another folder's; or the scan was faster.  So what was
+        read is kept only for files that are waiting for it still."""
+        conn, done = self._conn(), 0
         for root_id, rels in files.items():
-            root, now = self.root_path(root_id), time.time()
-            studies, series, rows, sizes = {}, {}, [], []
-            for rel in rels:                       # as they are before they are read
-                try:
-                    st = os.stat(_abs(root, rel))
-                    sizes.append((st.st_size, st.st_mtime_ns))
-                except OSError:
-                    sizes.append(None)
-            for offset, recs in _read_in_batches([_abs(root, rel) for rel in rels],
-                                                 get_executor, discard_executor, lambda: False):
-                for k, r in enumerate(recs, offset):
-                    if sizes[k] and r and r['study_uid'] and r['series_uid']:
-                        study, one, row = _index_rows(root_id, rels[k], *sizes[k], r, now)
-                        studies[study[0]], series[one[:2]] = study, one
-                        rows.append(row)
+            root, now, read = self.root_path(root_id), time.time(), {}
+            if is_cancelled():
+                break
+            if root is None:
+                continue
+            for offset, recs in _read_in_batches([_abs(root, rel) for rel in rels], get_executor,
+                                                 discard_executor, is_cancelled, work=read_with_stat):
+                progress(done + offset + len(recs))
+                for rel, rec in zip(rels[offset:], recs):
+                    if rec and rec[2]['study_uid'] and rec[2]['series_uid']:
+                        read[rel] = _index_rows(root_id, rel, *rec, now)
+            done += len(rels)
             with conn:
-                conn.executemany(_UPSERT_STUDY, studies.values())
-                conn.executemany(_UPSERT_SERIES, series.values())
-                conn.executemany(_UPSERT_FILE, rows)
-                self._summarise_root(conn, root_id)
-                self._prune(conn)
+                conn.execute("BEGIN IMMEDIATE")      # nobody takes the folder away from here on
+                rows = [read[rel] for (rel,) in conn.execute(
+                    "SELECT relpath FROM file WHERE root_id=? AND mtime_ns IS NULL AND series_id>0", (root_id,))
+                    if rel in read] if self.root_path(root_id) == root else []
+                if rows:
+                    conn.executemany(_UPSERT_STUDY, {study[0]: study for study, _s, _f in rows}.values())
+                    conn.executemany(_UPSERT_SERIES, {one[:2]: one for _s, one, _f in rows}.values())
+                    conn.executemany(_UPSERT_FILE, [file for _s, _o, file in rows])
+                    self._summarise_root(conn, root_id)
+                    self._prune(conn)
 
     @staticmethod
     def _summarise_root(conn, root_id):

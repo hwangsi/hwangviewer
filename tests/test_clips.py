@@ -37,6 +37,7 @@ import hv_dicom as hd                                                    # noqa:
 from make_dicom import QUARTERS, region, us_frame, write_file, write_us  # noqa: E402
 from test_jpeg import jpeg                                              # noqa: E402
 from qt_cleanup import close_viewer, stop_timer                          # noqa: E402
+from qt_wait import Waits                                                # noqa: E402
 import pydicom                                                           # noqa: E402
 from pydicom.encaps import encapsulate                                   # noqa: E402
 from pydicom.pixels import get_decoder                                   # noqa: E402
@@ -44,7 +45,7 @@ from pydicom.uid import JPEGBaseline8Bit, RLELossless, generate_uid      # noqa:
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
-class ClipTests(unittest.TestCase):
+class ClipTests(Waits, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -70,19 +71,6 @@ class ClipTests(unittest.TestCase):
         self.win.showNormal()
         self.win.resize(1400, 900)
         self.pump(0.05)
-
-    def pump(self, seconds):
-        end = time.time() + seconds
-        while time.time() < end:
-            self.app.processEvents()
-            time.sleep(0.002)
-
-    def pump_until(self, done, seconds=10):
-        end = time.time() + seconds
-        while not done() and time.time() < end:
-            self.app.processEvents()
-            time.sleep(0.001)
-        self.assertTrue(done())
 
     def series(self, *images, number=1, folder='us', **kwargs):
         """One series: an image per dictionary of arguments for write_us."""
@@ -550,13 +538,21 @@ class ClipTests(unittest.TestCase):
     def test_it_waits_while_nobody_can_see_it(self):
         panel = self.clip()
         panel.player.start()
+        self.pump_until(lambda: panel._pixel_cache)
         self.win.toggle_library()
         self.pump(0.05)
         idx = panel.idx
+        panel.player.hold('capture')
+        panel.player.release('capture')             # that is over; the panel is hidden still
         self.pump(0.15)
         self.assertEqual((panel.idx, panel.player.on), (idx, True))
         self.win.toggle_library()
         self.assertGreater(len(self.watch(panel, 0.2)), 1)
+        panel._reset_pixel_cache()
+        panel._request_prefetch()                   # just turned a page, and off to the library
+        self.win.toggle_library()
+        self.pump(0.15)
+        self.assertEqual((panel._prefetch, len(panel._pixel_cache)), ({}, 0))
 
     def test_space_goes_on_playing(self):
         self.series(dict(frames=12, tags={'CineRate': 40}), number=1)

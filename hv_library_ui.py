@@ -38,7 +38,7 @@ from PyQt6.QtWidgets import (
     QListWidget, QListWidgetItem, QListView, QPlainTextEdit, QSplitter,
     QStackedWidget, QButtonGroup, QMenu, QFileDialog, QMessageBox,
     QInputDialog, QFrame, QSizePolicy, QGridLayout, QDialog, QDialogButtonBox,
-    QComboBox, QScrollArea, QStyle, QStyleOptionHeader,
+    QComboBox, QScrollArea, QProgressBar, QStyle, QStyleOptionHeader,
 )
 
 from hv_dicom import _thumbnail
@@ -78,6 +78,8 @@ _DETAIL_WIDTH = 370         # where it stands below the list
 _MEMO_HEIGHT = 64           # at least; and always the other in a research or teaching collection
 _MEMO_HEIGHT_TYPED = 72
 _READ_NOW = 2000            # files that are read again on the spot; see LibraryPage._certain
+_READ_QUIETLY = 0.4         # s; what takes longer is shown, and can be stopped
+_LATE_WAIT = 3.0            # s, for files that are still being read again after that was stopped
 # Width that the values of the other columns take.  Wider where the title is.
 _WIDTHS = {C_STATUS: 58, C_PATIENT: 166, C_ID: 112, C_SEXAGE: 78, C_DATE: 102, C_MOD: 72,
            C_COUNTS: 108, **{c: cols[f] for c, f in _COL_FIELDS.items()
@@ -182,7 +184,9 @@ STRINGS = {
         'lib_msg_exists':     "이미 등록된 폴더입니다: {name}",
         'lib_msg_inside':     "이미 등록된 '{name}' 폴더 안에 있어 따로 추가하지 않았습니다.",
         'lib_msg_merged':     "안쪽에 등록돼 있던 폴더 {n}개를 '{name}'(으)로 합쳤습니다.",
-        'lib_msg_unread':     "이 검사의 파일을 아직 다시 읽는 중입니다.\n\n이전 버전에서는 UID가 같은 두 환자의 영상이 섞였을 수 있어, 새 버전은 그런 파일을 한 번 다시 읽습니다. 스캔이 끝난 뒤 다시 하세요.",
+        'lib_msg_unread':     "이 검사가 있는 폴더의 파일을 아직 다시 읽는 중입니다.\n\n이전 버전에서는 UID가 같은 두 환자의 영상이 섞였을 수 있어, 새 버전은 그런 파일을 한 번 다시 읽습니다. 스캔이 끝난 뒤 다시 하세요.",
+        'lib_rereading':      "이 검사가 있는 폴더의 파일을 다시 읽고 있습니다. 이전 버전에서 다른 환자의 영상과 섞였을 수 있는 파일입니다.\n\n끝나면 하던 일을 이어서 합니다.",
+        'lib_msg_regrouped':  "파일을 다시 읽어 보니 다른 환자의 영상이어서, 고른 검사가 더는 여기에 없습니다. 목록에서 다시 고르세요.",
         'lib_msg_offline':    "드라이브가 연결되어 있지 않아 열 수 없습니다: {name}",
         'lib_msg_open_many':  "한 번에 {n}개까지 엽니다. 나머지는 열지 않았습니다.",
         'lib_msg_scan_done':  "색인 완료: {name}  —  새 파일 {added}개, 없어진 파일 {removed}개",
@@ -503,7 +507,9 @@ STRINGS = {
         'lib_msg_exists':     "Folder is already in the list: {name}",
         'lib_msg_inside':     "Not added: it is inside the folder '{name}', which is already in the list.",
         'lib_msg_merged':     "{n} folder(s) inside it were merged into '{name}'.",
-        'lib_msg_unread':     "The files of these studies are still being read again.\n\nEarlier versions may have mixed up images of two patients with the same UIDs, so this version reads such files once more. Please try again when the scan has finished.",
+        'lib_msg_unread':     "Files in the folder of these studies are still being read again.\n\nEarlier versions may have mixed up images of two patients with the same UIDs, so this version reads such files once more. Please try again when the scan has finished.",
+        'lib_rereading':      "Reading files again in the folder of these studies. In an earlier version they may have been mixed up with images of another patient.\n\nWhat you asked for goes on when this is done.",
+        'lib_msg_regrouped':  "The files turned out to be images of another patient, so the selected study is no longer here. Please select again in the list.",
         'lib_msg_offline':    "Cannot open: the drive is not connected ({name})",
         'lib_msg_open_many':  "Opened {n} studies; the rest of the selection was left closed.",
         'lib_msg_scan_done':  "Indexed {name}  —  {added} new files, {removed} gone",
@@ -824,7 +830,9 @@ STRINGS = {
         'lib_msg_exists':     "La carpeta ya está en la lista: {name}",
         'lib_msg_inside':     "No se añadió: está dentro de la carpeta '{name}', que ya está en la lista.",
         'lib_msg_merged':     "{n} carpeta(s) interiores se fusionaron en '{name}'.",
-        'lib_msg_unread':     "Los archivos de estos estudios aún se están volviendo a leer.\n\nLas versiones anteriores podían mezclar imágenes de dos pacientes con los mismos UID, por lo que esta versión lee esos archivos una vez más. Inténtelo de nuevo cuando termine el escaneo.",
+        'lib_msg_unread':     "Aún se están volviendo a leer archivos de la carpeta de estos estudios.\n\nLas versiones anteriores podían mezclar imágenes de dos pacientes con los mismos UID, por lo que esta versión lee esos archivos una vez más. Inténtelo de nuevo cuando termine el escaneo.",
+        'lib_rereading':      "Se están volviendo a leer archivos de la carpeta de estos estudios. En una versión anterior pudieron mezclarse con imágenes de otro paciente.\n\nAl terminar continúa lo que pidió.",
+        'lib_msg_regrouped':  "Los archivos resultaron ser imágenes de otro paciente, por lo que el estudio seleccionado ya no está aquí. Vuelva a seleccionar en la lista.",
         'lib_msg_offline':    "No se puede abrir: la unidad no está conectada ({name})",
         'lib_msg_open_many':  "Se abrieron {n} estudios; el resto de la selección no se abrió.",
         'lib_msg_scan_done':  "Indexado {name}  —  {added} archivos nuevos, {removed} eliminados",
@@ -1145,7 +1153,9 @@ STRINGS = {
         'lib_msg_exists':     "すでに登録されているフォルダです: {name}",
         'lib_msg_inside':     "登録済みのフォルダ「{name}」の中にあるため、追加しませんでした。",
         'lib_msg_merged':     "内側に登録されていたフォルダ {n} 個を「{name}」にまとめました。",
-        'lib_msg_unread':     "この検査のファイルはまだ読み直しています。\n\n以前のバージョンでは、UIDが同じ2人の患者の画像が混ざることがあったため、新しいバージョンではそのようなファイルを一度読み直します。スキャンが終わってからもう一度お試しください。",
+        'lib_msg_unread':     "この検査があるフォルダのファイルをまだ読み直しています。\n\n以前のバージョンでは、UIDが同じ2人の患者の画像が混ざることがあったため、新しいバージョンではそのようなファイルを一度読み直します。スキャンが終わってからもう一度お試しください。",
+        'lib_rereading':      "この検査があるフォルダのファイルを読み直しています。以前のバージョンで別の患者の画像と混ざった可能性があるファイルです。\n\n終わると、操作の続きを行います。",
+        'lib_msg_regrouped':  "ファイルを読み直したところ別の患者の画像だったため、選んだ検査はもうここにありません。リストから選び直してください。",
         'lib_msg_offline':    "ドライブが接続されていないため開けません: {name}",
         'lib_msg_open_many':  "一度に開けるのは {n} 件までです。残りは開いていません。",
         'lib_msg_scan_done':  "インデックス完了: {name}  —  新規 {added} 件、削除 {removed} 件",
@@ -1466,7 +1476,9 @@ STRINGS = {
         'lib_msg_exists':     "该文件夹已在列表中: {name}",
         'lib_msg_inside':     "未添加：它位于已在列表中的文件夹“{name}”内。",
         'lib_msg_merged':     "其中已登记的 {n} 个文件夹已合并到“{name}”。",
-        'lib_msg_unread':     "这些检查的文件仍在重新读取。\n\n以前的版本可能会混淆 UID 相同的两名患者的图像，因此新版本会将这类文件重新读取一次。请在扫描结束后重试。",
+        'lib_msg_unread':     "这些检查所在文件夹中的文件仍在重新读取。\n\n以前的版本可能会混淆 UID 相同的两名患者的图像，因此新版本会将这类文件重新读取一次。请在扫描结束后重试。",
+        'lib_rereading':      "正在重新读取这些检查所在文件夹中的文件。在以前的版本中，它们可能与其他患者的图像混在了一起。\n\n完成后会继续您刚才的操作。",
+        'lib_msg_regrouped':  "重新读取后发现这些文件是其他患者的图像，所选检查已不在这里。请在列表中重新选择。",
         'lib_msg_offline':    "无法打开：驱动器未连接（{name}）",
         'lib_msg_open_many':  "一次最多打开 {n} 个检查，其余未打开。",
         'lib_msg_scan_done':  "索引完成: {name}  —  新增 {added} 个文件，移除 {removed} 个",
@@ -3166,6 +3178,41 @@ class _LeftOutDialog(QDialog):
         return label
 
 
+class _ReadingDialog(QDialog):
+    """Files are being read again on a thread: how many of them so far, and a
+    button to stop.  read() -> that number, or None when it is over."""
+
+    def __init__(self, tr, total, read, parent=None):
+        super().__init__(parent)
+        self._read = read
+        self.setWindowTitle(tr('lib_rescan'))
+        self.setMinimumWidth(480)
+        box = QVBoxLayout(self)
+        box.setContentsMargins(18, 16, 18, 16)
+        box.setSpacing(12)
+        text = QLabel(tr('lib_rereading'))
+        text.setWordWrap(True)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, total)
+        self.bar.setFormat('%v / %m')
+        buttons = QDialogButtonBox()
+        self.cancel = buttons.addButton(tr('lib_cl_cancel'), QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.rejected.connect(self.reject)
+        for w in (text, self.bar, buttons):
+            box.addWidget(w)
+        self._timer = QTimer(self, interval=100)
+        self._timer.timeout.connect(self._look)
+        self._timer.start()
+        self._look()
+
+    def _look(self):
+        n = self._read()
+        if n is None:
+            self.accept()
+        else:
+            self.bar.setValue(n)
+
+
 # ─────────────────────────────────────────────────────────────
 #  The page
 # ─────────────────────────────────────────────────────────────
@@ -3178,6 +3225,7 @@ class LibraryPage(QWidget):
     hiding_changed = pyqtSignal()             # ask hides_diagnosis() again
     marks_changed = pyqtSignal()              # the library has other annotations: read them again
     _thumb_ready = pyqtSignal(int, object, object)
+    _read_late = pyqtSignal()       # files that were read again after the user had stopped it
 
     def __init__(self, library, tr, thumbs_dir, get_executor=None,
                  discard_executor=None, log=None, parent=None, export_dir=None):
@@ -3210,6 +3258,8 @@ class LibraryPage(QWidget):
         self._thumb_jobs = []
         self._thumb_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lib-thumb")
         self._thumb_ready.connect(self._on_thumb_ready)
+        self._rereads = []                 # [(thread, what stops it)], see _read_again
+        self._read_late.connect(self.reload)
 
         self.scanner = LibraryScanner(library, get_executor, discard_executor, self)
         self.scanner.progress.connect(self._on_scan_progress)
@@ -3249,7 +3299,8 @@ class LibraryPage(QWidget):
         side = QVBoxLayout()
         side.setSpacing(8)
         self.tree = _SourceTree()
-        self.tree.studies_dropped.connect(self.add_to_collection)
+        # After the drop is over: this may ask, or have to read files first.
+        self.tree.studies_dropped.connect(self.add_to_collection, Qt.ConnectionType.QueuedConnection)
         self.tree.setColumnCount(2)
         self.tree.setHeaderHidden(True)
         self.tree.setRootIsDecorated(False)    # the two section headers have no arrow
@@ -4656,11 +4707,12 @@ class LibraryPage(QWidget):
                 self.message.emit(self._tr('lib_msg_offline').format(
                     name=', '.join(self._root_name(r) for r, _n in row['locations'])))
                 return
-            if not self._certain([uid], rid):
+            if not self._certain([uid], rid, whole=False):
                 return False
             paths = self._library.study_files(uid, rid)
             row = {**row, 'locations': [x for x in row['locations'] if x[0] != rid]}
         if not paths:
+            self._still_here([uid])
             return
         self._library.mark_opened(uid)
         if row['status'] == STATUS_UNREAD:
@@ -4669,26 +4721,81 @@ class LibraryPage(QWidget):
                 self._check_status(STATUS_ACTIVE)
         self.open_files.emit(paths, f"study:{uid}@{rid}", series_uid)
 
-    def _certain(self, uids, rid=None):
+    def _certain(self, uids, rid=None, whole=True):
         """Whether these studies can be used, in one folder or in all.  After a
         library of v4.9.0 was opened, files that may be another patient's are
         read again first: here if they are few, otherwise the user has to wait
-        for the scan, which is started if it was stopped."""
-        for tried in (False, True):
-            files = self._library.unread(uids, rid)
-            if not files:
-                return True
-            if tried or sum(map(len, files.values())) > _READ_NOW:
-                break
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        for the scan, which is started if it was stopped.
+        whole: with all such files of the same folders, for whatever takes the
+        studies elsewhere or away; see Library.unread().  Studies may be gone
+        from the list afterwards: see _still_here()."""
+        tried = set()
+        while files := self._library.unread(uids, rid, whole):
+            now = {(r, rel) for r, rels in files.items() for rel in rels}
+            if now & tried or len(now) > _READ_NOW:
+                self.rescan(list(files))
+                self._warn(self._tr('lib_msg_unread'))
+                return False
+            tried |= now
+            if not self._read_again(files, len(now)):
+                return False
+        return True
+
+    def _read_again(self, files, total):
+        """Read the files of Library.unread(), on a thread: a folder may be on a
+        slow drive -> False if the user did not want to wait for it."""
+        read, stop, library = [0], threading.Event(), self._library
+        earlier = [t for t, _stop in self._rereads]
+
+        def work():
             try:
-                self._library.read_again(files, *self._executors)
+                for t in earlier:                  # one that was stopped ends first: Windows
+                    t.join()                       # moves no folder in which a file is open
+                library.read_again(files, *self._executors, stop.is_set,
+                                   lambda n: read.__setitem__(0, n))
+            except Exception:
+                traceback.print_exc()              # they stay as they are
             finally:
-                QApplication.restoreOverrideCursor()
-            self.reload()
-        self.rescan(list(files))
-        self._warn(self._tr('lib_msg_unread'))
-        return False
+                library.close()                    # this thread's connection
+                if stop.is_set():
+                    with contextlib.suppress(RuntimeError):      # (the page is gone)
+                        self._read_late.emit()
+        thread = threading.Thread(target=work, name="lib-read-again", daemon=True)
+        self._rereads = [x for x in self._rereads if x[0].is_alive()] + [(thread, stop)]
+        thread.start()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            thread.join(_READ_QUIETLY)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if thread.is_alive():
+            dlg = _ReadingDialog(self._tr, total, lambda: None if self._closed or not thread.is_alive()
+                                 else read[0], self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                stop.set()                         # it ends after the files it is at: _read_late
+            dlg.deleteLater()
+        self.reload()
+        return not stop.is_set()
+
+    def _stop_reading(self, timeout=15.0):
+        """Before the folders of the library change: nothing reads for its index
+        any more, neither the scan nor what the user has stopped (_read_again).
+        That may take longer on a slow drive, and then finds its files gone."""
+        self.scanner.stop(wait=True, timeout=timeout)
+        end = time.monotonic() + _LATE_WAIT
+        for _thread, stop in self._rereads:
+            stop.set()
+        for thread, _stop in self._rereads:
+            thread.join(max(0, end - time.monotonic()))
+
+    def _still_here(self, uids, rid=None):
+        """Those of the selected studies that are in the list after _certain(),
+        or in this folder.  If none is, the user is told why nothing happens."""
+        left = [uid for uid in uids if (i := self.model.row_of(uid)) >= 0
+                and (rid is None or rid in dict(self.model.rows[i]['locations']))]
+        if uids and not left:
+            self.message.emit(self._tr('lib_msg_regrouped'))
+        return left
 
     def _study_folder(self, row):
         prefer = self._view[1] if self._view[0] in ('root', 'dir') else None
@@ -4872,6 +4979,8 @@ class LibraryPage(QWidget):
         """Ask for a name; studies given go into the new collection, from the
         folder or collection `source` as in add_to_collection."""
         self._flush_edits()                 # what was just typed goes along
+        if uids and (not self._certain(uids) or not (uids := self._still_here(uids))):
+            return                          # before there is a collection, that would stay empty
         source = self._viewed_root() if source is None else source
         made = []
 
@@ -4897,7 +5006,7 @@ class LibraryPage(QWidget):
             self.message.emit(tr('lib_msg_root_offline').format(name=self._root_name(rid)))
             return
         self._flush_edits()                 # what was just typed goes along
-        if not self._certain(uids):
+        if not self._certain(uids) or not (uids := self._still_here(uids)):
             return
         prefer = self._viewed_root() if source is None else source
         plans, there, offline = [], False, []
@@ -5091,7 +5200,7 @@ class LibraryPage(QWidget):
         """Ask how and where to write studies, then do it in the background."""
         tr = self._tr
         self._flush_edits()                       # the subject number names a folder
-        if not self._certain(uids):
+        if not self._certain(uids) or not (uids := self._still_here(uids)):
             return
         source = self._viewed_root() if source is None else source
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -5321,7 +5430,7 @@ class LibraryPage(QWidget):
     def measurements_dialog(self, uids, rid=None):
         """Save what was measured in studies, with the entries of the
         collection rid (or a folder, which has none) that a table needs."""
-        if not self._certain(uids):
+        if not self._certain(uids) or not (uids := self._still_here(uids)):
             return
         rows = []
         for i in sorted(self.model.row_of(uid) for uid in uids):
@@ -5407,7 +5516,7 @@ class LibraryPage(QWidget):
 
     def take_out_dialog(self, rid, uids):
         tr = self._tr
-        if rid is None or not uids or not self._certain(uids):
+        if rid is None or not uids or not self._certain(uids) or not (uids := self._still_here(uids, rid)):
             return
         text = tr('lib_cl_take_out_confirm').format(name=self._root_name(rid), n=len(uids))
         only = self._only_here(rid, uids)
@@ -5517,7 +5626,7 @@ class LibraryPage(QWidget):
     def _paused(self, fn):
         """Run fn with no scan in progress, then resume scanning if one was."""
         was_busy = self.scanner.busy()
-        self.scanner.stop(wait=True)
+        self._stop_reading()
         try:
             return fn()
         finally:
@@ -5615,7 +5724,7 @@ class LibraryPage(QWidget):
         finally:
             self._memo_timer.stop()
             self._fields_timer.stop()
-            self.scanner.stop(wait=True, timeout=3.0)
+            self._stop_reading(3.0)
             # An export also deletes what it made, retrying if a file is open.
             self.copier.stop(wait=True, timeout=20.0 if self.copier.busy_exporting() else 5.0)
             self._finish_sync(5.0)
@@ -5791,7 +5900,7 @@ class LibraryPage(QWidget):
     def use_library(self, library):
         """Continue in another library file (an exact copy of the one in use)."""
         self._flush_edits()
-        self.scanner.stop(wait=True)
+        self._stop_reading()
         self.copier.stop(wait=True)
         self._finish_sync(15.0)
         old, self._library = self._library, library
@@ -5848,7 +5957,7 @@ class LibraryPage(QWidget):
         """Throw the index away and read every folder again.  Status, stars,
         memos and tags are kept."""
         self._flush_edits()
-        self.scanner.stop(wait=True)
+        self._stop_reading()
         self._library.clear_index()
         self.reload()
         self.rescan()
@@ -5859,7 +5968,7 @@ class LibraryPage(QWidget):
         self._flush_edits()                    # collections keep theirs
         self._memo_timer.stop()
         self._detail_uid = None
-        self.scanner.stop(wait=True)
+        self._stop_reading()
         self.copier.stop(wait=True)
         self._finish_sync(15.0)
         self._library.wipe()

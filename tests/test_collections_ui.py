@@ -38,6 +38,7 @@ from hv_library import Library                      # noqa: E402
 from make_dicom import write_study, write_twins     # noqa: E402
 from test_library import as_version                 # noqa: E402
 from qt_cleanup import close_page, stop_timer       # noqa: E402
+from qt_wait import Waits, at_once, show_now        # noqa: E402
 
 
 def cells(path):
@@ -58,7 +59,7 @@ def cells(path):
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
-class CollectionPageTests(unittest.TestCase):
+class CollectionPageTests(Waits, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -89,8 +90,9 @@ class CollectionPageTests(unittest.TestCase):
         self.page.open_files.connect(lambda *a: self.opened.append(a))
         self.page.resize(1400, 900)
         self.page.show()
-        self.page.add_folders([self.data])
-        self.wait()
+        with at_once(self.page):
+            self.page.add_folders([self.data])
+            self.wait()
         self.src = self.lib.roots()[0]['id']
 
     def earlier(self):
@@ -126,21 +128,6 @@ class CollectionPageTests(unittest.TestCase):
         self.trashed.append(path)
         return True
 
-    def pump(self, seconds):
-        end = time.time() + seconds
-        while time.time() < end:
-            self.app.processEvents()
-            time.sleep(0.005)
-
-    def wait(self):
-        self.pump(0.05)
-        end = time.time() + 30
-        while (self.page.scanner.busy() or self.page.copier.busy()) and time.time() < end:
-            self.pump(0.02)
-            if not (self.page.scanner.busy() or self.page.copier.busy()):
-                self.pump(0.1)               # a finished copy starts a scan
-        self.pump(0.1)
-
     def make(self, name='HCC'):
         rid, problem = self.page.new_collection(name, self.home)
         self.assertEqual(problem, '')
@@ -149,7 +136,7 @@ class CollectionPageTests(unittest.TestCase):
     def show(self, rid):
         item = self.item(rid)
         self.page.tree.setCurrentItem(item)
-        self.pump(0.15)
+        show_now(self.page)
 
     def item(self, rid):
         return self.item_of(('root', rid))
@@ -171,7 +158,7 @@ class CollectionPageTests(unittest.TestCase):
     def select(self, uid):
         src = self.page.model.index(self.page.model.row_of(uid), 0)
         self.page.table.selectRow(self.page.proxy.mapFromSource(src).row())
-        self.pump(0.12)
+        show_now(self.page)
 
     def manifest(self, rid):
         with open(os.path.join(self.lib.root_path(rid), 'collection.json'), encoding='utf-8') as f:
@@ -820,6 +807,7 @@ class CollectionPageTests(unittest.TestCase):
         tree.grab()                                             # ...and it is drawn
         self.assertEqual(self.drag(mime, on_it, QDropEvent).dropAction(), Qt.DropAction.CopyAction)
         self.assertIsNone(tree._target)
+        self.assertFalse(self.page.copier.busy())               # it may have to ask: not while Explorer waits
         self.wait()
         self.show(rid)
         self.assertEqual(self.shown(), [self.kim, self.lee])
@@ -1155,6 +1143,96 @@ class CollectionPageTests(unittest.TestCase):
                 self.page.delete_collection_dialog(both)
             self.assertIn("'Both' (2 studies)", got[0])
             self.assertIn('1 of them are in no other folder', got[0])
+
+    def test_a_series_listed_under_another_patient_is_not_left_behind(self):
+        """v4.9.0 listed a series that two patients' files share under one of
+        them.  The other has series of their own and looks complete, so what is
+        copied or written has to be looked for in the whole folder first."""
+        twins = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'))[:2]
+        for k, name in enumerate(('ONE', 'TWO')):
+            write_study(os.path.join(self.data, 'twins', str(k + 1), 'own'), study_uid=twins[k],
+                        series=[(7, 'Own', 2)], patient_name=name, patient_id=str(k + 1))
+        self.page.rescan()
+        self.wait()
+        got = []
+
+        def begin():
+            self.earlier()
+            rows = {r['study_uid']: r['n_images'] for r in self.page.model.rows if r['study_uid'] in twins}
+            self.assertEqual(sorted(rows.values()), [2, 8])
+            got.clear()
+            return min(rows, key=rows.get)
+
+        def exported(dlg):
+            got.append([sum(len(s['files']) for s in p['series']) for p in dlg._plans])
+            return 0
+        with self.subTest('copied'):
+            lacking, rid = begin(), self.make()
+            self.page.add_to_collection([lacking], rid)
+            self.wait()
+            self.assertEqual(self.who(lacking, rid), [('ONE', 'TWO')[twins.index(lacking)]] * 5)
+        with self.subTest('de-identified'):
+            lacking, rid = begin(), self.make_anonymous('Without names')
+            self.page.add_to_collection([lacking], rid)
+            self.wait()
+            self.assertEqual([r['n_images'] for r in self.rows_in(rid)], [5])
+        with self.subTest('exported'), mock.patch.object(hv_library_ui._ExportDialog, 'exec', exported):
+            lacking = begin()
+            self.page.export_studies_dialog([lacking], self.src)
+            self.assertEqual(got, [[5]])
+        with self.subTest('measurements'), mock.patch.object(
+                LibraryPage, '_measured_dialog', lambda _page, rows, _rid: got.append([r[0]['n_images'] for r in rows])):
+            lacking = begin()
+            path = next(p for p in self.lib.study_files(lacking, self.src))
+            self.lib.put_marks([hvm.new('measure', lacking, str(pydicom.dcmread(path).SOPInstanceUID), 0,
+                                        points=[[1, 1], [9, 9]], value={'length': 9.05, 'unit': 'mm'})])
+            self.page.measurements_dialog([lacking])
+            self.assertEqual(got, [[5]])
+        with self.subTest('too many to read now'), mock.patch.object(hv_library_ui, '_READ_NOW', 5):
+            lacking, rid = begin(), self.make('Later')
+            self.page.add_to_collection([lacking], rid)
+            self.assertEqual(self.warnings, [self.page._tr('lib_msg_unread')])
+            self.assertFalse(self.page.copier.busy())
+            with mock.patch.object(_NewCollectionDialog, 'exec', side_effect=AssertionError('asked before')):
+                self.page.new_collection_dialog([lacking])      # nor is there an empty one
+            self.assertEqual(len(self.warnings), 2)
+            self.wait()
+            self.assertEqual(self.rows_in(rid), [])
+            self.page.add_to_collection([lacking], rid)
+            self.wait()
+            self.assertEqual([r['n_images'] for r in self.rows_in(rid)], [5])
+        self.assertEqual(len(self.warnings), 2)
+
+    def test_only_what_is_still_in_a_collection_is_taken_out(self):
+        """The copy listed there as the one patient's is the other's."""
+        twins, places = self.twins(), []
+        for uid, name in zip(twins, ('Of one', 'Of two')):
+            places.append(self.make(name))
+            self.page.add_to_collection([uid, self.kim], places[-1])
+            self.wait()
+        asked = []
+
+        def ask(_parent, _title, text, *_more):
+            asked.append(text)
+            return QMessageBox.StandardButton.Yes
+        self.earlier()
+        (listed,) = {r['study_uid'] for r in self.page.model.rows} & set(twins)
+        rid, other = places[1 - twins.index(listed)], twins[1 - twins.index(listed)]
+        self.show(rid)
+        self.assertEqual(set(self.shown()), {listed, self.kim})
+        before, there = self.manifest(rid), self.on_disk(self.lib.root_path(rid))
+        self.page.message.connect(self.messages.append)
+        with mock.patch.object(QMessageBox, 'question', ask):
+            self.page.take_out_dialog(rid, [listed])
+            self.assertEqual((asked, self.trashed), ([], []))
+            self.assertEqual(self.messages[-1], self.page._tr('lib_msg_regrouped'))
+            self.assertEqual((self.manifest(rid), self.on_disk(self.lib.root_path(rid))), (before, there))
+            self.assertEqual({r['study_uid'] for r in self.rows_in(rid)}, {other, self.kim})
+            self.page.take_out_dialog(rid, [listed, self.kim])
+        self.assertEqual(asked, [self.page._tr('lib_cl_take_out_confirm').format(name=self.lib.roots()[
+            [r['id'] for r in self.lib.roots()].index(rid)]['name'], n=1)])
+        self.assertEqual(len(self.trashed), 1)
+        self.assertEqual([r['study_uid'] for r in self.rows_in(rid)], [other])
 
     # ── when things go wrong ──────────────────────────────────
     def test_offline_places(self):

@@ -39,7 +39,7 @@ except ImportError:
     PYDICOM_OK = False
 
 APP_NAME    = "HwangViewer"
-APP_VERSION = "4.9.1"
+APP_VERSION = "4.9.2"
 
 
 # ─────────────────────────────────────────────────────────────

@@ -29,10 +29,11 @@ except ImportError:
 
 from make_dicom import write_study                  # noqa: E402
 from qt_cleanup import close_viewer                 # noqa: E402
+from qt_wait import Waits, until_idle               # noqa: E402
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
-class ViewerTabTests(unittest.TestCase):
+class ViewerTabTests(Waits, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -78,19 +79,8 @@ class ViewerTabTests(unittest.TestCase):
         self.win.resize(1400, 900)
         self.pump(0.05)
 
-    def pump(self, seconds):
-        end = time.time() + seconds
-        while time.time() < end:
-            self.app.processEvents()
-            time.sleep(0.005)
-
     def wait_idle(self):
-        page = self.win.library_page
-        self.pump(0.1)
-        end = time.time() + 30
-        while page.scanner.busy() and time.time() < end:
-            self.pump(0.02)
-        self.pump(0.2)
+        until_idle(self.win.library_page)
 
     def titles(self):
         """Tab titles without the library tab."""
