@@ -4,6 +4,7 @@ real main window).  Needs PyQt6; no display.
     python -m unittest discover -s tests
 """
 
+import hashlib
 import os
 import pickle
 import shutil
@@ -793,13 +794,18 @@ class ClipTests(unittest.TestCase):
         self.assertIsNotNone(panel._disp_pix)
 
     # ── the library's thumbnails ──
-    def test_library_thumbnails_are_made_again_in_colour(self):
+    def test_library_thumbnails_of_earlier_versions_are_made_again(self):
+        """Those were in shades of grey (up to v4.7), or may be of another
+        patient's series with the same UID (up to v4.9.0)."""
         uid = self.series(dict(frames=3))
         page = self.win.library_page
         grey = dv.QPixmap(144, 108)
         grey.fill(Qt.GlobalColor.gray)
         os.makedirs(page._thumbs_dir, exist_ok=True)
-        grey.save(page._thumb_file(uid, grey=True), 'PNG')      # left by v4.7
+        old = [os.path.join(page._thumbs_dir, hashlib.sha1(uid.encode()).hexdigest()[:24] + end)
+               for end in ('.png', '-c.png')]
+        for path in old:
+            grey.save(path, 'PNG')
         page.add_folders([os.path.join(self.tmp, 'us')])
         self.pump_until(lambda: not page.scanner.busy() and page.model.rowCount() == 1, 20)
         self.win._show_library(True)
@@ -810,14 +816,14 @@ class ClipTests(unittest.TestCase):
         with mock.patch('hv_library_ui._thumbnail', later):
             page.table.selectRow(0)
             self.pump_until(page.series.count)
-            icon = page.series.item(0).icon().pixmap(144, 144).toImage()     # the old one meanwhile
-            self.assertEqual(icon.pixelColor(72, 54), dv.QColor(Qt.GlobalColor.gray))
-        self.pump_until(lambda: os.path.exists(page._thumb_file(uid)))
+            icon = page.series.item(0).icon().pixmap(144, 144).toImage()     # none meanwhile
+            self.assertNotEqual(icon.pixelColor(72, 54), dv.QColor(Qt.GlobalColor.gray))
+        self.pump_until(lambda: os.path.exists(page._thumb_file(self.study, uid)))
         self.pump(0.05)
         icon = page.series.item(0).icon().pixmap(144, 144).toImage()
         c = icon.pixelColor(icon.width() // 4, icon.height() // 4)
         self.assertGreater(c.red() - c.blue(), 150)
-        self.assertFalse(os.path.exists(page._thumb_file(uid, grey=True)))
+        self.assertEqual([os.path.exists(path) for path in old], [False, False])
 
 
 if __name__ == '__main__':

@@ -8,6 +8,7 @@ The host passes in what this module must not import from dicom_viewer.py
 (which runs as __main__): the tr() function and access to the worker pool.
 """
 
+import contextlib
 import csv
 import hashlib
 import math
@@ -74,6 +75,7 @@ _FIELD_COLS = {
 _COL_FIELDS = dict(enumerate((f for cols in _FIELD_COLS.values() for f in cols), len(_COL_KEYS)))
 _COL_KEYS += tuple(f'lib_f_{f}' for f in _COL_FIELDS.values())
 _DETAIL_WIDTH = 370         # where it stands below the list
+_MEMO_HEIGHT = 64           # at least
 # Width that the values of the other columns take.  Wider where the title is.
 _WIDTHS = {C_STATUS: 58, C_PATIENT: 166, C_ID: 112, C_SEXAGE: 78, C_DATE: 102, C_MOD: 72,
            C_COUNTS: 108, **{c: cols[f] for c, f in _COL_FIELDS.items()
@@ -170,6 +172,9 @@ STRINGS = {
         'lib_indexing':       "색인 중입니다…",
         'lib_no_selection':   "검사를 선택하면 시리즈와 정보가 표시됩니다",
         'lib_n_selected':     "{n}개 검사 선택됨",
+        'lib_mixed':          "여러 환자의 파일이 섞임: {who}",
+        'lib_mixed_n':        "여러 환자의 파일이 섞인 검사: {n}건",
+        'lib_mixed_tip':      "환자 이름이나 ID가 다른 파일이 섞여 있습니다 (Study UID가 같음).\n익명화 사본에서는 모두 한 번호가 됩니다.",
         'lib_n_images':       "{n}장",
         'lib_msg_added':      "폴더를 추가했습니다: {name}",
         'lib_msg_exists':     "이미 등록된 폴더입니다: {name}",
@@ -487,6 +492,9 @@ STRINGS = {
         'lib_indexing':       "Indexing…",
         'lib_no_selection':   "Select a study to see its series and details",
         'lib_n_selected':     "{n} studies selected",
+        'lib_mixed':          "Files of several patients: {who}",
+        'lib_mixed_n':        "Studies with files of several patients: {n}",
+        'lib_mixed_tip':      "Files with different patient names or IDs are mixed here (same Study UID).\nDe-identified copies would give them all one number.",
         'lib_n_images':       "{n} images",
         'lib_msg_added':      "Folder added: {name}",
         'lib_msg_exists':     "Folder is already in the list: {name}",
@@ -804,6 +812,9 @@ STRINGS = {
         'lib_indexing':       "Indexando…",
         'lib_no_selection':   "Seleccione un estudio para ver sus series y detalles",
         'lib_n_selected':     "{n} estudios seleccionados",
+        'lib_mixed':          "Archivos de varios pacientes: {who}",
+        'lib_mixed_n':        "Estudios con archivos de varios pacientes: {n}",
+        'lib_mixed_tip':      "Hay archivos con nombres o ID de paciente distintos (mismo Study UID).\nEn las copias anonimizadas todos tendrían un solo número.",
         'lib_n_images':       "{n} imágenes",
         'lib_msg_added':      "Carpeta añadida: {name}",
         'lib_msg_exists':     "La carpeta ya está en la lista: {name}",
@@ -1121,6 +1132,9 @@ STRINGS = {
         'lib_indexing':       "インデックス作成中…",
         'lib_no_selection':   "検査を選択するとシリーズと情報が表示されます",
         'lib_n_selected':     "{n} 件の検査を選択中",
+        'lib_mixed':          "複数の患者のファイルが混在: {who}",
+        'lib_mixed_n':        "複数の患者のファイルが混在する検査: {n} 件",
+        'lib_mixed_tip':      "患者名またはIDが異なるファイルが混在しています（Study UIDが同じ）。\n匿名化コピーではすべて同じ番号になります。",
         'lib_n_images':       "{n} 枚",
         'lib_msg_added':      "フォルダを追加しました: {name}",
         'lib_msg_exists':     "すでに登録されているフォルダです: {name}",
@@ -1438,6 +1452,9 @@ STRINGS = {
         'lib_indexing':       "正在建立索引…",
         'lib_no_selection':   "选择检查后显示其序列和信息",
         'lib_n_selected':     "已选择 {n} 个检查",
+        'lib_mixed':          "混有多名患者的文件：{who}",
+        'lib_mixed_n':        "混有多名患者文件的检查：{n} 个",
+        'lib_mixed_tip':      "混有患者姓名或 ID 不同的文件（Study UID 相同）。\n在匿名副本中它们会得到同一个编号。",
         'lib_n_images':       "{n} 张",
         'lib_msg_added':      "已添加文件夹: {name}",
         'lib_msg_exists':     "该文件夹已在列表中: {name}",
@@ -1722,6 +1739,7 @@ _STYLE = """
 #LibraryPage QPushButton#star:checked { color:#e8c14c; border-color:#8a7430; background:#2a2412; }
 #LibraryPage QLabel#section { color:#8a8a8a; font-size:13px; font-weight:600; }
 #LibraryPage QLabel#dim { color:#8a8a8a; font-size:13px; }
+#LibraryPage QLabel#warn { color:#e0a030; font-size:13px; }
 #LibraryPage QLabel#title { color:#f0f0f0; font-size:17px; font-weight:600; }
 #LibraryPage QLabel#bigdim { color:#7a7a7a; font-size:17px; }
 #LibraryPage QFrame#pane { background:#111; border:1px solid #2a2a2a; border-radius:5px; }
@@ -1873,6 +1891,29 @@ def _status_pixmaps():
             p.end()
             out[(status, flagged)] = pm
     return out
+
+
+def _warning_pixmap():
+    """An amber triangle with an exclamation mark."""
+    pm = QPixmap(32, 32)
+    pm.setDevicePixelRatio(2.0)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(QColor('#e0a030'), 1.6, join=Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(QColor('#e0a030'))
+    p.drawPolygon(QPolygonF([QPointF(8, 2.5), QPointF(14.5, 13.5), QPointF(1.5, 13.5)]))
+    p.setPen(QPen(QColor('#1a1a1a'), 1.8, cap=Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(8, 6.2), QPointF(8, 9.4))
+    p.drawPoint(QPointF(8, 12))
+    p.end()
+    return pm
+
+
+def _mixed_text(tr, row):
+    """What is said of a study with files of several patients."""
+    who = [f'{name or "—"} ({pid})' if pid else name or '—' for name, pid in row['patients']]
+    return tr('lib_mixed').format(who=', '.join(who[:4]) + (f' +{len(who) - 4}' if who[4:] else ''))
 
 
 class _ElideLabel(QLabel):
@@ -2235,6 +2276,7 @@ class _StudyModel(QAbstractTableModel):
         self.collection = None         # the one whose fields are in the columns for them
         self._index = {}
         self._pix = _status_pixmaps()
+        self._warning = _warning_pixmap()
         self._bold = QFont()
         self._bold.setBold(True)
 
@@ -2300,6 +2342,8 @@ class _StudyModel(QAbstractTableModel):
                     r['comment_line'], r['loc_text'])[c]
         if role == Qt.ItemDataRole.DecorationRole and c == C_STATUS:
             return self._pix[(r['status'], r['flagged'])]
+        if role == Qt.ItemDataRole.DecorationRole and c == C_PATIENT and r['patients']:
+            return self._warning
         if role == Qt.ItemDataRole.ForegroundRole:
             if not r['online']:
                 return QBrush(QColor('#6a6a6a'))
@@ -2319,6 +2363,8 @@ class _StudyModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             if c == C_STATUS:
                 return self._tr(_STATUS_KEYS[r['status']])
+            if c == C_PATIENT and r['patients']:
+                return f"{_mixed_text(self._tr, r)}\n\n{self._tr('lib_mixed_tip')}"
             if c == C_MEMO:
                 tip = '\n'.join(x for x in (r['comment'], r['tags']) if x)
                 return tip or None
@@ -3124,7 +3170,7 @@ class LibraryPage(QWidget):
     copies_leaving = pyqtSignal(object, object)
     hiding_changed = pyqtSignal()             # ask hides_diagnosis() again
     marks_changed = pyqtSignal()              # the library has other annotations: read them again
-    _thumb_ready = pyqtSignal(int, str, object)
+    _thumb_ready = pyqtSignal(int, object, object)
 
     def __init__(self, library, tr, thumbs_dir, get_executor=None,
                  discard_executor=None, log=None, parent=None, export_dir=None):
@@ -3401,6 +3447,9 @@ class LibraryPage(QWidget):
         title_row.addWidget(self.d_marks)
         self.d_sub = _ElideLabel()
         self.d_sub.setObjectName('dim')
+        self.d_mixed = _ElideLabel()
+        self.d_mixed.setObjectName('warn')
+        self.d_mixed.hide()
         self._status_group = QButtonGroup(self)
         self._status_btns = {}
         status_row = QHBoxLayout()
@@ -3425,7 +3474,7 @@ class LibraryPage(QWidget):
         self.l_memo.setObjectName('section')
         self.memo = QPlainTextEdit()
         self.memo.setTabChangesFocus(True)
-        self.memo.setMinimumHeight(64)
+        self.memo.setMinimumHeight(_MEMO_HEIGHT)
         self.memo.textChanged.connect(self._on_memo_changed)
         self._memo_timer = QTimer(self)
         self._memo_timer.setSingleShot(True)
@@ -3453,16 +3502,17 @@ class LibraryPage(QWidget):
         detail.setVerticalSpacing(8)
         detail.addLayout(title_row, 0, 0, 1, 2)
         detail.addWidget(self.d_sub, 1, 0, 1, 2)
-        detail.addLayout(status_row, 2, 0, 1, 2)
-        detail.addWidget(self.l_tags, 3, 0)
-        detail.addWidget(self.tags, 3, 1)
-        detail.addWidget(self.l_memo, 4, 0, top)
-        detail.addWidget(self.memo, 4, 1)
-        detail.addWidget(self.l_loc, 5, 0, top)
-        detail.addWidget(self.d_loc, 5, 1)
-        detail.addLayout(btn_row, 6, 0, 1, 2)
+        detail.addWidget(self.d_mixed, 2, 0, 1, 2)
+        detail.addLayout(status_row, 3, 0, 1, 2)
+        detail.addWidget(self.l_tags, 4, 0)
+        detail.addWidget(self.tags, 4, 1)
+        detail.addWidget(self.l_memo, 5, 0, top)
+        detail.addWidget(self.memo, 5, 1)
+        detail.addWidget(self.l_loc, 6, 0, top)
+        detail.addWidget(self.d_loc, 6, 1)
+        detail.addLayout(btn_row, 7, 0, 1, 2)
         detail.setColumnStretch(1, 1)
-        detail.setRowStretch(4, 1)
+        detail.setRowStretch(5, 1)
         self.detail = QFrame()
         self.detail.setObjectName('pane')
         self.detail.setLayout(detail)
@@ -3595,7 +3645,8 @@ class LibraryPage(QWidget):
         first = r['comment'].strip().split('\n', 1)[0]
         r['comment_line'] = '  ·  '.join(x for x in (first, r['tags']) if x)
         r['blob'] = ' '.join((
-            r['patient_name'], r['patient_id'], r['description'], r['accession'],
+            r['patient_name'], r['patient_id'], *(x for who in r['patients'] for x in who),
+            r['description'], r['accession'],
             r['comment'], r['tags'], r['mod_text'], r['date_fmt'], r['study_date'],
             r['institution'], r['loc_text'],
             *(_field_text(self._tr, fields, f) for fields in r['fields'].values()
@@ -3912,7 +3963,8 @@ class LibraryPage(QWidget):
         fields = {f: text for f, text in r['fields'].get(rid or self.model.collection, {}).items()
                   if f in hvc.FIELDS['teaching'] and f not in _ANSWERS}
         return ' '.join((
-            r['patient_name'], r['patient_id'], r['mod_text'], r['date_fmt'], r['study_date'],
+            r['patient_name'], r['patient_id'], *(x for who in r['patients'] for x in who),
+            r['mod_text'], r['date_fmt'], r['study_date'],
             *(_field_text(self._tr, fields, f) for f in fields))).casefold()
 
     def _least_widths(self):
@@ -4243,6 +4295,12 @@ class LibraryPage(QWidget):
             self._flush_edits()
             self._answer_shown = False
         self._cover()
+        mixed = [r for r in rows if r['patients']]
+        self.d_mixed.setText('' if not mixed else _mixed_text(self._tr, mixed[0]) if len(rows) == 1
+                             else self._tr('lib_mixed_n').format(n=len(mixed)))
+        self.d_mixed.setVisible(bool(mixed))
+        line = self.d_mixed.sizeHint().height() + self.detail.layout().verticalSpacing() if mixed else 0
+        self.memo.setMinimumHeight(_MEMO_HEIGHT - line)         # the window must not grow for it
         self.fields.show_btn.setEnabled(len(rows) == 1)
         self._show_fields(rows)
         self._filling = True
@@ -4442,10 +4500,10 @@ class LibraryPage(QWidget):
             self.tags.setModified(False)
 
     # ── series strip and thumbnails ───────────────────────────
-    def _thumb_file(self, series_uid, grey=False):
-        """grey: the name used up to v4.7, when all thumbnails were in shades of grey."""
-        name = hashlib.sha1(series_uid.encode('utf-8', 'replace')).hexdigest()[:24]
-        return os.path.join(self._thumbs_dir, name + ('.png' if grey else '-c.png'))
+    def _thumb_file(self, *series, kind='-c.png'):
+        """series: the UIDs of the study and the series."""
+        name = hashlib.sha1('|'.join(series).encode('utf-8', 'replace')).hexdigest()[:24]
+        return os.path.join(self._thumbs_dir, name + kind)
 
     def _set_series(self, row):
         rid, online = None, False
@@ -4475,20 +4533,17 @@ class LibraryPage(QWidget):
             it.setToolTip(f"{label}\n{self._tr('lib_n_images').format(n=s['n_images'])}"
                           f"  {s['modality']}")
             self.series.addItem(it)
-            pix = QPixmap(self._thumb_file(s['series_uid']))      # (null if there is no such file)
+            series = (row['study_uid'], s['series_uid'])
+            pix = QPixmap(self._thumb_file(*series))              # (null if there is no such file)
             if not pix.isNull():
                 it.setIcon(QIcon(pix))
-                continue
-            old = QPixmap(self._thumb_file(s['series_uid'], grey=True))
-            if not old.isNull():
-                it.setIcon(QIcon(old))                            # until the new one is made
-            if online:
+            elif online:
                 fut = self._thumb_pool.submit(_thumbnail, s['mid_path'])
                 fut.add_done_callback(
-                    lambda f, gen=gen, uid=s['series_uid']: self._thumb_done(f, gen, uid))
+                    lambda f, gen=gen, series=series: self._thumb_done(f, gen, series))
                 self._thumb_jobs.append(fut)
 
-    def _thumb_done(self, fut, gen, series_uid):
+    def _thumb_done(self, fut, gen, series):
         # Runs on a pool thread: only hand the bytes to the GUI thread.
         if fut.cancelled():
             return
@@ -4497,11 +4552,11 @@ class LibraryPage(QWidget):
         except Exception:
             raw = None
         try:
-            self._thumb_ready.emit(gen, series_uid, raw)
+            self._thumb_ready.emit(gen, series, raw)
         except RuntimeError:
             pass                              # page already destroyed
 
-    def _on_thumb_ready(self, gen, series_uid, raw):
+    def _on_thumb_ready(self, gen, series, raw):
         if raw is None:
             return
         pix = QPixmap.fromImage(as_image(raw)).scaled(
@@ -4509,15 +4564,17 @@ class LibraryPage(QWidget):
             Qt.TransformationMode.SmoothTransformation)
         try:
             os.makedirs(self._thumbs_dir, exist_ok=True)
-            if pix.save(self._thumb_file(series_uid), 'PNG'):
-                os.remove(self._thumb_file(series_uid, grey=True))
+            pix.save(self._thumb_file(*series), 'PNG')
         except OSError:
             pass
+        for kind in ('-c.png', '.png'):         # named after the series alone, up to v4.9.0 and v4.7:
+            with contextlib.suppress(OSError):  # it may be another patient's
+                os.remove(self._thumb_file(series[1], kind=kind))
         if gen != self._thumb_gen:
             return
         for i in range(self.series.count()):
             it = self.series.item(i)
-            if it.data(Qt.ItemDataRole.UserRole) == series_uid:
+            if it.data(Qt.ItemDataRole.UserRole) == series[1]:
                 it.setIcon(QIcon(pix))
                 break
 

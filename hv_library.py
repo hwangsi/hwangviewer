@@ -13,7 +13,10 @@ How it is put together
     of them, treats that as a folder and does not copy originals into it.
   * `file` has one row per file path (not per SOP instance), so the same study
     may sit in several roots.  Files that turned out not to be DICOM are kept
-    too (series_uid NULL) so a rescan does not read them again.
+    too (series_id NULL) so a rescan does not read them again.
+  * A `series` is one of a study: some programs that de-identify give two
+    patients series with the same UID.  Where the study's is the same as well
+    they are one study; file.patient tells, and the list says so (_people).
   * `study`, `series`, `file` and `study_root` are a cache: a rescan rebuilds
     them.  What the user entered (status, star, memo, tags) is in `study_user`,
     keyed by StudyInstanceUID, and survives a rebuild.
@@ -38,6 +41,7 @@ transactions; the GUI thread reads and writes the small user edits.
 import contextlib
 import errno
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -58,11 +62,11 @@ import hv_collection as hvc
 import hv_export as hve
 import hv_marks as hvm
 
-SCHEMA_VERSION = 2      # 2: study_root.subdir
-# Versions whose file, series and study tables are laid out as they are now.
-# The index of such a file can be taken over on import (study_root is worked
-# out again here, so its missing subdir column in version 1 does not matter).
-_IMPORTABLE_VERSIONS = ('1', '2')
+# 2: study_root.subdir.  3: a series is one of a study; it was known by its UID
+# alone, and two patients can have series with the same one.  Also file.patient
+# and study_root.patients.
+SCHEMA_VERSION = 3
+_CAN_UPGRADE = ('1', '2')       # what _upgrade makes the present layout of, without reading all files again
 
 # A library file with this name next to the program is used instead of the
 # per-user one, so the program, its library and (optionally) the DICOM folders
@@ -107,10 +111,11 @@ CREATE TABLE IF NOT EXISTS study(
     study_date   TEXT, study_time TEXT, description TEXT, accession TEXT,
     institution  TEXT, referring TEXT, added_at REAL);
 CREATE TABLE IF NOT EXISTS series(
-    series_uid  TEXT PRIMARY KEY,
+    id          INTEGER PRIMARY KEY,
     study_uid   TEXT NOT NULL,
-    number      INTEGER, description TEXT, modality TEXT, body_part TEXT);
-CREATE INDEX IF NOT EXISTS series_study ON series(study_uid);
+    series_uid  TEXT NOT NULL,
+    number      INTEGER, description TEXT, modality TEXT, body_part TEXT,
+    UNIQUE(study_uid, series_uid));
 CREATE TABLE IF NOT EXISTS file(
     id              INTEGER PRIMARY KEY,
     root_id         INTEGER NOT NULL,
@@ -118,15 +123,17 @@ CREATE TABLE IF NOT EXISTS file(
     size            INTEGER,
     mtime_ns        INTEGER,
     sop_uid         TEXT,
-    series_uid      TEXT,
+    series_id       INTEGER,
     instance_number INTEGER,
+    patient         TEXT,           -- [ID, name, birth date]; NULL: not read since version 2
     UNIQUE(root_id, relpath));
-CREATE INDEX IF NOT EXISTS file_series ON file(series_uid, root_id);
+CREATE INDEX IF NOT EXISTS file_series ON file(series_id, root_id);
 CREATE TABLE IF NOT EXISTS study_root(
     study_uid TEXT    NOT NULL,
     root_id   INTEGER NOT NULL,
     n_files   INTEGER NOT NULL,
     subdir    TEXT    NOT NULL DEFAULT '',
+    patients  TEXT    NOT NULL DEFAULT '',      -- the different file.patient, one per line
     PRIMARY KEY(study_uid, root_id));
 CREATE TABLE IF NOT EXISTS study_fields(
     root_id   INTEGER NOT NULL,
@@ -176,23 +183,24 @@ ON CONFLICT(study_uid) DO UPDATE SET
     institution=excluded.institution, referring=excluded.referring
 """
 _UPSERT_SERIES = """
-INSERT INTO series(series_uid, study_uid, number, description, modality, body_part)
+INSERT INTO series(study_uid, series_uid, number, description, modality, body_part)
 VALUES(?, ?, ?, ?, ?, ?)
-ON CONFLICT(series_uid) DO UPDATE SET
-    study_uid=excluded.study_uid, number=excluded.number,
-    description=excluded.description, modality=excluded.modality,
-    body_part=excluded.body_part
+ON CONFLICT(study_uid, series_uid) DO UPDATE SET
+    number=excluded.number, description=excluded.description,
+    modality=excluded.modality, body_part=excluded.body_part
 """
+# (root id, path, size, time, SOP UID, study UID, series UID, instance number, patient);
+# its series is there already
 _UPSERT_FILE = """
-INSERT INTO file(root_id, relpath, size, mtime_ns, sop_uid, series_uid, instance_number)
-VALUES(?, ?, ?, ?, ?, ?, ?)
+INSERT INTO file(root_id, relpath, size, mtime_ns, sop_uid, series_id, instance_number, patient)
+VALUES(?, ?, ?, ?, ?, (SELECT id FROM series WHERE study_uid=? AND series_uid=?), ?, ?)
 ON CONFLICT(root_id, relpath) DO UPDATE SET
     size=excluded.size, mtime_ns=excluded.mtime_ns, sop_uid=excluded.sop_uid,
-    series_uid=excluded.series_uid, instance_number=excluded.instance_number
+    series_id=excluded.series_id, instance_number=excluded.instance_number, patient=excluded.patient
 """
 # For (study UID, folder id).  CROSS JOIN makes SQLite begin with the study: left
 # to itself it goes through every file of the folder, for each study again.
-_FILES_OF_STUDY = ("FROM series se CROSS JOIN file f ON f.series_uid = se.series_uid "
+_FILES_OF_STUDY = ("FROM series se CROSS JOIN file f ON f.series_id = se.id "
                    "WHERE se.study_uid=? AND f.root_id=?")
 
 
@@ -517,20 +525,19 @@ class _SyntheticIds:
         """(series, study, patient ID) of the indexed files directly in folder."""
         lo, hi = (folder + '/', folder + '0') if folder else ('', '\U0010ffff')   # '0' follows '/'
         return self._conn.execute(
-            "SELECT DISTINCT f.series_uid, se.study_uid, st.patient_id FROM file f "
-            "JOIN series se ON se.series_uid = f.series_uid "
+            "SELECT DISTINCT se.series_uid, se.study_uid, st.patient_id FROM file f "
+            "JOIN series se ON se.id = f.series_id "
             "JOIN study st ON st.study_uid = se.study_uid "
             "WHERE f.root_id=? AND f.relpath>? AND f.relpath<? "
-            "AND instr(substr(f.relpath, ?), '/')=0 ORDER BY f.series_uid",
+            "AND instr(substr(f.relpath, ?), '/')=0 ORDER BY se.series_uid",
             (self._root_id, lo, hi, len(lo) + 1)).fetchall()
 
     def _elsewhere(self, uid, what, folder):
         if self._used.get(uid, folder) != folder:
             return True
-        col = 'se.study_uid' if what == 'study' else 'f.series_uid'
         rel = self._conn.execute(
-            "SELECT MIN(f.relpath) FROM file f JOIN series se ON se.series_uid = f.series_uid "
-            f"WHERE f.root_id=? AND {col}=?", (self._root_id, uid)).fetchone()[0]
+            "SELECT MIN(f.relpath) FROM file f JOIN series se ON se.id = f.series_id "
+            f"WHERE f.root_id=? AND se.{what}_uid=?", (self._root_id, uid)).fetchone()[0]
         return rel is not None and rel.rpartition('/')[0] != folder
 
     def _signature(self, folder):
@@ -639,8 +646,27 @@ def _overlaps(path, kind, others):
                for o, okind in others)
 
 
-_SAMPLES_SQL = ("SELECT relpath, size FROM file WHERE root_id=? AND series_uid IS NOT NULL "
+_SAMPLES_SQL = ("SELECT relpath, size FROM file WHERE root_id=? AND series_id IS NOT NULL "
                 "ORDER BY id LIMIT 8")
+
+
+def _shared_series(conn):
+    """[(file id,)] of an index up to version 2 whose study is not certain, and
+    of one file of every other series in each folder, to know the patient.
+
+    It knew a series by its UID alone: if two patients had one with the same
+    UID, all files were listed under the study that was read last.  Those are
+    files in several places, or images that are there twice in one."""
+    out = []
+    for uid, rows in itertools.groupby(conn.execute(
+            "SELECT series_uid, id, root_id, relpath, instance_number FROM file "
+            "WHERE series_uid IS NOT NULL ORDER BY series_uid"), key=lambda r: r[0]):
+        rows = list(rows)
+        places = {(root, rel.rpartition('/')[0]) for _uid, _id, root, rel, _n in rows}
+        if not _synthetic(uid):
+            certain = len(places) == 1 and len({r[4] for r in rows}) == len(rows)
+            out += [(r[1],) for r in rows[:1 if certain else None]]
+    return out
 
 
 # ─────────────────────────────────────────────────────────────
@@ -705,6 +731,40 @@ def _same_patient(a, b):
     if not id_a:
         return same_name and same_birth
     return same_name or same_birth or not (name_a and name_b or born_a and born_b)
+
+
+def _people(records, listed):
+    """-> [(name, ID)] of the patients whose files a study has, the `listed` one
+    first, or [] if they may all be one patient's.  records: file.patient of
+    the files.
+
+    A name that is only written in another way is not another patient: that is
+    common in hospitals, and nobody would look at the mark any more."""
+    def known(x):
+        x = ' '.join(x.casefold().split())
+        return '' if x in _NOBODY or not x.strip('0') else x
+
+    def another(a, b):
+        (id_a, name_a, born_a), (id_b, name_b, born_b) = a, b
+        if id_a and id_b and id_a != id_b:
+            return True
+        if not (name_a and name_b) or name_a == name_b:
+            return False
+        if not (id_a or id_b):
+            return True
+        if born_a and born_b:
+            return born_a != born_b
+        words = [name.split() for name in (name_a, name_b)]
+        return name_a.isascii() == name_b.isascii() and not set(words[0]) & set(words[1]) and not (
+            ''.join(words[0]) in ''.join(words[1]) or ''.join(words[1]) in ''.join(words[0]))
+
+    found = []
+    for pid, name, born in sorted(map(json.loads, records), key=lambda r: (-sum(map(bool, r)), r)):
+        who = known(pid).lstrip('0'), known(name), born
+        if all(another(who, other) for other, _shown in found):
+            found.append((who, (name, pid)))
+    shown = sorted((shown for _who, shown in found), key=lambda shown: shown != listed)
+    return shown if len(shown) > 1 else []
 
 
 class _Progress:
@@ -801,8 +861,7 @@ class Library:
             conn.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
             row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
             old = None if row is None else str(row[0])
-            if old is not None and old != str(SCHEMA_VERSION) and not (
-                    old == '1' and self._upgrade_from_1(conn)):
+            if old not in (None, str(SCHEMA_VERSION)) and not self._upgrade(conn):
                 # The index tables are a cache: drop them and let a rescan
                 # refill them.  root and study_user are kept.
                 for t in _INDEX_TABLES:
@@ -817,19 +876,47 @@ class Library:
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
                          (str(SCHEMA_VERSION),))
 
-    def _upgrade_from_1(self, conn):
-        """Version 1 had no study_root.subdir.  It follows from the file rows,
-        so no file has to be read again.  False = could not, start over."""
+    def _upgrade(self, conn):
+        """Bring the index tables of an earlier version into the present layout
+        -> whether that was possible.  If not, nothing has changed.
+
+        Files whose study is not certain keep the one they are listed under
+        until the next scan, which reads them again."""
+        conn.execute("BEGIN IMMEDIATE")         # with the version in it: all of it or nothing
         try:
-            cols = [r[1] for r in conn.execute("PRAGMA table_info(study_root)")]
-            if not cols:
-                return False
-            if 'subdir' not in cols:
-                conn.execute("ALTER TABLE study_root ADD COLUMN subdir TEXT NOT NULL DEFAULT ''")
-            for (rid,) in conn.execute("SELECT id FROM root").fetchall():
-                self._summarise_root(conn, rid)
+            old = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
+            if old == str(SCHEMA_VERSION):      # another window was faster
+                conn.commit()
+                return True
+            if old not in _CAN_UPGRADE:
+                raise ValueError(old)
+            again = _shared_series(conn)
+            for table in ('series', 'file'):
+                conn.execute(f"ALTER TABLE {table} RENAME TO old_{table}")
+                conn.execute(re.search(rf"CREATE TABLE IF NOT EXISTS {table}\(.*?\);", _SCHEMA, re.S)[0])
+            conn.execute("INSERT INTO series(study_uid, series_uid, number, description, modality, body_part) "
+                         "SELECT study_uid, series_uid, number, description, modality, body_part FROM old_series")
+            conn.execute(
+                "INSERT INTO file(id, root_id, relpath, size, mtime_ns, sop_uid, series_id, instance_number) "
+                "SELECT f.id, f.root_id, f.relpath, f.size, "
+                "       CASE WHEN f.series_uid IS NULL OR se.id IS NOT NULL THEN f.mtime_ns END, "
+                "       f.sop_uid, se.id, f.instance_number "
+                "FROM old_file f LEFT JOIN series se ON se.series_uid = f.series_uid")
+            conn.executemany("UPDATE file SET mtime_ns=NULL WHERE id=?", again)
+            for table in ('series', 'file'):
+                conn.execute(f"DROP TABLE old_{table}")
+            before = {r[1] for r in conn.execute("PRAGMA table_info(study_root)")}
+            for col in ('subdir', 'patients'):
+                if col not in before:
+                    conn.execute(f"ALTER TABLE study_root ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            if 'subdir' not in before:                                                  # version 1
+                for (rid,) in conn.execute("SELECT id FROM root").fetchall():
+                    self._summarise_root(conn, rid)
+            conn.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(SCHEMA_VERSION),))
+            conn.commit()
             return True
-        except sqlite3.Error:
+        except (sqlite3.DatabaseError, ValueError, TypeError):
+            conn.rollback()
             return False
 
     def _follow_moved_roots(self):
@@ -996,8 +1083,8 @@ class Library:
         # read once more, for one that survives a move.
         old_ids = {} if is_collection else dict(conn.execute(
             "SELECT f.relpath, se.study_uid FROM file f "
-            "JOIN series se ON se.series_uid = f.series_uid WHERE f.root_id=? "
-            "AND (f.series_uid LIKE 'x-series-%' OR se.study_uid LIKE 'x-study-%')", (root_id,)))
+            "JOIN series se ON se.id = f.series_id WHERE f.root_id=? "
+            "AND (se.series_uid LIKE 'x-series-%' OR se.study_uid LIKE 'x-study-%')", (root_id,)))
         todo = sorted(rel for rel, sig in found.items()
                       if rel not in known or known[rel][1:] != sig or rel in old_ids)
         synthetic = _SyntheticIds(conn, root_id, root_path, found, is_collection)
@@ -1030,7 +1117,7 @@ class Library:
                 rel = todo[offset + k]
                 size, mt = found[rel]
                 if r is None:
-                    files.append((root_id, rel, size, mt, None, None, None))
+                    files.append((root_id, rel, size, mt, None, None, None, None, None))
                     continue
                 if not (r['study_uid'] and r['series_uid']):
                     synthetic.fill_in(rel, r)
@@ -1042,13 +1129,14 @@ class Library:
                                     r['birth_date'], r['sex'], r['age'], r['study_date'],
                                     r['study_time'], r['description'], r['accession'],
                                     r['institution'], r['referring'], now))
-                if r['series_uid'] not in seen_series:
-                    seen_series.add(r['series_uid'])
-                    series.append((r['series_uid'], r['study_uid'], r['series_number'],
+                if (r['study_uid'], r['series_uid']) not in seen_series:
+                    seen_series.add((r['study_uid'], r['series_uid']))
+                    series.append((r['study_uid'], r['series_uid'], r['series_number'],
                                    r['series_desc'], r['modality'], r['body_part']))
-                files.append((root_id, rel, size, mt, r['sop_uid'], r['series_uid'],
-                              r['instance_number']))
-                res['added'] += rel not in old_ids
+                files.append((root_id, rel, size, mt, r['sop_uid'], r['study_uid'], r['series_uid'],
+                              r['instance_number'], json.dumps(
+                                  [r['patient_id'], r['patient_name'], r['birth_date']], ensure_ascii=False)))
+                res['added'] += not (rel in old_ids or rel in known and known[rel][2] is None)
             done += len(recs)
             since_notify += len(recs)
             committed = False
@@ -1078,24 +1166,27 @@ class Library:
 
     @staticmethod
     def _summarise_root(conn, root_id):
-        """Recount which studies this folder holds, and where in it."""
+        """Recount which studies this folder holds, where in it, and whose they are."""
+        def patients(uid, lo, hi):
+            return (lo or '') if lo == hi else '\n'.join(who for (who,) in conn.execute(
+                f"SELECT DISTINCT f.patient {_FILES_OF_STUDY} AND f.patient IS NOT NULL", (uid, root_id)))
         rows = conn.execute(
-            "SELECT se.study_uid, COUNT(*), MIN(f.relpath), MAX(f.relpath) FROM file f "
-            "JOIN series se ON se.series_uid = f.series_uid "
+            "SELECT se.study_uid, COUNT(*), MIN(f.relpath), MAX(f.relpath), MIN(f.patient), MAX(f.patient) "
+            "FROM file f JOIN series se ON se.id = f.series_id "
             "WHERE f.root_id=? GROUP BY se.study_uid", (root_id,)).fetchall()
         conn.execute("DELETE FROM study_root WHERE root_id=?", (root_id,))
         conn.executemany(
-            "INSERT INTO study_root(study_uid, root_id, n_files, subdir) VALUES(?, ?, ?, ?)",
-            [(uid, root_id, n, _common_dir(lo, hi)) for uid, n, lo, hi in rows])
+            "INSERT INTO study_root(study_uid, root_id, n_files, subdir, patients) VALUES(?, ?, ?, ?, ?)",
+            [(uid, root_id, n, _common_dir(lo, hi), patients(uid, *who)) for uid, n, lo, hi, *who in rows])
         conn.execute(
             "UPDATE root SET n_files=(SELECT COUNT(*) FROM file WHERE root_id=? "
-            "AND series_uid IS NOT NULL) WHERE id=?", (root_id, root_id))
+            "AND series_id IS NOT NULL) WHERE id=?", (root_id, root_id))
 
     @staticmethod
     def _prune(conn):
         """Drop series and studies that no longer have a file anywhere."""
-        conn.execute("DELETE FROM series WHERE series_uid NOT IN "
-                     "(SELECT DISTINCT series_uid FROM file WHERE series_uid IS NOT NULL)")
+        conn.execute("DELETE FROM series WHERE id NOT IN "
+                     "(SELECT DISTINCT series_id FROM file WHERE series_id IS NOT NULL)")
         conn.execute("DELETE FROM study WHERE study_uid NOT IN "
                      "(SELECT DISTINCT study_uid FROM series)")
         conn.execute("DELETE FROM study_root WHERE study_uid NOT IN "
@@ -1108,15 +1199,18 @@ class Library:
         locations is [(root id, file count)]; subdirs maps a root id to the
         folder below that root which holds the study's files ('' = the root
         itself, '/'-separated); fields maps a collection's id to what was
-        entered for the study there, {field: text}; marks: see mark_counts."""
+        entered for the study there, {field: text}; marks: see mark_counts;
+        patients: whose files are mixed up in it, see _people."""
         conn = self._conn()
-        locations, subdirs, fields, marks = {}, {}, {}, self.mark_counts()
+        locations, subdirs, fields, patients, marks = {}, {}, {}, {}, self.mark_counts()
         for rid, uid, data in conn.execute("SELECT root_id, study_uid, data FROM study_fields"):
             fields.setdefault(uid, {})[rid] = json.loads(data)
-        for uid, rid, n, sub in conn.execute(
-                "SELECT study_uid, root_id, n_files, subdir FROM study_root"):
+        for uid, rid, n, sub, who in conn.execute(
+                "SELECT study_uid, root_id, n_files, subdir, patients FROM study_root"):
             locations.setdefault(uid, []).append((rid, n))
             subdirs.setdefault(uid, {})[rid] = sub or ''
+            if who:
+                patients.setdefault(uid, set()).update(who.split('\n'))
         out = []
         for (uid, name, pid, birth, sex, age, date, tm, desc, acc, inst, added,
              status, flagged, comment, tags, opened, n_series, mods) in conn.execute(
@@ -1147,6 +1241,8 @@ class Library:
                 'subdirs': subdirs.get(uid, {}),
                 'fields': fields.get(uid, {}),
                 'marks': marks.get(uid, (0, 0, 0)),
+                'patients': (_people(patients[uid], (name or '', pid or ''))
+                             if len(patients.get(uid, ())) > 1 else []),
                 'n_images': max(n for _rid, n in locs),
             })
         return out
@@ -1193,18 +1289,18 @@ class Library:
 
     def study_files(self, study_uid, root_id):
         """Absolute paths of a study's files in one folder, sorted, with a
-        second copy of the same SOP instance left out."""
+        second copy of the same image left out."""
         root = self.root_path(root_id)
         if root is None:
             return []
         seen, out = set(), []
-        for rel, sop in self._conn().execute(
-                f"SELECT f.relpath, f.sop_uid {_FILES_OF_STUDY} ORDER BY f.relpath",
-                (study_uid, root_id)):
-            if sop:
-                if sop in seen:
-                    continue
-                seen.add(sop)
+        for rel, *image in self._conn().execute(
+                f"SELECT f.relpath, f.sop_uid, se.id, f.instance_number {_FILES_OF_STUDY} "
+                "ORDER BY f.relpath", (study_uid, root_id)):
+            image = tuple(image)
+            if image[0] and image in seen:
+                continue
+            seen.add(image)
             out.append(_abs(root, rel))
         return out
 
@@ -1213,7 +1309,7 @@ class Library:
         path, conn = _norm_path(path), self._conn()
         for rid, root in conn.execute("SELECT id, path FROM root").fetchall():
             if _is_inside(path, root):
-                row = conn.execute("SELECT se.study_uid FROM file f JOIN series se ON se.series_uid = f.series_uid "
+                row = conn.execute("SELECT se.study_uid FROM file f JOIN series se ON se.id = f.series_id "
                                    "WHERE f.root_id=? AND f.relpath=?", (rid, _rel_to(path, root))).fetchone()
                 if row:
                     return row[0]
@@ -1378,25 +1474,29 @@ class Library:
         """[(mark, {'number', 'series', 'modality', 'image'} of where it is)]: what
         was measured in a study, in the order of its images."""
         marks = [m for m in self.marks_of(study_uid) if m['type'] in hvm.MEASURED and 'value' in m]
-        where = {sop: dict(number=number, series=desc or '', modality=modality or '', image=image)
-                 for sop, number, desc, modality, image in self._conn().execute(
-                     "SELECT f.sop_uid, se.number, se.description, se.modality, f.instance_number "
-                     "FROM series se CROSS JOIN file f ON f.series_uid = se.series_uid "
-                     "WHERE se.study_uid=? AND f.sop_uid IS NOT NULL", (study_uid,))} if marks else {}
+        files = self._conn().execute(
+            "SELECT f.sop_uid, se.id, f.instance_number, se.number, se.description, se.modality, "
+            "       f.root_id, f.relpath FROM series se CROSS JOIN file f ON f.series_id = se.id "
+            "WHERE se.study_uid=?", (study_uid,)).fetchall() if marks else []
+        shared = hvm.shared_uids(row[:3] for row in files)
+        where, others = {}, []
+        for sop, _series, image, number, desc, modality, *at in files:
+            place = dict(number=number, series=desc or '', modality=modality or '', image=image)
+            if sop and sop not in shared:
+                where[sop] = place
+            else:
+                others.append((at, place))
         missing = {m['image'] for m in marks if m['image'].startswith('x-')}
-        for rid, rel, number, desc, modality, image in self._conn().execute(        # files without a UID
-                "SELECT f.root_id, f.relpath, se.number, se.description, se.modality, f.instance_number "
-                "FROM series se CROSS JOIN file f ON f.series_uid = se.series_uid "
-                "WHERE se.study_uid=? AND f.sop_uid IS NULL", (study_uid,)).fetchall() if missing else ():
+        for (rid, rel), place in others:        # these have to be read
+            if not missing:
+                break
             try:
                 found = hvm.content_id(_abs(self.root_path(rid), rel))
             except OSError:
                 continue
             if found in missing:
-                where[found] = dict(number=number, series=desc or '', modality=modality or '', image=image)
+                where[found] = place
                 missing.discard(found)
-                if not missing:
-                    break
         nowhere = dict(number=None, series='', modality='', image=None)
         return sorted(((m, where.get(m['image'], nowhere)) for m in marks), key=hvm.in_order)
 
@@ -1656,15 +1756,19 @@ class Library:
             return None
         key = self._anon_key(root_id)
         files, series, labels, seen = [], {}, {}, set()
-        for rel, size, sop, suid, number, desc in conn.execute(
-                "SELECT f.relpath, f.size, f.sop_uid, se.series_uid, se.number, se.description "
-                f"{_FILES_OF_STUDY} "
-                "ORDER BY se.number IS NULL, se.number, se.series_uid, "
-                "         f.instance_number IS NULL, f.instance_number, f.relpath",
-                (study_uid, source_id)):
-            if sop and sop in seen:
+        rows = conn.execute(
+            "SELECT f.relpath, f.size, f.sop_uid, se.series_uid, f.instance_number, se.number, se.description "
+            f"{_FILES_OF_STUDY} "
+            "ORDER BY se.number IS NULL, se.number, se.series_uid, "
+            "         f.instance_number IS NULL, f.instance_number, f.relpath",
+            (study_uid, source_id)).fetchall()
+        shared = hvm.shared_uids(row[2:5] for row in rows)
+        for rel, size, sop, suid, image, number, desc in rows:
+            if sop and (sop, suid, image) in seen:
                 continue
-            seen.add(sop)
+            seen.add((sop, suid, image))
+            if sop in shared:                   # by its content, as one that has none
+                sop = None
             file = {'path': _abs(source, rel), 'size': size, 'sop': sop}
             if key is None:
                 file['dir'] = hvc.series_dir_name(number, desc, suid)
@@ -1743,16 +1847,16 @@ class Library:
         if source is None or info is None:
             return None
         series, seen = {}, set()
-        for rel, size, sop, uid, number, desc, modality in conn.execute(
-                "SELECT f.relpath, f.size, f.sop_uid, se.series_uid, se.number, se.description, "
-                "       se.modality "
+        for rel, size, sop, uid, image, number, desc, modality in conn.execute(
+                "SELECT f.relpath, f.size, f.sop_uid, se.series_uid, f.instance_number, se.number, "
+                "       se.description, se.modality "
                 f"{_FILES_OF_STUDY} "
                 "ORDER BY se.number IS NULL, se.number, se.series_uid, "
                 "         f.instance_number IS NULL, f.instance_number, f.relpath",
                 (study_uid, source_id)):
-            if sop and sop in seen:
+            if sop and (sop, uid, image) in seen:
                 continue
-            seen.add(sop)
+            seen.add((sop, uid, image))
             series.setdefault(uid, {
                 'uid': uid, 'number': number, 'description': desc or '',
                 'modality': modality or '', 'files': []})['files'].append(
@@ -1984,7 +2088,7 @@ class Library:
                 continue
             there = {n for _d, _dirs, names in os.walk(os.path.join(folder, plan['dir'])) for n in names}
             new_uids = {f['source_sop']: f['sop'] for f in plan['files'] if f['sop']}
-            if any(m['image'].startswith('x-') for m in marks):         # files without a UID
+            if any(m['image'].startswith('x-') for m in marks):         # files without a UID of their own
                 for path in (f['path'] for f in plan['files'] if not f['sop']):
                     try:
                         new_uids[hvm.content_id(path)] = hva.new_uid(key['secret'], hva.sop_from_content(path))
@@ -2190,8 +2294,8 @@ class Library:
         row = conn.execute("SELECT subdir FROM study_root WHERE root_id=? AND study_uid=?",
                            (root_id, study_uid)).fetchone()
         with conn:
-            conn.execute("DELETE FROM file WHERE root_id=? AND series_uid IN "
-                         "(SELECT series_uid FROM series WHERE study_uid=?)", (root_id, study_uid))
+            conn.execute("DELETE FROM file WHERE root_id=? AND series_id IN "
+                         "(SELECT id FROM series WHERE study_uid=?)", (root_id, study_uid))
             self._summarise_root(conn, root_id)
             self._prune(conn)
         sub = row[0] if row else ''
@@ -2293,7 +2397,7 @@ class Library:
             if not ok:
                 raise ValueError("not a library file")
             row = src.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-            readable = row is not None and str(row[0]) in _IMPORTABLE_VERSIONS
+            readable = row is not None and (str(row[0]) == str(SCHEMA_VERSION) or self._upgrade(src))
             src_home = os.path.dirname(src_path)
             rel_col, purpose_col = (c if c in cols else 'NULL' for c in ('rel', 'purpose'))
             added, scan, entries, moves = [], [], set(), []
@@ -2326,18 +2430,19 @@ class Library:
     def _copy_index(self, src, src_root, root_id):
         """Take over what `src` knows about one folder, so its studies are
         listed at once; the scan that follows only reads what changed."""
-        mine = "SELECT DISTINCT series_uid FROM file WHERE root_id=? AND series_uid IS NOT NULL"
+        mine = "SELECT DISTINCT series_id FROM file WHERE root_id=? AND series_id IS NOT NULL"
         series = src.execute(
-            "SELECT series_uid, study_uid, number, description, modality, body_part "
-            f"FROM series WHERE series_uid IN ({mine})", (src_root,)).fetchall()
+            "SELECT study_uid, series_uid, number, description, modality, body_part "
+            f"FROM series WHERE id IN ({mine})", (src_root,)).fetchall()
         studies = src.execute(
             "SELECT study_uid, patient_name, patient_id, birth_date, sex, age, study_date, "
             "       study_time, description, accession, institution, referring FROM study "
-            f"WHERE study_uid IN (SELECT study_uid FROM series WHERE series_uid IN ({mine}))",
+            f"WHERE study_uid IN (SELECT study_uid FROM series WHERE id IN ({mine}))",
             (src_root,)).fetchall()
         files = src.execute(
-            "SELECT relpath, size, mtime_ns, sop_uid, series_uid, instance_number "
-            "FROM file WHERE root_id=?", (src_root,)).fetchall()
+            "SELECT f.relpath, f.size, f.mtime_ns, f.sop_uid, se.study_uid, se.series_uid, "
+            "       f.instance_number, f.patient "
+            "FROM file f LEFT JOIN series se ON se.id = f.series_id WHERE f.root_id=?", (src_root,)).fetchall()
         now = time.time()
         conn = self._conn()
         with conn:
@@ -2347,7 +2452,7 @@ class Library:
                 "referring, added_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [s + (now,) for s in studies])
             conn.executemany(
-                "INSERT OR IGNORE INTO series(series_uid, study_uid, number, description, "
+                "INSERT OR IGNORE INTO series(study_uid, series_uid, number, description, "
                 "modality, body_part) VALUES(?, ?, ?, ?, ?, ?)", series)
             conn.executemany(_UPSERT_FILE, [(root_id,) + f for f in files])
             self._summarise_root(conn, root_id)

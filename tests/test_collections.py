@@ -10,6 +10,9 @@ import time
 import unittest
 from unittest import mock
 
+import pydicom
+from pydicom.uid import generate_uid
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -17,7 +20,7 @@ import hv_collection as hvc                         # noqa: E402
 import hv_library                                   # noqa: E402
 import hv_marks as hvm                              # noqa: E402
 from hv_library import Library                      # noqa: E402
-from make_dicom import write_file, write_study      # noqa: E402
+from make_dicom import write_file, write_study, write_twins      # noqa: E402
 
 
 def tree(folder):
@@ -329,6 +332,34 @@ class CopyTests(CollectionCase):
         res = self.copy(self.cid, self.kim, self.src)
         self.assertEqual((res['new'], res['old']), (1, 6))
         self.assertEqual(len(self.lib.study_files(self.kim, self.cid)), 7)
+
+
+    def test_two_patients_with_the_same_series_and_image_uids(self):
+        one, two, _series = write_twins(os.path.join(self.tmp, 'x', 'one'), os.path.join(self.tmp, 'x', 'two'))
+        src = self.folder(os.path.join(self.tmp, 'x'))
+        cid = self.lib.create_collection('Twins', self.home)
+        for uid in (one, two):
+            self.assertEqual(self.copy(cid, uid, src)['new'], 3)
+        for uid, name in ((one, 'ONE'), (two, 'TWO')):
+            files = self.lib.study_files(uid, cid)
+            self.assertEqual([str(pydicom.dcmread(f).PatientName) for f in files], [name] * 3)
+        self.lib.forget_copy(cid, one)
+        self.assertEqual([self.studies()[uid]['locations'] for uid in (one, two)], [[(src, 3)], [(src, 3), (cid, 3)]])
+
+    def test_a_study_whose_images_all_have_the_same_uid(self):
+        """Only the first of them went in."""
+        uid, sop = generate_uid(), generate_uid()
+        for k in range(1, 5):
+            write_file(os.path.join(self.tmp, 'x', f'{k}.dcm'), study_uid=uid, series_uid='1.2.3.4',
+                       sop_uid=sop, instance_number=k)
+        shutil.copy(os.path.join(self.tmp, 'x', '4.dcm'), os.path.join(self.tmp, 'x', 'again.dcm'))
+        src = self.folder(os.path.join(self.tmp, 'x'))
+        cid = self.lib.create_collection('Twins', self.home)
+        self.assertEqual(self.copy(cid, uid, src)['new'], 4)
+        self.assertEqual(sorted(pydicom.dcmread(f).InstanceNumber for f in self.lib.study_files(uid, cid)),
+                         [1, 2, 3, 4])
+        res = self.copy(cid, uid, src)
+        self.assertEqual((res['new'], res['old']), (0, 4))
 
 
 class NestingTests(CollectionCase):
@@ -709,7 +740,6 @@ class NoUidTests(CollectionCase):
             with conn:
                 conn.execute("UPDATE study SET study_uid=?", (old_study,))
                 conn.execute("UPDATE series SET study_uid=?, series_uid=?", (old_study, old_series))
-                conn.execute("UPDATE file SET series_uid=?", (old_series,))
                 conn.execute("UPDATE study_root SET study_uid=?", (old_study,))
                 conn.execute("UPDATE study_user SET study_uid=?", (old_study,))
                 conn.execute("UPDATE mark SET study_uid=?", (old_study,))

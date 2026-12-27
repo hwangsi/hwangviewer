@@ -39,7 +39,7 @@ except ImportError:
     PYDICOM_OK = False
 
 APP_NAME    = "HwangViewer"
-APP_VERSION = "4.9.0"
+APP_VERSION = "4.9.1"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1854,15 +1854,21 @@ class _Marks(QObject):
         super().__init__(parent)
         self._library, self._study_of = library, study_of
         self._on = {}            # (image UID, frame) -> {id: mark}
-        self._ids = {}           # path of a file without a UID -> what stands for it
+        self._ids = {}           # path of a file without a UID of its own -> what stands for it
+        self._shared = set()     # (UID, study UID) that different images have
         self._unsaved = {}       # id -> mark
         self._done = []          # for undo: [[(mark before or None, mark after)]]
 
+    @staticmethod
+    def _study_in(ds):
+        return str(ds.get('StudyInstanceUID') or '').strip()
+
     def key(self, image, make=False):
-        """The key of a (path, header), or None: the file has no UID.
+        """The key of a (path, header), or None: the file has no UID of its own.
         make: work out something that stands for it; this reads the file."""
         uid, frame = hvm.image_of(image)
-        if not uid:
+        study = self._study_in(image[1])
+        if not uid or (uid, study) in self._shared:
             path = str(image[0])
             if make and path not in self._ids:
                 try:
@@ -1870,7 +1876,7 @@ class _Marks(QObject):
                 except OSError:
                     pass
             uid = self._ids.get(path)
-        return (uid, frame, str(image[1].get('StudyInstanceUID') or '').strip()) if uid else None
+        return (uid, frame, study) if uid else None
 
     def on(self, key):
         """What is on an image, the oldest first."""
@@ -1881,6 +1887,10 @@ class _Marks(QObject):
 
     def load(self, images):
         """These have been opened: get what the library has on them."""
+        self._shared |= hvm.shared_uids(
+            ((hvm.image_of(image)[0], self._study_in(image[1])),
+             image[1].get('SeriesInstanceUID'), image[1].get('InstanceNumber'))
+            for image in dict(images).items() if image[1].get('SOPInstanceUID'))    # one frame of a file will do
         library = self._library()
         if library is None:
             return
@@ -6199,8 +6209,8 @@ class DicomViewer(QMainWindow):
         _t0 = time.perf_counter()  # ??TIMER: 洹몃９???쒖옉
         series_dict: dict = {}
         for fpath, ds in file_headers:
-            uid = str(getattr(ds, 'SeriesInstanceUID', 'unknown'))
-            series_dict.setdefault(uid, []).append((fpath, ds))
+            uid = str(getattr(ds, 'SeriesInstanceUID', 'unknown'))      # two patients can have the same
+            series_dict.setdefault((str(ds.get('StudyInstanceUID', '')), uid), []).append((fpath, ds))
 
         def inst_sort(pair):
             try:
@@ -6209,7 +6219,7 @@ class DicomViewer(QMainWindow):
                 return 0.0
 
         self._series_list = []
-        for uid, pairs in series_dict.items():
+        for (_study, uid), pairs in series_dict.items():
             pairs.sort(key=inst_sort)
             pairs = [image for fpath, ds in pairs for image in images_of(fpath, ds)]
             ds0   = pairs[0][1]

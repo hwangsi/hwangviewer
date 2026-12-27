@@ -29,9 +29,10 @@ try:
 except ImportError:
     HAVE_QT = False
 
+import pydicom                                      # noqa: E402
 import hv_library                                   # noqa: E402
 from hv_library import Library                      # noqa: E402
-from make_dicom import write_study                  # noqa: E402
+from make_dicom import write_study, write_twins     # noqa: E402
 
 
 def _day(n):
@@ -725,6 +726,55 @@ class LibraryPageTests(unittest.TestCase):
         self.assertEqual(self.opened[0][2], self.kim_series[1])
         self.pump(1.0)                                    # thumbnails land in the cache
         self.assertEqual(len(os.listdir(os.path.join(self.tmp, 'thumbs'))), 2)
+
+    def test_thumbnails_of_two_patients_with_the_same_series_uid(self):
+        one, two, _series = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'))
+        self.page.rescan()
+        self.wait_idle()
+        for _ in range(2):                          # made, and from the folder of thumbnails
+            corner = {}
+            for uid in (one, two):
+                self.select(uid)
+                self.pump(0.3)
+                self.assertEqual(self.page.series.count(), 1)
+                image = self.page.series.item(0).icon().pixmap(144, 144).toImage()
+                corner[uid] = image.pixelColor(3, 3).lightness()
+            self.assertLess(corner[one], 40)
+            self.assertGreater(corner[two], 200)
+
+    def test_a_study_with_files_of_several_patients_is_marked(self):
+        one, two, _series = write_twins(os.path.join(self.data, 'twins', '1'), os.path.join(self.data, 'twins', '2'))
+        for name in os.listdir(os.path.join(self.data, 'twins', '2')):
+            path = os.path.join(self.data, 'twins', '2', name)
+            ds = pydicom.dcmread(path)
+            ds.StudyInstanceUID = one
+            ds.save_as(path)
+        size = self.page.minimumSizeHint()
+        self.page.rescan()
+        self.wait_idle()
+        model = self.page.model
+        icon, tip = Qt.ItemDataRole.DecorationRole, Qt.ItemDataRole.ToolTipRole
+        for uid in (one, self.kim, self.lee, self.old):
+            at = model.index(model.row_of(uid), hv_library_ui.C_PATIENT)
+            self.assertEqual((model.data(at, icon) is not None, model.data(at, tip) is not None), (uid == one,) * 2)
+        self.assertIn('TWO (2)', model.data(model.index(model.row_of(one), hv_library_ui.C_PATIENT), tip))
+        warn = self.page.d_mixed
+        self.select(one)
+        self.assertTrue(warn.isVisible())
+        self.assertIn('ONE (1)', warn.text())
+        self.assertIn('TWO (2)', warn.text())
+        self.assertEqual(self.page.minimumSizeHint(), size)
+        self.select(self.kim)
+        self.assertFalse(warn.isVisible())
+        self.page.table.selectAll()
+        self.pump(0.1)
+        self.assertTrue(warn.isVisible())
+        self.assertEqual(warn.text(), self.page._tr('lib_mixed_n').format(n=1))
+        for text in ('one', 'two'):                             # found by either name
+            self.page.search.setText(text)
+            self.pump(0.4)
+            self.assertEqual(self.shown(), [one])
+        self.assertIn('two', self.page._visible_text(model.rows[model.row_of(one)]))
 
     def test_unplugged_folder_is_kept_and_cannot_be_opened(self):
         os.rename(self.data, self.data + '-gone')

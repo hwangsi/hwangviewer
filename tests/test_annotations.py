@@ -30,7 +30,7 @@ except ImportError:
 import pydicom                                                      # noqa: E402
 from pydicom.uid import generate_uid                                # noqa: E402
 import hv_marks as hvm                                              # noqa: E402
-from make_dicom import region, write_file, write_study, write_us     # noqa: E402
+from make_dicom import region, write_file, write_study, write_twins, write_us     # noqa: E402
 
 LEFT = getattr(Qt, 'MouseButton', None) and Qt.MouseButton.LeftButton if HAVE_QT else None
 
@@ -599,6 +599,50 @@ class Shared(Case):
         self.assertEqual((len(second.annotations()), len(first.annotations())), (0, 1))
         self.assertTrue(second.key_mark() is None and first.key_mark() is not None)
 
+    def test_a_folder_with_two_patients_with_the_same_uids(self):
+        """They were one series, with the images of both in turn."""
+        write_twins(os.path.join(self.data, 'x', '1'), os.path.join(self.data, 'x', '2'))
+        panels = self.open('x')
+        self.assertEqual([len(pairs) for _label, pairs in self.win._series_list], [3, 3])
+        self.assertEqual(sorted({str(ds.PatientName) for _path, ds in pairs} for _label, pairs in
+                                self.win._series_list), [{'ONE'}, {'TWO'}])
+        self.tool('measure')
+        self.drag(panels[0], (10, 10), (20, 20), (30, 30))
+        self.assertEqual([len(p.annotations()) for p in panels[:2]], [1, 0])
+
+    def test_images_of_a_study_that_all_have_the_same_uid(self):
+        """What was drawn on one of them was on all."""
+        uid, sop = generate_uid(), generate_uid()
+        for k in range(1, 5):
+            write_file(os.path.join(self.data, 'x', f'{k}.dcm'), study_uid=uid, series_uid='1.2.3', sop_uid=sop,
+                       instance_number=k)
+        shutil.copy(os.path.join(self.data, 'x', '2.dcm'), os.path.join(self.data, 'x', '2 again.dcm'))
+        panel = self.open('x')[0]
+
+        def on_each():
+            out = []
+            for k in range(len(panel.series)):
+                panel.show_frame(k)
+                out.append((len(panel.annotations()), panel.key_mark() is not None))
+            return out
+        panel.show_frame(1)
+        self.assertEqual(panel.series[1][1].InstanceNumber, 2)
+        self.tool('measure')
+        self.drag(panel, (10, 10), (20, 20), (30, 30))
+        self.tool('none')
+        self.win._toggle_key_image()
+        wanted = [(0, False), (1, True), (1, True), (0, False), (0, False)]       # (2 is there twice)
+        now = on_each()
+        del now[2]                          # (found when it is opened, as with files without a UID)
+        self.assertEqual(now, wanted[:2] + wanted[3:])
+        self.assertEqual(self.library.mark_counts(), {uid: (1, 1, 1)})
+        self.win._close_session(self.win._session)
+        panel = self.open('x')[0]
+        self.assertEqual(on_each(), wanted)
+        self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)               # as in any study
+        self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(on_each(), [(0, False)] * 5)
+
     def test_a_study_the_library_has_another_uid_for_now(self):
         """The library makes one up for a study that has none.  When that is another one
         some day, what was drawn is still on the images."""
@@ -1090,6 +1134,9 @@ class Tables(Case):
         self.tool('measure')
         self.drag(panel, (10, 10), (20, 20), (30, 30))
         self.assertEqual(len(self.table(self.win._save_measurements)[1]), 2)
+        self.assertEqual([m['image'] for m in panel.annotations()], [pydicom.dcmread(path).SOPInstanceUID])
+        panel.show_frame(1)                                  # the copy
+        self.assertEqual(len(panel.annotations()), 1)
 
     def test_a_tab_of_a_collection_that_is_gone(self):
         """Ids are used again: the one its tab was opened from may be a de-identified one now."""

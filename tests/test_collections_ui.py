@@ -558,7 +558,7 @@ class CollectionPageTests(unittest.TestCase):
     def draw(self, uid, *marks):
         """Put annotations on the first image of a study, as the viewer does: (type, whatever else)"""
         sop, = self.lib._conn().execute(
-            "SELECT f.sop_uid FROM file f JOIN series s ON s.series_uid = f.series_uid "
+            "SELECT f.sop_uid FROM file f JOIN series s ON s.id = f.series_id "
             "WHERE s.study_uid=? ORDER BY s.number, f.instance_number LIMIT 1", (uid,)).fetchone()
         points = {'key': None, 'text': [[1, 2]], 'polygon': [[1, 1], [1, 9], [9, 9]]}
         new = []
