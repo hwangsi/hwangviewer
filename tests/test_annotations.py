@@ -9,8 +9,10 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from threading import Lock
 from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -18,7 +20,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QMessageBox
     import dicom_viewer as dv
@@ -340,6 +343,44 @@ class Drawing(Case):
                 self.assertIn(unit, panel._label_of(m)[1][0])
                 panel.delete_last_annotation()
 
+    def test_the_ends_are_where_the_mouse_is_between_two_steps(self):
+        """At 200 % the mouse has two places in every step, and a step is several pixels of a
+        large image.  The box with the values is moved by whole steps, as it is painted."""
+        panel = self.open()[0]
+
+        def mouse(kind, place, button=LEFT, buttons=LEFT):
+            self.app.sendEvent(panel, QMouseEvent(kind, place, panel.mapToGlobal(place), button, buttons,
+                                                  Qt.KeyboardModifier.NoModifier))
+
+        image = lambda p: list(panel._screen_to_image(p.x(), p.y()))                       # noqa: E731
+
+        def drag(a, b):
+            mouse(QEvent.Type.MouseButtonPress, a)
+            mouse(QEvent.Type.MouseMove, (a + b) / 2, Qt.MouseButton.NoButton)
+            if panel._drawing['what'] == 'new':
+                for x, y in zip(panel._drawing['mark']['points'][1], image((a + b) / 2)):
+                    self.assertAlmostEqual(x, y, delta=0.001)
+            mouse(QEvent.Type.MouseMove, b, Qt.MouseButton.NoButton)
+            mouse(QEvent.Type.MouseButtonRelease, b, buttons=Qt.MouseButton.NoButton)
+        a = QPointF(self.at(panel, 10, 10)) + QPointF(0.5, 0.5)
+        b = QPointF(self.at(panel, 30, 30)) + QPointF(0.5, 0)
+        self.tool('measure')
+        drag(a, b)
+        self.tool('none')
+        mark, = panel.annotations()
+        for got, wanted in zip(mark['points'], (image(a), image(b))):
+            for x, y in zip(got, wanted):
+                self.assertAlmostEqual(x, y, delta=0.006)                   # (kept to 1/100)
+        middle = (a + b) / 2
+        drag(middle, middle + QPointF(4.5, 0))
+        moved, = panel.annotations()
+        self.assertAlmostEqual(moved['points'][0][1], image(a + QPointF(4.5, 0))[1], delta=0.011)
+        box = panel._label_of(moved)[2]
+        inside = QPointF(box.center()) + QPointF(0.5, 0.5)
+        drag(inside, inside + QPointF(20.25, 10.25))
+        self.assertEqual(panel._label_of(panel.annotations()[0])[2], box.translated(20, 10))
+        self.assertEqual(panel.annotations()[0]['points'], moved['points'])
+
     def test_quick_clicks(self):
         """A second measurement begun near the end of the first at once is a
         double click to the window system."""
@@ -386,9 +427,30 @@ class Drawing(Case):
                 for n, k in enumerate((0, 1, 2, 3, 1, 0, 3, 2)):
                     r = 22 + 14 * (n > 3)                       # not where there is something already
                     self.drag(panels[k], *((r, c) for c in range(22, 38, 2)), (r + 3, 36), (r + 7, 30))
+                    if tool == 'measure':
+                        self.near(panels[k].annotations()[-1]['points'], [(r, 22), (r + 7, 30)])
                 self.assertEqual([len(p.annotations()) - n for p, n in zip(panels, had)], [2] * 4, (tool, overlap))
                 with mock.patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
                     self.win._clear_all_annotations()
+
+    def test_an_image_under_the_edge_of_another_panel(self):
+        """Pushed together (P), the empty edge of one panel lies over the image of the next: it gets the mouse."""
+        for n in (3, 4):
+            write_study(os.path.join(self.data, 'a', str(n)), study_uid=self.uid, series=((n, 'More', 2),))
+        panel, over = self.open()[:2]
+        grid = self.win.viewer_grid
+        grid.set_image_offset(-300, -300)
+        self.pump(0.02)
+
+        def covered(row, col):
+            place = panel.mapTo(grid, self.at(panel, row, col))
+            return grid.childAt(place) is over and grid._panel_at_global(place.x(), place.y()) is panel
+        row = next(r for r in range(30, 62) if covered(r, 59) and covered(r, 53))
+        self.tool('measure')
+        self.drag(panel, (row, 53), (row, 56), (row, 59))
+        self.assertEqual(over.annotations(), [])
+        mark, = panel.annotations()
+        self.near(mark['points'], [(row, 53), (row, 59)])
 
     def test_moving_and_taking_it_back(self):
         panel = self.open()[0]
@@ -450,8 +512,8 @@ class Drawing(Case):
         self.tool('none')
         mark, = panel.annotations()
         with mock.patch.object(panel, '_screen_to_image', side_effect=[(40, 43), (100, 100), (100, 100)]):
-            panel._annotation_press(self.at(panel, 40, 43))
-            panel._annotation_release(QPoint(0, 0))
+            panel._annotation_press(QPointF(self.at(panel, 40, 43)))
+            panel._annotation_release(QPointF(0, 0))
         self.assertEqual(panel.annotations(), [mark])
 
     def test_deleting(self):
@@ -513,7 +575,7 @@ class Drawing(Case):
         self.assertNotEqual(drawn, plain)
         panel.set_overlay_visibility(True, False)
         self.assertEqual(panel.grab().toImage(), plain)
-        self.assertIsNone(panel._annotation_at(self.at(panel, 20, 20)))
+        self.assertIsNone(panel._annotation_at(QPointF(self.at(panel, 20, 20))))
         self.assertFalse(panel.delete_last_annotation())             # not what cannot be seen
         self.tool('measure')                                          # to draw, they are shown
         self.assertEqual(panel.grab().toImage(), drawn)
@@ -752,6 +814,35 @@ class Shared(Case):
         self.drag(panel, (10, 10), (20, 20), (30, 30))
         self.assertEqual(self.library.mark_counts(uid), {uid: (2, 2, 0)})
         self.assertEqual(panel.annotations()[0]['study'], uid)
+
+    def test_files_without_uids_are_looked_at_several_at_a_time(self):
+        """The window waits for them, and on a network drive each takes its time."""
+        folder = os.path.join(self.data, 'bare')
+        paths = [os.path.join(folder, f'{k}.dcm') for k in range(16)]
+        for k, path in enumerate(paths):
+            write_file(path, study_uid='1.2', series_uid='1.3', instance_number=k)
+        marks, real, at_once, most, lock = dv._Marks(lambda: None, lambda image: ''), hvm.content_id, [0], [0], Lock()
+
+        def slow(path):
+            with lock:
+                at_once[0] += 1
+                most[0] = max(most[0], at_once[0])
+            time.sleep(0.02)
+            with lock:
+                at_once[0] -= 1
+            return real(path)
+        images = [(path, pydicom.Dataset()) for path in paths]
+        images += [images[0], (os.path.join(folder, 'gone.dcm'), pydicom.Dataset())]
+        with mock.patch.object(hvm, 'content_id', side_effect=slow) as asked:
+            marks._read_ids(images)
+            self.assertEqual(marks._ids, {path: real(path) for path in paths})
+            marks._read_ids(images[:-1])                    # known by now
+            self.assertEqual(asked.call_count, 17)
+        self.assertGreater(most[0], 3)
+        with mock.patch.object(self.library, 'marks_by_content', lambda: True), \
+                mock.patch.object(self.win.marks, '_read_ids') as read:
+            self.win.marks.load(images)
+            read.assert_called_once()
 
     def test_a_region_is_on_an_image_once(self):
         """The panels of a group can show the same images."""

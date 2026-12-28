@@ -187,7 +187,7 @@ STRINGS = {
         'lib_msg_unread':     "이 검사가 있는 폴더의 파일을 아직 다시 읽는 중입니다.\n\n이전 버전에서는 UID가 같은 두 환자의 영상이 섞였을 수 있어, 새 버전은 그런 파일을 한 번 다시 읽습니다. 스캔이 끝난 뒤 다시 하세요.",
         'lib_rereading':      "이 검사가 있는 폴더의 파일을 다시 읽고 있습니다. 이전 버전에서 다른 환자의 영상과 섞였을 수 있는 파일입니다.\n\n끝나면 하던 일을 이어서 합니다.",
         'lib_msg_regrouped':  "파일을 다시 읽어 보니 다른 환자의 영상이어서, 고른 검사가 더는 여기에 없습니다. 목록에서 다시 고르세요.",
-        'lib_msg_gone':       "고른 검사의 영상이 더는 여기에 없어 열지 않았습니다.",
+        'lib_msg_gone':       "고른 검사의 영상이 더는 여기에 없습니다.",
         'lib_msg_offline':    "드라이브가 연결되어 있지 않아 열 수 없습니다: {name}",
         'lib_msg_open_many':  "한 번에 {n}개까지 엽니다. 나머지는 열지 않았습니다.",
         'lib_msg_scan_done':  "색인 완료: {name}  —  새 파일 {added}개, 없어진 파일 {removed}개",
@@ -513,7 +513,7 @@ STRINGS = {
         'lib_msg_unread':     "Files in the folder of these studies are still being read again.\n\nEarlier versions may have mixed up images of two patients with the same UIDs, so this version reads such files once more. Please try again when the scan has finished.",
         'lib_rereading':      "Reading files again in the folder of these studies. In an earlier version they may have been mixed up with images of another patient.\n\nWhat you asked for goes on when this is done.",
         'lib_msg_regrouped':  "The files turned out to be images of another patient, so the selected study is no longer here. Please select again in the list.",
-        'lib_msg_gone':       "Not opened: the images of the selected study are no longer here.",
+        'lib_msg_gone':       "The images of the selected study are no longer here.",
         'lib_msg_offline':    "Cannot open: the drive is not connected ({name})",
         'lib_msg_open_many':  "Opened {n} studies; the rest of the selection was left closed.",
         'lib_msg_scan_done':  "Indexed {name}  —  {added} new files, {removed} gone",
@@ -839,7 +839,7 @@ STRINGS = {
         'lib_msg_unread':     "Aún se están volviendo a leer archivos de la carpeta de estos estudios.\n\nLas versiones anteriores podían mezclar imágenes de dos pacientes con los mismos UID, por lo que esta versión lee esos archivos una vez más. Inténtelo de nuevo cuando termine el escaneo.",
         'lib_rereading':      "Se están volviendo a leer archivos de la carpeta de estos estudios. En una versión anterior pudieron mezclarse con imágenes de otro paciente.\n\nAl terminar continúa lo que pidió.",
         'lib_msg_regrouped':  "Los archivos resultaron ser imágenes de otro paciente, por lo que el estudio seleccionado ya no está aquí. Vuelva a seleccionar en la lista.",
-        'lib_msg_gone':       "No se abrió: las imágenes del estudio seleccionado ya no están aquí.",
+        'lib_msg_gone':       "Las imágenes del estudio seleccionado ya no están aquí.",
         'lib_msg_offline':    "No se puede abrir: la unidad no está conectada ({name})",
         'lib_msg_open_many':  "Se abrieron {n} estudios; el resto de la selección no se abrió.",
         'lib_msg_scan_done':  "Indexado {name}  —  {added} archivos nuevos, {removed} eliminados",
@@ -1165,7 +1165,7 @@ STRINGS = {
         'lib_msg_unread':     "この検査があるフォルダのファイルをまだ読み直しています。\n\n以前のバージョンでは、UIDが同じ2人の患者の画像が混ざることがあったため、新しいバージョンではそのようなファイルを一度読み直します。スキャンが終わってからもう一度お試しください。",
         'lib_rereading':      "この検査があるフォルダのファイルを読み直しています。以前のバージョンで別の患者の画像と混ざった可能性があるファイルです。\n\n終わると、操作の続きを行います。",
         'lib_msg_regrouped':  "ファイルを読み直したところ別の患者の画像だったため、選んだ検査はもうここにありません。リストから選び直してください。",
-        'lib_msg_gone':       "選んだ検査の画像がもうここにないため、開きませんでした。",
+        'lib_msg_gone':       "選んだ検査の画像はもうここにありません。",
         'lib_msg_offline':    "ドライブが接続されていないため開けません: {name}",
         'lib_msg_open_many':  "一度に開けるのは {n} 件までです。残りは開いていません。",
         'lib_msg_scan_done':  "インデックス完了: {name}  —  新規 {added} 件、削除 {removed} 件",
@@ -1491,7 +1491,7 @@ STRINGS = {
         'lib_msg_unread':     "这些检查所在文件夹中的文件仍在重新读取。\n\n以前的版本可能会混淆 UID 相同的两名患者的图像，因此新版本会将这类文件重新读取一次。请在扫描结束后重试。",
         'lib_rereading':      "正在重新读取这些检查所在文件夹中的文件。在以前的版本中，它们可能与其他患者的图像混在了一起。\n\n完成后会继续您刚才的操作。",
         'lib_msg_regrouped':  "重新读取后发现这些文件是其他患者的图像，所选检查已不在这里。请在列表中重新选择。",
-        'lib_msg_gone':       "所选检查的图像已不在这里，因此没有打开。",
+        'lib_msg_gone':       "所选检查的图像已不在这里。",
         'lib_msg_offline':    "无法打开：驱动器未连接（{name}）",
         'lib_msg_open_many':  "一次最多打开 {n} 个检查，其余未打开。",
         'lib_msg_scan_done':  "索引完成: {name}  —  新增 {added} 个文件，移除 {removed} 个",
@@ -2186,6 +2186,11 @@ class CollectionCopier(QObject):
 # ─────────────────────────────────────────────────────────────
 def _all_text(row):
     return row['blob']
+
+
+def _any_there(paths):
+    """Whether files that the index knows are still there: a few of them are looked for."""
+    return any(os.path.exists(p) for p in paths[::max(1, len(paths) // 8)])
 
 
 class _Header(QHeaderView):
@@ -3363,7 +3368,7 @@ class LibraryPage(QWidget):
         self.study_actions = []            # [(QAction, run(study UIDs, root or None), wanted(root))]
         self.export_steps = []             # [(QAction, run, failed)], see CollectionCopier.export
         self._scan_text = self._copy_text = ''
-        self._after_copy = set()           # collections whose next scan only follows a copy
+        self._after_copy = set()           # folders whose next scan only follows a copy, or a study that is gone
         self._trash = _to_recycle_bin
         # collection.json follows what is entered here, a moment later and off
         # the GUI thread: a collection may be on a slow drive.
@@ -4021,9 +4026,9 @@ class LibraryPage(QWidget):
         return self._view[1] if self._view[0] in ('root', 'dir') else None
 
     def _viewed_collection(self):
-        """Id of the collection the list is showing, or None."""
-        view = self._view
-        return view[1] if view[0] == 'root' and self._is_collection(view[1]) else None
+        """Id of the collection the list is showing, all of it or a folder in it, or None."""
+        rid = self._viewed_root()
+        return rid if self._is_collection(rid) else None
 
     def _only_root(self):
         """The collection shown, if its diagnoses are hidden: its studies are shown and opened
@@ -4031,10 +4036,11 @@ class LibraryPage(QWidget):
         rid = self._viewed_root()
         return rid if rid in self._hiding else None
 
-    def _places(self, row):
-        """[(folder, number of files)] where a study is, as far as it may be shown from there."""
-        only = self._only_root()
-        return [x for x in row['locations'] if only in (None, x[0])]
+    def _places(self, row, root_id=None):
+        """[(folder, number of files)] where a study is, as far as it may be shown or taken from
+        there.  root_id: the folder or collection it is chosen in, if not the one shown."""
+        root_id = self._viewed_root() if root_id is None else root_id
+        return [x for x in row['locations'] if root_id not in self._hiding or x[0] == root_id]
 
     def _arrange(self):
         """Set the page up for what the list shows.  For a research or teaching
@@ -4107,6 +4113,14 @@ class LibraryPage(QWidget):
         key: the second argument of open_files, or a path."""
         return bool(key) and key.startswith('study:') and any(
             key.endswith(f'@{rid}') for rid in self._hiding)
+
+    def left_hidden(self, key):
+        """Whether a study that was opened with its diagnosis hidden stays so: its collection was
+        taken off the list since.  Until diagnoses are shown again.
+        key: 'was:...' if the viewer has asked before, as the number is given to another folder."""
+        rid = key.rpartition('@')[2]
+        gone = key.startswith('was:') or not (rid.isdecimal() and int(rid) in self._roots)
+        return gone and bool(self._library.setting('hide_diagnoses'))
 
     def hide_diagnoses(self, on):
         """In every teaching collection, until it is switched off again."""
@@ -4389,7 +4403,7 @@ class LibraryPage(QWidget):
     def _count(self, f, today):
         """How many studies a saved filter finds."""
         view, tokens = f['view'], f['text'].casefold().split()
-        rid = view[1] if view[0] == 'root' and view[1] in self._hiding else None
+        rid = view[1] if view[0] in ('root', 'dir') and view[1] in self._hiding else None
         text_of = _all_text if rid is None else partial(self._visible_text, rid=rid)
         return sum(_StudyProxy.matches(r, today, view, f['days'], f['mods'], tokens, text_of)
                    for r in self.model.rows)
@@ -4821,28 +4835,35 @@ class LibraryPage(QWidget):
 
     def _open_row(self, row, series_uid='', root_id=None):
         """-> False if the user has to wait before any study can be opened."""
-        if root_id is not None:
-            row = {**row, 'locations': [x for x in row['locations'] if x[0] == root_id]}
+        places = [x for x in row['locations'] if root_id in (None, x[0])]
         prefer, uid, paths, read_again = self._viewed_root(), row['study_uid'], [], False
-        while not paths and row['locations']:         # on, if none of the files there were its own
-            rid = self._library.pick_root(row['locations'], prefer)
-            if rid is not None and not self._library.check_root(rid):
-                self.reload()                 # unplugged since the last scan
-                rid = None
+        offline, moved = [], []
+        while not paths and places:           # on, if the files there are gone or were not its own
+            rid = self._library.pick_root(places, prefer)
             if rid is None:
-                self.message.emit(self._tr('lib_msg_offline').format(
-                    name=', '.join(self._root_name(r) for r, _n in row['locations'])))
-                return
-            rows = self.model.rows
-            if not self._certain([uid], rid, whole=False):
-                return False
-            read_again = read_again or self.model.rows is not rows
-            paths = self._library.study_files(uid, rid)
-            row = {**row, 'locations': [x for x in row['locations'] if x[0] != rid]}
+                offline += places
+                break
+            if self._library.check_root(rid):
+                rows = self.model.rows
+                if not self._certain([uid], rid, whole=False):
+                    return False
+                read_again = read_again or self.model.rows is not rows
+                paths = self._library.study_files(uid, rid)
+                if paths and not _any_there(paths):
+                    paths = []
+                    moved.append(rid)
+            else:                             # unplugged since the last scan
+                offline += [x for x in places if x[0] == rid]
+            places = [x for x in places if x[0] != rid]
+        self._after_copy.update(moved)        # the user is told here
+        self.rescan(moved)
+        if offline or moved or not paths:
+            self.reload()                     # the list may not know it yet: see refresh()
         if not paths:
-            if not read_again or self._still_here([uid], root_id):
-                # Gone since they were clicked.  The list may not know it yet: see refresh().
-                self.reload()
+            if offline:
+                self.message.emit(self._tr('lib_msg_offline').format(
+                    name=', '.join(self._root_name(r) for r, _n in offline)))
+            elif not read_again or moved or self._still_here([uid], root_id):
                 self.message.emit(self._tr('lib_msg_gone'))
             return
         self._library.mark_opened(uid)
@@ -4938,7 +4959,10 @@ class LibraryPage(QWidget):
                 name=', '.join(self._root_name(r) for r, _n in places)))
             return None
         paths = self._library.study_files(row['study_uid'], rid) if places else []
-        if not paths:
+        if not _any_there(paths):
+            if paths:
+                self._after_copy.add(rid)
+                self.rescan([rid])
             self.reload()
             self.message.emit(self._tr('lib_msg_gone'))
             return None
@@ -5046,6 +5070,8 @@ class LibraryPage(QWidget):
         if item is None or not self._series_sig[2]:            # its drive is not there
             return
         study, rid = self._series_sig[:2]
+        if (only := self._only_root()) is not None:     # as in open_study: they may be those of the view before
+            rid = only
         series = item.data(Qt.ItemDataRole.UserRole) or ''
         menu = QMenu(self)
         a_open = menu.addAction(self._tr('lib_open'))
@@ -5163,17 +5189,19 @@ class LibraryPage(QWidget):
         if not self._certain(uids) or not (uids := self._still_here(uids)):
             return
         prefer = self._viewed_root() if source is None else source
-        plans, there, offline = [], False, []
+        plans, there, gone, offline = [], False, False, []
         for uid in uids:
             i = self.model.row_of(uid)
             if i < 0:
                 continue
-            others = [x for x in self.model.rows[i]['locations'] if x[0] != rid]
+            places = self._places(self.model.rows[i], prefer)
+            others = [x for x in places if x[0] != rid]
             source = self._library.pick_root(others, prefer)
             if source is not None and not self._library.check_root(source):
                 source = None
             if source is None:
-                there = there or not others       # it is only in this collection
+                there = there or bool(places) and not others       # it is only in this collection
+                gone = gone or not places
                 offline += [self._root_name(r) for r, _n in others]
                 continue
             try:
@@ -5186,6 +5214,9 @@ class LibraryPage(QWidget):
                 plans.append(plan)
         if offline:
             self.message.emit(tr('lib_msg_offline').format(name=', '.join(dict.fromkeys(offline))))
+        elif gone:
+            self.reload()
+            self.message.emit(tr('lib_msg_gone'))
         elif there and not plans:
             self.message.emit(tr('lib_cl_msg_there'))
         if plans:
@@ -5338,7 +5369,7 @@ class LibraryPage(QWidget):
             i = self.model.row_of(uid)
             if i < 0:
                 continue
-            places = self.model.rows[i]['locations']
+            places = self._places(self.model.rows[i], source)
             for rid, _n in places:
                 if rid not in online:             # asked once, not for every study
                     online[rid] = self._library.check_root(rid)
@@ -5364,9 +5395,11 @@ class LibraryPage(QWidget):
             QApplication.restoreOverrideCursor()
         if not plans:
             self.reload()                         # unplugged since the last scan
-            self.message.emit(tr('lib_msg_offline').format(name=', '.join(dict.fromkeys(
+            names = dict.fromkeys(
                 self._root_name(rid) for r in self.model.rows if r['study_uid'] in uids
-                for rid, _n in r['locations']))))
+                for rid, _n in self._places(r, source) if not self._library.root_online(rid))
+            self.message.emit(tr('lib_msg_offline').format(name=', '.join(names)) if names
+                              else tr('lib_msg_gone'))
             return
         home = self._library.setting('export_home') or ''
         if not os.path.isdir(home):

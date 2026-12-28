@@ -22,7 +22,7 @@ try:
     from PyQt6.QtCore import QEvent, QPointF, Qt
     from PyQt6.QtGui import QMouseEvent
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
+    from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QToolButton
     import dicom_viewer as dv
     import hv_library_ui
     HAVE_QT = True
@@ -666,7 +666,7 @@ class ViewerTabTests(Waits, unittest.TestCase):
                             self.assertEqual(len(others), way == 'two at once' and not state.startswith('drive'))
                             self.assertEqual(len(tabs()) - len(others), state == 'all there')
                             if state != 'all there':
-                                self.assertIn({'files': dv.tr('dlg_no_dicom'),
+                                self.assertIn({'files': dv.tr('lib_msg_gone'),
                                                'files, scanned': dv.tr('lib_msg_gone')}.get(state, offline), said)
                                 self.assertTrue(self.on_library() or others)
                             if state == 'files, scanned':                   # the list knows it now
@@ -942,6 +942,194 @@ class ViewerTabTests(Waits, unittest.TestCase):
             larger += win._tb_font_applied > win._toolbar_params()['font_px']
         self.assertGreater(larger, 0)                       # (letters that grew to fill one row, too)
         win._series_list = series
+
+
+    def test_the_arrow_beside_the_page_stays_where_it_is(self):
+        """From 'Series 9-9 / 12 (p9/12)' to 'Series 10-10 / 12 (p10/12)'."""
+        win = self.win
+        win._load_path(self.a)
+        win._change_layout('1x1')
+        series, arrows = win._series_list, []
+        for width in (1400, 3400):                          # (in larger letters)
+            win.resize(width, 900)
+            places = set()
+            for n in (4, 40):
+                win._series_list, win._series_page = series * n, 0
+                win._update_page_label()
+                self.app.processEvents()
+                for page in range(3 * n):
+                    win._series_page = page
+                    win._update_page_label()
+                    self.app.processEvents()
+                    button = next(b for tb in win._dynamic_toolbars if (b := tb.widgetForAction(win._page_action)))
+                    after = next(b for b in button.parent().findChildren(QToolButton)
+                                 if b.isVisible() and b.y() == button.y() and b.x() > button.x())
+                    self.assertGreaterEqual(button.width(), button.sizeHint().width())
+                    places.add((n, min(b.x() for b in button.parent().findChildren(QToolButton)
+                                       if b.isVisible() and b.x() > button.x()), after.y()))
+            self.assertEqual(len(places), 2, places)        # one for each number of series
+            arrows.append(places)
+        self.assertNotEqual(*arrows)
+        win._series_list, win._series_page = series, 0
+
+    # ── what a study is not shown without ─────────────────────
+    def case(self, purpose='teaching'):
+        """The study a in a collection as well, which is shown -> (folder, collection)"""
+        page = self.win.library_page
+        page.add_folders([self.data])
+        self.wait_idle()
+        folder = next(iter(page._roots))
+        rid, _ = page.new_collection('Cases', os.path.join(self.tmp, 'home'), purpose=purpose)
+        page.add_to_collection([self.uid_a], rid)
+        self.pump_until(lambda: not page.copier.busy())
+        self.wait_idle()
+        page._show_view(('root', rid))
+        self.pump(0.1)
+        return folder, rid
+
+    def test_a_tab_stays_hidden_when_its_collection_is_taken_off_the_list(self):
+        page = self.win.library_page
+        folder, rid = self.case()
+        page.hide_diagnoses(True)
+        self.open_study(self.uid_a)
+        case, path = self.win._session, page._roots[rid]['path']
+        told = case.study
+        hidden = lambda: (case.grid.hiding, 'Test study' in case.tip)                      # noqa: E731
+        self.assertEqual((hidden(), case.source), ((True, False), f'study:{self.uid_a}@{rid}'))
+        page.remove_folder(rid)
+        self.assertEqual(hidden(), (True, False))
+        self.assertIsNone(told.in_library)
+        # Its number goes to the next one, in which nothing is hidden.
+        other, _ = page.new_collection('Another', os.path.join(self.tmp, 'home'))
+        self.assertEqual(other, rid)
+        page.hiding_changed.emit()
+        self.assertEqual(hidden(), (True, False))
+        # The original is another tab, in which it is not hidden, as before.
+        self.win._show_library(True)
+        page._show_view(('root', folder))
+        self.open_study(self.uid_a)
+        self.assertIsNot(self.win._session, case)
+        self.assertFalse(self.win._session.grid.hiding)
+        # The collection comes back, and its diagnoses are shown.
+        page.add_folders([path])
+        self.wait_idle()
+        self.assertEqual(hidden(), (True, False))
+        page.hide_diagnoses(False)
+        self.assertEqual(hidden(), (False, True))
+
+    def test_what_is_hidden_no_longer_when_the_collection_is_for_something_else(self):
+        page = self.win.library_page
+        _folder, rid = self.case()
+        page.hide_diagnoses(True)
+        self.open_study(self.uid_a)
+        page.set_purpose(rid, 'general')
+        self.assertFalse(self.win._session.grid.hiding)
+
+    def test_a_study_whose_files_are_gone(self):
+        """The scan has not seen it yet.  It is opened from another folder that has it; if there
+        is none, the user is told, no tab with unreadable images opens, and the folder is read."""
+        page, said = self.win.library_page, []
+        page.message.connect(said.append)
+        folder, rid = self.case('general')
+        gone, tabs = dv.tr('lib_msg_gone'), lambda: [s.source for s in self.win._sessions if s.source]
+        patch = mock.patch.object(QMessageBox, 'warning')
+        box = patch.start()                                 # (it would wait for an answer)
+        self.addCleanup(patch.stop)
+        for path in page._library.study_files(self.uid_a, rid):
+            os.remove(path)
+        self.open_study(self.uid_a)
+        self.assertEqual((tabs(), gone in said), ([f'study:{self.uid_a}@{folder}'], False))
+        self.wait_idle()
+        self.assertEqual(page._library.study_files(self.uid_a, rid), [])            # it was read again
+        self.win._close_all_sessions()
+        page._show_view(('root', folder))
+        some = page._library.study_files(self.uid_b, folder)
+        for path in some[:-1]:                              # one is left: that one is opened
+            os.remove(path)
+        self.open_study(self.uid_b)
+        self.assertEqual((tabs(), gone in said), ([f'study:{self.uid_b}@{folder}'], False))
+        self.win._close_all_sessions()
+        shutil.rmtree(self.c)
+        self.open_study(self.uid_c)
+        self.assertEqual((tabs(), said[-1]), ([], gone))
+        self.wait_idle()
+        self.assertEqual(page.model.row_of(self.uid_c), -1)
+        box.assert_not_called()
+        # Nor is a folder shown in the Explorer that is not there any more.
+        page.table.selectRow(page.proxy.mapFromSource(page.model.index(page.model.row_of(self.uid_a), 0)).row())
+        self.pump(0.1)
+        shutil.rmtree(self.a)
+        said.clear()
+        with mock.patch.object(hv_library_ui.QDesktopServices, 'openUrl') as shown:
+            page.reveal_btn.click()
+            shown.assert_not_called()
+        self.assertEqual(said, [gone])
+        self.wait_idle()
+        self.assertEqual((page.model.row_of(self.uid_a), said), (-1, [gone]))
+
+    def test_the_collection_is_not_connected_and_the_folder_is(self):
+        """Nobody has seen yet that its drive is away: the first double click is enough."""
+        page, said = self.win.library_page, []
+        page.message.connect(said.append)
+        folder, rid = self.case('general')
+        cases = page._roots[rid]['path']
+        os.rename(cases, cases + '-away')
+        offline = [dv.tr('lib_msg_offline').format(name=n) for n in ('Cases', 'data', 'data, Cases', 'Cases, data')]
+        self.open_study(self.uid_a)
+        self.assertEqual([s.source for s in self.win._sessions], [f'study:{self.uid_a}@{folder}'])
+        self.assertFalse(set(said) & set(offline))
+        self.assertFalse(page._roots[rid]['online'])                                # the list knows it now
+        # Both away: both are named.  One away, and the files of the other gone: the one.
+        self.win._close_all_sessions()
+        os.rename(self.data, self.data + '-away')
+        self.open_study(self.uid_a)
+        self.assertIn(said[-1], offline[2:])
+        os.rename(self.data + '-away', self.data)
+        shutil.rmtree(self.a)
+        page._library.check_root(folder)
+        self.open_study(self.uid_a)
+        self.assertEqual(said[-1], offline[0])
+        self.assertEqual([s.source for s in self.win._sessions], [None])
+
+    def test_the_crash_log_does_not_cry_wolf(self):
+        """Windows says 0x8001010d to a program that reads the screen.  It is no crash."""
+        path = Path(self.tmp, 'crash_log.txt')
+        noise = ('Windows fatal exception: code 0x8001010d\n\nThread 0x00003a18 (most recent call first):\n'
+                 '  File "threading.py", line 324 in wait\n\nCurrent thread 0x00001b2c (most recent call first):\n'
+                 '  File "dicom_viewer.py", line 7570 in main\n\n').encode()
+        error = '\r\n=== 2026-12-28 10:00:00  Hwang Viewer v4.9.5 ===\r\nValueError: 가\r\n'.encode()
+        crash = noise.replace(b'code 0x8001010d', b'access violation')
+        fatal = b'Fatal Python error: Aborted\n\n' + noise.split(b'\n\n', 1)[1]
+        for before, after in ((b'', []), (error, [error]), (crash, [crash]), (fatal, [fatal]),
+                              (noise, [1]), (noise * 3, [3]), (error + noise + error, [error, 1, error[2:]]),
+                              (noise + crash + noise * 2 + fatal, [1, crash, 2, fatal]),
+                              (noise.replace(b'8001010d', b'80010108'), [noise.replace(b'8001010d', b'80010108')])):
+            with self.subTest(before=before):
+                path.write_bytes(before)
+                dv._tidy_crash_log(path)
+                self.assertEqual(path.read_bytes(), b''.join(
+                    x if isinstance(x, bytes) else b'(0x8001010d from Windows, %d times: not an error)\n\n' % x
+                    for x in after))
+                self.assertEqual([p.name for p in Path(self.tmp).glob('crash_log*')], ['crash_log.txt'])
+        path.write_bytes(noise)                             # another window has it open
+        with mock.patch.object(dv.os, 'replace', side_effect=PermissionError(13, 'in use')):
+            dv._tidy_crash_log(path)
+        self.assertEqual((path.read_bytes(), [p.name for p in Path(self.tmp).glob('crash_log*')]),
+                         (noise, ['crash_log.txt']))
+        path.unlink()
+        dv._tidy_crash_log(path)
+        self.assertFalse(path.exists())
+        # When the program starts, before it has the file open itself.
+        path = dv._app_data_dir() / 'crash_log.txt'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(error + noise)
+        with mock.patch('faulthandler.enable') as enable, mock.patch.object(dv, '_crash_file'), \
+                mock.patch.object(sys, 'excepthook'):
+            dv._install_crash_logging()
+            dv._crash_file.close()
+            enable.assert_called_once()
+        self.assertEqual(path.read_bytes().count(b'most recent call'), 0)
+        self.assertIn(b'ValueError', path.read_bytes())
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")

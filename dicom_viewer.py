@@ -19,6 +19,7 @@ Hwang Viewer for Radiologic Presentation v4.8.1
 import sys
 import os
 import re
+import contextlib
 import json
 import time
 import math
@@ -39,7 +40,7 @@ except ImportError:
     PYDICOM_OK = False
 
 APP_NAME    = "HwangViewer"
-APP_VERSION = "4.9.4"
+APP_VERSION = "4.9.5"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -238,6 +239,28 @@ def _log(msg):
         pass
 
 
+# Written when a program that reads the screen asks at a bad moment.  Windows says no to it and
+# all goes on; faulthandler takes it for a crash, with a stack for every thread.
+_NO_CRASH = re.compile(rb'(?:^Windows fatal exception: code 0x8001010d.*?'
+                       rb'(?=^=== |^Windows fatal exception|^Fatal Python error|\Z))+', re.M | re.S)
+
+
+def _tidy_crash_log(path):
+    """Leave one line of what was no crash, so that somebody who looks finds the real ones.
+    Not while another window has the file open: Windows does not replace it then."""
+    tmp = Path(f"{path}.tmp")
+    try:
+        old = path.read_bytes()
+        new = _NO_CRASH.sub(lambda m: b"(0x8001010d from Windows, %d times: not an error)\n\n"
+                            % m[0].count(b'0x8001010d'), old)
+        if new != old:
+            tmp.write_bytes(new)
+            os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
 _crash_file = None          # kept open for faulthandler
 _on_error_logged = None     # set by DicomViewer to show a status-bar notice
 
@@ -274,6 +297,7 @@ def _install_crash_logging():
                 pass
 
     sys.excepthook = hook
+    _tidy_crash_log(crash_path)
     try:
         import faulthandler
         _crash_file = open(crash_path, 'a', encoding='utf-8')
@@ -1904,6 +1928,16 @@ class _Marks(QObject):
             uid = self._ids.get(path)
         return (uid, frame, study) if uid else None
 
+    def _read_ids(self, images):
+        """key(make=True) of many: several at a time, as they may be on a slow drive."""
+        def read(path):
+            with contextlib.suppress(OSError):
+                return hvm.content_id(path)
+        paths = list(dict.fromkeys(str(image[0]) for image in images if self.key(image) is None))
+        if paths:
+            with ThreadPoolExecutor(min(8, len(paths))) as pool:
+                self._ids.update((path, uid) for path, uid in zip(paths, pool.map(read, paths)) if uid)
+
     def on(self, key):
         """What is on an image, the oldest first."""
         if key is None:
@@ -1922,6 +1956,8 @@ class _Marks(QObject):
             return
         try:
             make = library.marks_by_content()
+            if make:
+                self._read_ids(images)
             uids = {key[0] for key in (self.key(image, make) for image in images) if key}
             marks = library.marks_on(uids)
         except sqlite3.Error as exc:
@@ -2942,7 +2978,7 @@ class DicomPanel(QWidget):
         """-> (annotation whose box is here, where the box hangs, its QRect)"""
         for mark in reversed(self.annotations()):
             anchor, _lines, rect = self._label_of(mark)
-            if rect is not None and rect.adjusted(-4, -4, 4, 4).contains(pos):
+            if rect is not None and rect.adjusted(-4, -4, 4, 4).contains(pos.toPoint()):
                 return mark, anchor, rect
         return None, None, None
 
@@ -3016,7 +3052,8 @@ class DicomPanel(QWidget):
             real.grabMouse()            # (else it was let go while the layer asked something)
         return True
 
-    # the mouse
+    # The mouse.  Its place is a QPointF: a screen has more pixels than there are whole steps,
+    # and a step can be several of a large image.
     def _annotation_press(self, pos):
         """A press of the left button -> whether it was for the annotations."""
         self.player.stop()              # what is drawn belongs to one frame
@@ -3035,8 +3072,9 @@ class DicomPanel(QWidget):
                 self._drawing = None
             mark, anchor, rect = self._annotation_label_at(pos)
             if mark is not None:
+                at = pos.toPoint()          # the box is moved by whole steps, as it is painted
                 self._drawing = {'what': 'box', 'key': self.mark_key(), 'mark': dict(mark), 'was': mark,
-                                 'grab': (pos.x() - rect.x() + anchor[0], pos.y() - rect.y() + anchor[1])}
+                                 'grab': (at.x() - rect.x() + anchor[0], at.y() - rect.y() + anchor[1])}
                 return True
             if row is None:
                 return False
@@ -3076,7 +3114,8 @@ class DicomPanel(QWidget):
         try:
             mark = drawing['mark']
             if drawing['what'] == 'box':
-                mark['label'] = [pos.x() - drawing['grab'][0], pos.y() - drawing['grab'][1]]
+                at = pos.toPoint()
+                mark['label'] = [at.x() - drawing['grab'][0], at.y() - drawing['grab'][1]]
                 self.update()
                 return True
             row, col = self._screen_to_image(pos.x(), pos.y())
@@ -3205,6 +3244,7 @@ class DicomPanel(QWidget):
             r  = vg._panel_at_global(gx, gy)
             if r is not None:
                 real = r
+        ann_pos = event.position() + QPointF(self.pos() - real.pos())
 
         # Ctrl+click ??toggle clicked panel + auto-include the currently active panel
         if (event.button() == Qt.MouseButton.LeftButton
@@ -3230,7 +3270,6 @@ class DicomPanel(QWidget):
 
         if (event.button() == Qt.MouseButton.LeftButton
                 and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier)):
-            ann_pos = QPoint(gx - real.x(), gy - real.y()) if real is not self else event.pos()
             if (real.is_outlining() or real._annotation_at(ann_pos)) and real._annotation_press(ann_pos):
                 if vg is not None and hasattr(vg, '_activate'):
                     vg._activate(real)
@@ -3239,12 +3278,11 @@ class DicomPanel(QWidget):
                 event.accept()
                 return
             if (event.modifiers() == Qt.KeyboardModifier.NoModifier
-                    and self._press_layer(real, ann_pos)):
+                    and self._press_layer(real, ann_pos.toPoint())):
                 event.accept()
                 return
 
         if event.button() == Qt.MouseButton.RightButton:
-            ann_pos = QPoint(gx - real.x(), gy - real.y()) if real is not self else event.pos()
             if real.is_outlining():
                 real.finish_outline()
                 event.accept()
@@ -3270,9 +3308,6 @@ class DicomPanel(QWidget):
                 vg._activate(real)
             if real is not self and vg is not None:
                 vg._activate(real)
-                ann_pos = QPoint(gx - real.x(), gy - real.y())
-            else:
-                ann_pos = event.pos()
             if real._annotation_press(ann_pos):
                 if real is not self and real._drawing is not None:
                     real.grabMouse()
@@ -3327,7 +3362,7 @@ class DicomPanel(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and (
                 self._layers is not None and self._layers.release(self, event.pos())
-                or self._annotation_release(event.pos()) or self._ann_press):
+                or self._annotation_release(event.position()) or self._ann_press):
             self._ann_press = False
             if QWidget.mouseGrabber() is self:
                 self.releaseMouse()
@@ -3339,7 +3374,7 @@ class DicomPanel(QWidget):
                 and event.button() == Qt.MouseButton.LeftButton
                 and not self._drag_moved
                 and self.series):
-            self._emit_cross_click(event.pos())
+            self._emit_cross_click(event.position())
         # Shift+?대┃(?쒕옒洹??놁쓬) ??洹몃９ sync ?좉? (Shift+?쒕옒洹몃뒗 ?대?吏 ?대룞)
         if (event.button() == Qt.MouseButton.LeftButton
                 and not self._drag_moved
@@ -3381,8 +3416,8 @@ class DicomPanel(QWidget):
                 self.mousePressEvent(event)
             return
         if (real is not None and event.modifiers() == Qt.KeyboardModifier.NoModifier
-                and not real._annotation_at(at := event.pos() + self.pos() - real.pos())
-                and self._press_layer(real, at)):
+                and not real._annotation_at(at := event.position() + QPointF(self.pos() - real.pos()))
+                and self._press_layer(real, at.toPoint())):
             return                          # taken hold of a second time, quickly
         win = self.window()
         if hasattr(win, '_toggle_panel_zoom'):
@@ -3769,7 +3804,7 @@ class DicomPanel(QWidget):
     def mouseMoveEvent(self, event):
         if (self._layers is not None and self._layers.move(
                 self, event.pos(), bool(event.buttons() & Qt.MouseButton.LeftButton))
-                or self._annotation_move(event.pos())):
+                or self._annotation_move(event.position())):
             event.accept()
             return
 
@@ -4617,6 +4652,12 @@ class ViewerGrid(QWidget):
             box = ap.worth_copying(pix.devicePixelRatio())
             if box is not None:             # without the empty margins of the panel
                 pix = pix.copy(box.intersected(pix.rect()))
+            seen, pix = pix, QPixmap(pix.size())
+            pix.setDevicePixelRatio(seen.devicePixelRatio())
+            pix.fill(Qt.GlobalColor.black)  # as behind the panels, which let it through
+            painter = QPainter(pix)
+            painter.drawPixmap(0, 0, seen)
+            painter.end()
         finally:
             # 蹂듭썝
             ap._active = True
@@ -6188,8 +6229,8 @@ class DicomViewer(QMainWindow):
             for a in actions:
                 self._toolbar1.addAction(a)
             return [
-                ((self._toolbar1.widgetForAction(a).sizeHint().width() + 1)
-                 if self._toolbar1.widgetForAction(a) else 0)
+                0 if (w := self._toolbar1.widgetForAction(a)) is None else
+                (self._page_width(w) if a is self._page_action else w.sizeHint().width()) + 1
                 for a in actions
             ]
 
@@ -6291,6 +6332,7 @@ class DicomViewer(QMainWindow):
             w = tb.widgetForAction(self._page_action)
             if w is not None:
                 w.setStyleSheet("color:#aaa; background:transparent;")
+                w.setMinimumWidth(self._page_width(w))
                 break
 
     def resizeEvent(self, event):
@@ -6321,26 +6363,38 @@ class DicomViewer(QMainWindow):
         return max(1, len(self.viewer_grid.panels))
 
     def _update_page_label(self):
-        n = len(self._series_list)
-        text = "  Series  -  "
-        if n:
-            ps      = self._page_size()
-            page    = self._series_page
-            start   = page * ps + 1
-            end     = min(start + ps - 1, n)
-            total_pages = (n - 1) // ps + 1
-            text = f"  Series  {start}-{end} / {n}  (p{page+1}/{total_pages})  "
-        self._page_action.setText(text)
+        self._page_action.setText(self._page_text(self._series_page))
         self._fit_page_label()
 
+    def _pages(self):
+        return max(1, (len(self._series_list) - 1) // self._page_size() + 1)
+
+    def _page_text(self, page):
+        n = len(self._series_list)
+        if not n:
+            return "  Series  -  "
+        start = page * self._page_size() + 1
+        end = min(start + self._page_size() - 1, n)
+        return f"  Series  {start}-{end} / {n}  (p{page+1}/{self._pages()})  "
+
+    def _page_width(self, button):
+        """How wide the button with the page is for any page of this study, whichever it is at:
+        the arrow next to it stays where it is."""
+        button.ensurePolished()                 # a new one does not know its font yet
+
+        def width(text, metrics=button.fontMetrics()):       # as the button works it out
+            return metrics.size(Qt.TextFlag.TextShowMnemonic.value, text.strip()).width()
+        return (button.sizeHint().width() - width(self._page_action.text())
+                + max(width(self._page_text(page)) for page in range(self._pages())))
+
     def _fit_page_label(self):
-        """The rows of the toolbar go by the widths of the buttons.  This one is as wide as
-        its text: laid out for a shorter one, the last button of its row would be hidden."""
+        """The rows of the toolbar go by the widths of the buttons.  Laid out for a narrower
+        one, the last button of its row would be hidden."""
         button = next(filter(None, (tb.widgetForAction(self._page_action)
                                     for tb in self._dynamic_toolbars)), None)
         if self._tb_widths_stale or button is None:
             return                          # they are measured anyway
-        i, width = self._all_tb_actions.index(self._page_action), button.sizeHint().width() + 1
+        i, width = self._all_tb_actions.index(self._page_action), self._page_width(button) + 1
         if width == self._tb_widths[i]:
             return
         if self._tb_font_applied == self._toolbar_params()['font_px']:
@@ -6862,7 +6916,12 @@ class DicomViewer(QMainWindow):
 
     def _on_hiding_changed(self):
         for session in self._sessions:
-            session.grid.hide_diagnosis(self._hides_diagnosis(session.source))
+            source, hides = session.source, self._hides_diagnosis(session.source)
+            if not hides and session.grid.hiding and self.library_page.left_hidden(source):
+                session.source, hides = source.replace('study:', 'was:', 1), True
+                if session.study is not None:
+                    session.study.source = session.source
+            session.grid.hide_diagnosis(hides)
             self._name_session(session)
 
     def _close_sources(self, sources, reading):
