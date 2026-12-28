@@ -19,6 +19,7 @@ Hwang Viewer for Radiologic Presentation v4.8.1
 import sys
 import os
 import re
+import contextlib
 import json
 import time
 import math
@@ -39,7 +40,7 @@ except ImportError:
     PYDICOM_OK = False
 
 APP_NAME    = "HwangViewer"
-APP_VERSION = "4.9.4"
+APP_VERSION = "4.9.5"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -238,6 +239,30 @@ def _log(msg):
         pass
 
 
+# Written when a program that reads the screen asks at a bad moment.  Windows says no to it and
+# all goes on; faulthandler takes it for a crash, with a stack for every thread.
+_NO_CRASH = re.compile(rb'(?:^Windows fatal exception: code 0x8001010d[^\r\n]*'
+                       rb'(?:\r?\n(?:(?:(?:Current t|T)hread 0x|  [^ \r\n])[^\r\n]*)?)*)+', re.M)
+
+
+def _tidy_crash_log(path):
+    """Leave one line of what was no crash, so that somebody who looks finds the real ones.
+    Not while another window has the file open: Windows does not replace it then."""
+    tmp = Path(f"{path}.{os.getpid()}.tmp")
+    try:
+        old = path.read_bytes()
+        new = _NO_CRASH.sub(lambda m: b"(0x8001010d from Windows, %d times: not an error)\n\n"
+                            % m[0].count(b'0x8001010d'), old)
+        if new != old:
+            tmp.write_bytes(new)
+            if path.stat().st_size == len(old):         # else one has just written an error there
+                os.replace(tmp, path)
+    except OSError:
+        pass
+    with contextlib.suppress(OSError):
+        tmp.unlink()
+
+
 _crash_file = None          # kept open for faulthandler
 _on_error_logged = None     # set by DicomViewer to show a status-bar notice
 
@@ -274,6 +299,7 @@ def _install_crash_logging():
                 pass
 
     sys.excepthook = hook
+    _tidy_crash_log(crash_path)
     try:
         import faulthandler
         _crash_file = open(crash_path, 'a', encoding='utf-8')
@@ -282,11 +308,26 @@ def _install_crash_logging():
         pass
 
 
-# {folder path or 'study:<uid>@<root>': ([Path, ...] as asked for, [(Path, ds), ...])}, most recent last.
+# {folder path or 'study:<uid>@<root>': (_as_they_are() of the files asked for, [(Path, ds), ...])}, most recent last.
 # Bounded: with the library a session opens many studies, and each entry
 # holds every header of one of them.
 _header_cache: OrderedDict = OrderedDict()
 _HEADER_CACHE_MAX = 6
+
+
+def _as_they_are(paths):
+    """-> [(path, (size, time) or None)].  Equal to that of before: the same files, and nothing
+    was written over them.  The names alone do not tell: with those of another patient in their
+    place, the headers that were read before would put the wrong name over the images."""
+    def now(path):
+        try:
+            there = os.stat(path)
+            return path, (there.st_size, there.st_mtime_ns)
+        except OSError:
+            return path, None
+    with ThreadPoolExecutor(8) as pool:                 # several at a time: they can be on a slow drive
+        return list(pool.map(now, paths))
+
 
 try:
     from PyQt6.QtWidgets import (
@@ -1880,10 +1921,16 @@ class _Marks(QObject):
         super().__init__(parent)
         self._library, self._study_of = library, study_of
         self._on = {}            # (image UID, frame) -> {id: mark}
-        self._ids = {}           # path of a file without a UID of its own -> what stands for it
+        self._ids = {}           # path of a file without a UID of its own -> _stand_in() of it
         self._shared = set()     # (UID, study UID) that different images have
         self._unsaved = {}       # id -> mark
         self._done = []          # for undo: [[(mark before or None, mark after)]]
+
+    @staticmethod
+    def _stand_in(path):
+        """-> (what stands for its UID, what tells when another file is in its place)"""
+        there = os.stat(path)
+        return hvm.content_id(path), (there.st_size, there.st_mtime_ns)
 
     @staticmethod
     def _study_in(ds):
@@ -1897,12 +1944,20 @@ class _Marks(QObject):
         if not uid or (uid, study) in self._shared:
             path = str(image[0])
             if make and path not in self._ids:
-                try:
-                    self._ids[path] = hvm.content_id(path)
-                except OSError:
-                    pass
-            uid = self._ids.get(path)
+                with contextlib.suppress(OSError):
+                    self._ids[path] = self._stand_in(path)
+            uid = self._ids.get(path, (None,))[0]
         return (uid, frame, study) if uid else None
+
+    def _read_ids(self, images):
+        """key(make=True) of many: several at a time, as they may be on a slow drive."""
+        def read(path):
+            with contextlib.suppress(OSError):
+                return self._stand_in(path)
+        paths = list(dict.fromkeys(str(image[0]) for image in images if self.key(image) is None))
+        if paths:
+            with ThreadPoolExecutor(min(8, len(paths))) as pool:
+                self._ids.update((path, found) for path, found in zip(paths, pool.map(read, paths)) if found)
 
     def on(self, key):
         """What is on an image, the oldest first."""
@@ -1917,11 +1972,20 @@ class _Marks(QObject):
             ((hvm.image_of(image)[0], self._study_in(image[1])),
              image[1].get('SeriesInstanceUID'), image[1].get('InstanceNumber'))
             for image in dict(images).items() if image[1].get('SOPInstanceUID'))    # one frame of a file will do
+        for path in {str(image[0]) for image in images} & self._ids.keys():
+            try:
+                there = os.stat(path)
+                if self._ids[path][1] != (there.st_size, there.st_mtime_ns):
+                    del self._ids[path]                 # another file by now
+            except OSError:
+                pass
         library = self._library()
         if library is None:
             return
         try:
             make = library.marks_by_content()
+            if make:
+                self._read_ids(images)
             uids = {key[0] for key in (self.key(image, make) for image in images) if key}
             marks = library.marks_on(uids)
         except sqlite3.Error as exc:
@@ -2067,6 +2131,7 @@ class DicomPanel(QWidget):
         self.show_tags    = True
         self.show_annotations = True
         self.hiding       = False      # see ViewerGrid.hide_diagnosis()
+        self.covered      = None       # (ditto) or the ids of what was drawn here since: only that is shown
         self.cross_link   = False      # cross-reference ?쒖꽦 ?щ?
         self._crosshair   = None       # (row_f, col_f) ?대?吏 醫뚰몴, None=?놁쓬
         self.dwi_info            = None   # DWI position/b-value tables, or None
@@ -2478,7 +2543,7 @@ class DicomPanel(QWidget):
         box = self.letterbox()
         if box is None:
             return None
-        if self.show_tags or self.annotations() or (self.show_annotations and self._layers):
+        if self.show_tags or self.annotations() or (self._layers and self._shows_all()):
             return pixels(box)
         w, h = self._disp_size.width(), self._disp_size.height()
         image = pixels(QRect((self.width() - w) // 2 + self._paint_offset_x + self._pan_offset_x,
@@ -2607,7 +2672,7 @@ class DicomPanel(QWidget):
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform,
                             self._disp_pix.devicePixelRatio() != p.device().devicePixelRatioF())
             p.drawPixmap(self._in_pixels(p, QRect(QPoint(x, y), self._disp_size)).topLeft(), self._disp_pix)
-            if self.show_annotations and self._layers is not None:
+            if self._layers is not None and self._shows_all():
                 self._layers.paint(self, p)
 
             # ?? clip ?댁젣 ??letterbox ?곸뿭 ?꾩뿉 ?띿뒪???뚮몢由??ㅻ쾭?덉씠 ??
@@ -2731,6 +2796,7 @@ class DicomPanel(QWidget):
 
         if self.show_annotations:
             self._paint_annotations(painter)
+        if self._shows_all():
             self._paint_key_badge(painter, cx, cy, cw)
 
     def _image_to_screen(self, row_f, col_f):
@@ -2770,7 +2836,12 @@ class DicomPanel(QWidget):
             return []
         moving = self._drawing['mark'] if self._drawing and self._drawing['what'] in ('move', 'box') else None
         return [moving if moving is not None and m['id'] == moving['id'] else m
-                for m in self._store.on(key) if m['type'] != 'key']
+                for m in self._store.on(key) if m['type'] != 'key'
+                and (self.covered is None or m['id'] in self.covered)]
+
+    def _shows_all(self):
+        """Whether what others put on the image is shown, too."""
+        return self.show_annotations and self.covered is None
 
     def key_mark(self):
         """The mark that makes the image on screen a key image, or None."""
@@ -2787,7 +2858,10 @@ class DicomPanel(QWidget):
         """A mark on an image of the series, measured -> it, or None if there is
         nothing to measure or the image has nothing to be recognised by."""
         idx = self.idx if idx is None else idx
-        return self._store.draw(kind, self.series[idx], points, lambda: self._get_pixel(idx), **rest)
+        mark = self._store.draw(kind, self.series[idx], points, lambda: self._get_pixel(idx), **rest)
+        if mark is not None and self.covered is not None:
+            self.covered.add(mark['id'])
+        return mark
 
     def _with_copies(self, mark):
         """A region that was drawn, and the same one on the other b-values of a
@@ -2942,7 +3016,7 @@ class DicomPanel(QWidget):
         """-> (annotation whose box is here, where the box hangs, its QRect)"""
         for mark in reversed(self.annotations()):
             anchor, _lines, rect = self._label_of(mark)
-            if rect is not None and rect.adjusted(-4, -4, 4, 4).contains(pos):
+            if rect is not None and rect.adjusted(-4, -4, 4, 4).contains(pos.toPoint()):
                 return mark, anchor, rect
         return None, None, None
 
@@ -3006,7 +3080,7 @@ class DicomPanel(QWidget):
         """A press of the left button at pos in the panel `real`, which is seen
         there -> whether it was for a layer."""
         win, layers = self.window(), self._layers
-        if (layers is None or not real.show_annotations or real._raw_pix is None
+        if (layers is None or not real._shows_all() or real._raw_pix is None
                 or self._annotation_tool() != 'none' or win._pan_mode or not layers.press(real, pos)):
             return False
         real.player.stop()
@@ -3016,7 +3090,8 @@ class DicomPanel(QWidget):
             real.grabMouse()            # (else it was let go while the layer asked something)
         return True
 
-    # the mouse
+    # The mouse.  Its place is a QPointF: a screen has more pixels than there are whole steps,
+    # and a step can be several of a large image.
     def _annotation_press(self, pos):
         """A press of the left button -> whether it was for the annotations."""
         self.player.stop()              # what is drawn belongs to one frame
@@ -3035,8 +3110,9 @@ class DicomPanel(QWidget):
                 self._drawing = None
             mark, anchor, rect = self._annotation_label_at(pos)
             if mark is not None:
+                at = pos.toPoint()          # the box is moved by whole steps, as it is painted
                 self._drawing = {'what': 'box', 'key': self.mark_key(), 'mark': dict(mark), 'was': mark,
-                                 'grab': (pos.x() - rect.x() + anchor[0], pos.y() - rect.y() + anchor[1])}
+                                 'grab': (at.x() - rect.x() + anchor[0], at.y() - rect.y() + anchor[1])}
                 return True
             if row is None:
                 return False
@@ -3076,7 +3152,8 @@ class DicomPanel(QWidget):
         try:
             mark = drawing['mark']
             if drawing['what'] == 'box':
-                mark['label'] = [pos.x() - drawing['grab'][0], pos.y() - drawing['grab'][1]]
+                at = pos.toPoint()
+                mark['label'] = [at.x() - drawing['grab'][0], at.y() - drawing['grab'][1]]
                 self.update()
                 return True
             row, col = self._screen_to_image(pos.x(), pos.y())
@@ -3205,6 +3282,7 @@ class DicomPanel(QWidget):
             r  = vg._panel_at_global(gx, gy)
             if r is not None:
                 real = r
+        ann_pos = event.position() + QPointF(self.pos() - real.pos())
 
         # Ctrl+click ??toggle clicked panel + auto-include the currently active panel
         if (event.button() == Qt.MouseButton.LeftButton
@@ -3230,7 +3308,6 @@ class DicomPanel(QWidget):
 
         if (event.button() == Qt.MouseButton.LeftButton
                 and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier)):
-            ann_pos = QPoint(gx - real.x(), gy - real.y()) if real is not self else event.pos()
             if (real.is_outlining() or real._annotation_at(ann_pos)) and real._annotation_press(ann_pos):
                 if vg is not None and hasattr(vg, '_activate'):
                     vg._activate(real)
@@ -3239,12 +3316,11 @@ class DicomPanel(QWidget):
                 event.accept()
                 return
             if (event.modifiers() == Qt.KeyboardModifier.NoModifier
-                    and self._press_layer(real, ann_pos)):
+                    and self._press_layer(real, ann_pos.toPoint())):
                 event.accept()
                 return
 
         if event.button() == Qt.MouseButton.RightButton:
-            ann_pos = QPoint(gx - real.x(), gy - real.y()) if real is not self else event.pos()
             if real.is_outlining():
                 real.finish_outline()
                 event.accept()
@@ -3270,9 +3346,6 @@ class DicomPanel(QWidget):
                 vg._activate(real)
             if real is not self and vg is not None:
                 vg._activate(real)
-                ann_pos = QPoint(gx - real.x(), gy - real.y())
-            else:
-                ann_pos = event.pos()
             if real._annotation_press(ann_pos):
                 if real is not self and real._drawing is not None:
                     real.grabMouse()
@@ -3327,7 +3400,7 @@ class DicomPanel(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and (
                 self._layers is not None and self._layers.release(self, event.pos())
-                or self._annotation_release(event.pos()) or self._ann_press):
+                or self._annotation_release(event.position()) or self._ann_press):
             self._ann_press = False
             if QWidget.mouseGrabber() is self:
                 self.releaseMouse()
@@ -3339,7 +3412,7 @@ class DicomPanel(QWidget):
                 and event.button() == Qt.MouseButton.LeftButton
                 and not self._drag_moved
                 and self.series):
-            self._emit_cross_click(event.pos())
+            self._emit_cross_click(event.position())
         # Shift+?대┃(?쒕옒洹??놁쓬) ??洹몃９ sync ?좉? (Shift+?쒕옒洹몃뒗 ?대?吏 ?대룞)
         if (event.button() == Qt.MouseButton.LeftButton
                 and not self._drag_moved
@@ -3381,8 +3454,8 @@ class DicomPanel(QWidget):
                 self.mousePressEvent(event)
             return
         if (real is not None and event.modifiers() == Qt.KeyboardModifier.NoModifier
-                and not real._annotation_at(at := event.pos() + self.pos() - real.pos())
-                and self._press_layer(real, at)):
+                and not real._annotation_at(at := event.position() + QPointF(self.pos() - real.pos()))
+                and self._press_layer(real, at.toPoint())):
             return                          # taken hold of a second time, quickly
         win = self.window()
         if hasattr(win, '_toggle_panel_zoom'):
@@ -3769,7 +3842,7 @@ class DicomPanel(QWidget):
     def mouseMoveEvent(self, event):
         if (self._layers is not None and self._layers.move(
                 self, event.pos(), bool(event.buttons() & Qt.MouseButton.LeftButton))
-                or self._annotation_move(event.pos())):
+                or self._annotation_move(event.position())):
             event.accept()
             return
 
@@ -4155,6 +4228,7 @@ class ViewerGrid(QWidget):
         old_keys     = [p.keys for p in self.panels]
         old_tags     = self.panels[0].show_tags if self.panels else True
         old_ann_vis  = self.panels[0].show_annotations if self.panels else True
+        old_covered  = self.panels[0].covered if self.panels else None
         old_crosslnk = self.panels[0].cross_link if self.panels else False
         for p in self.panels:
             if self.sync_manager is not None:
@@ -4175,6 +4249,7 @@ class ViewerGrid(QWidget):
             p = DicomPanel(panel_id=i, parent=self)
             p.show_tags  = old_tags
             p.show_annotations = old_ann_vis
+            p.covered    = old_covered
             p.hiding     = self.hiding
             p.cross_link = old_crosslnk
             p.clicked.connect(self._on_clicked)
@@ -4494,18 +4569,23 @@ class ViewerGrid(QWidget):
         else:
             new_state = (True, True)
         for p in self.panels:
+            if new_state[1]:
+                p.covered = None                 # somebody asks for it
             p.set_overlay_visibility(*new_state)
 
     def hide_diagnosis(self, on):
         """A teaching case whose diagnosis is hidden in the library: do not show
         what the examination was called either, nor what was drawn on the images
-        until somebody asks for it (T)."""
+        until somebody asks for it (T).  Drawing on them does not ask for it: until
+        then only what was drawn since is shown."""
         if on != self.hiding:
-            self.hiding = on
+            self.hiding, covered = on, set() if on else None
             for p in self.panels:
-                p.hiding = on
+                p.hiding, p.covered = on, covered
                 p.show_annotations = not on
                 p._refresh_overlay_visibility()
+            # Those that Space brings back, too.
+            self._saved_multi = [(*saved[:9], not on, *saved[10:]) for saved in self._saved_multi]
 
     def tag_state(self):
         return self.panels[0].show_tags if self.panels else True
@@ -4513,7 +4593,7 @@ class ViewerGrid(QWidget):
     def overlay_state(self):
         if not self.panels:
             return True, True
-        return self.panels[0].show_tags, self.panels[0].show_annotations
+        return self.panels[0].show_tags, self.panels[0]._shows_all()
 
     # ?? Cross-reference ??????????????????????????????????????
     def set_cross_link(self, active):
@@ -4617,6 +4697,12 @@ class ViewerGrid(QWidget):
             box = ap.worth_copying(pix.devicePixelRatio())
             if box is not None:             # without the empty margins of the panel
                 pix = pix.copy(box.intersected(pix.rect()))
+            seen, pix = pix, QPixmap(pix.size())
+            pix.setDevicePixelRatio(seen.devicePixelRatio())
+            pix.fill(Qt.GlobalColor.black)  # as behind the panels, which let it through
+            painter = QPainter(pix)
+            painter.drawPixmap(0, 0, seen)
+            painter.end()
         finally:
             # 蹂듭썝
             ap._active = True
@@ -5292,7 +5378,7 @@ class _ViewerSession:
 
     def __init__(self):
         self.source      = None     # what is loaded: a path or the library's key; None = empty tab
-        self.files       = []
+        self.files       = []       # _as_they_are() when they were read
         self.title       = ''
         self.short_titles = ()          # for when the tabs do not fit, the shortest last
         self.tip         = ''
@@ -6188,8 +6274,8 @@ class DicomViewer(QMainWindow):
             for a in actions:
                 self._toolbar1.addAction(a)
             return [
-                ((self._toolbar1.widgetForAction(a).sizeHint().width() + 1)
-                 if self._toolbar1.widgetForAction(a) else 0)
+                0 if (w := self._toolbar1.widgetForAction(a)) is None else
+                (self._page_width(w) if a is self._page_action else w.sizeHint().width()) + 1
                 for a in actions
             ]
 
@@ -6291,6 +6377,7 @@ class DicomViewer(QMainWindow):
             w = tb.widgetForAction(self._page_action)
             if w is not None:
                 w.setStyleSheet("color:#aaa; background:transparent;")
+                w.setMinimumWidth(self._page_width(w))
                 break
 
     def resizeEvent(self, event):
@@ -6321,26 +6408,38 @@ class DicomViewer(QMainWindow):
         return max(1, len(self.viewer_grid.panels))
 
     def _update_page_label(self):
-        n = len(self._series_list)
-        text = "  Series  -  "
-        if n:
-            ps      = self._page_size()
-            page    = self._series_page
-            start   = page * ps + 1
-            end     = min(start + ps - 1, n)
-            total_pages = (n - 1) // ps + 1
-            text = f"  Series  {start}-{end} / {n}  (p{page+1}/{total_pages})  "
-        self._page_action.setText(text)
+        self._page_action.setText(self._page_text(self._series_page))
         self._fit_page_label()
 
+    def _pages(self):
+        return max(1, (len(self._series_list) - 1) // self._page_size() + 1)
+
+    def _page_text(self, page):
+        n = len(self._series_list)
+        if not n:
+            return "  Series  -  "
+        start = page * self._page_size() + 1
+        end = min(start + self._page_size() - 1, n)
+        return f"  Series  {start}-{end} / {n}  (p{page+1}/{self._pages()})  "
+
+    def _page_width(self, button):
+        """How wide the button with the page is for any page of this study, whichever it is at:
+        the arrow next to it stays where it is."""
+        button.ensurePolished()                 # a new one does not know its font yet
+
+        def width(text, metrics=button.fontMetrics()):       # as the button works it out
+            return metrics.size(Qt.TextFlag.TextShowMnemonic.value, text.strip()).width()
+        return (button.sizeHint().width() - width(self._page_action.text())
+                + max(width(self._page_text(page)) for page in range(self._pages())))
+
     def _fit_page_label(self):
-        """The rows of the toolbar go by the widths of the buttons.  This one is as wide as
-        its text: laid out for a shorter one, the last button of its row would be hidden."""
+        """The rows of the toolbar go by the widths of the buttons.  Laid out for a narrower
+        one, the last button of its row would be hidden."""
         button = next(filter(None, (tb.widgetForAction(self._page_action)
                                     for tb in self._dynamic_toolbars)), None)
         if self._tb_widths_stale or button is None:
             return                          # they are measured anyway
-        i, width = self._all_tb_actions.index(self._page_action), button.sizeHint().width() + 1
+        i, width = self._all_tb_actions.index(self._page_action), self._page_width(button) + 1
         if width == self._tb_widths[i]:
             return
         if self._tb_font_applied == self._toolbar_params()['font_px']:
@@ -6447,8 +6546,9 @@ class DicomViewer(QMainWindow):
 
     def _load_into_tab(self, candidates, cache_key, source):
         total = len(candidates)
+        files = _as_they_are(candidates)                    # before their headers are read
         open_tab = self._session_by_source(source)
-        if open_tab is not None and open_tab.files == candidates:
+        if open_tab is not None and open_tab.files == files:
             # Already open and unchanged: show its tab as the user left it.
             self._activate_session(open_tab)
             self._show_library(False)
@@ -6468,17 +6568,17 @@ class DicomViewer(QMainWindow):
 
         if cache_key and cache_key in _header_cache:
             cached_files, cached_headers = _header_cache[cache_key]
-            if cached_files == candidates:
+            if cached_files == files:
                 file_headers = list(cached_headers)
                 cache_hit    = True
                 _header_cache.move_to_end(cache_key)
             else:
-                del _header_cache[cache_key]   # other files, or they were moved
+                del _header_cache[cache_key]   # other files, moved or written over
 
         if not file_headers:
             file_headers = self._scan_headers(candidates)
             if cache_key and file_headers:
-                _header_cache[cache_key] = (candidates, list(file_headers))
+                _header_cache[cache_key] = (files, list(file_headers))
                 while len(_header_cache) > _HEADER_CACHE_MAX:
                     _header_cache.popitem(last=False)
 
@@ -6499,7 +6599,8 @@ class DicomViewer(QMainWindow):
         if session is None:
             self._progress_hide()
             return False
-        session.source, session.files, session.study = source, candidates, None
+        session.source, session.files, session.study = source, files, None
+        session.grid._saved_multi = []      # Space would bring back what the tab had before, with those headers
         session.grid.hide_diagnosis(self._hides_diagnosis(source))
         self._activate_session(session)
         self._show_library(False)
@@ -6862,7 +6963,8 @@ class DicomViewer(QMainWindow):
 
     def _on_hiding_changed(self):
         for session in self._sessions:
-            session.grid.hide_diagnosis(self._hides_diagnosis(session.source))
+            source, hides = session.source, self._hides_diagnosis(session.source)
+            session.grid.hide_diagnosis(hides or session.grid.hiding and self.library_page.left_hidden(source))
             self._name_session(session)
 
     def _close_sources(self, sources, reading):
@@ -7244,7 +7346,9 @@ class DicomViewer(QMainWindow):
     def _clear_annotations(self, images):
         """Those on these images, key images stay what they are."""
         keys = dict.fromkeys(self.marks.key(image) for image in images)
-        found = [m for key in keys if key for m in self.marks.on(key) if m['type'] != 'key']
+        covered = self.viewer_grid.panels[0].covered
+        found = [m for key in keys if key for m in self.marks.on(key) if m['type'] != 'key'
+                 and (covered is None or m['id'] in covered)]          # not what a hidden diagnosis hides
         if len(found) > 1 and QMessageBox.question(
                 self, tr('mark_clear_title'), tr('mark_clear_ask').format(n=len(found)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,

@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 import pydicom
 from datetime import date, timedelta
@@ -30,7 +31,7 @@ except ImportError:
     HAVE_QT = False
 import hv_collection as hvc                         # noqa: E402
 from hv_library import Library                      # noqa: E402
-from make_dicom import write_file, write_study      # noqa: E402
+from make_dicom import numbers_again, write_file, write_study      # noqa: E402
 from qt_cleanup import close_page                   # noqa: E402
 from qt_wait import Waits, at_once, show_now        # noqa: E402
 
@@ -186,8 +187,9 @@ class LibraryFieldsTests(unittest.TestCase):
     def test_gone_with_the_collection(self):
         self.lib.set_fields(self.rid, [self.kim], {'title': 'A'})
         self.lib.remove_root(self.rid)
+        numbers_again(self.lib)
         again = self.lib.create_collection('Other', self.home)
-        self.assertEqual(again, self.rid)                                        # the id is used again
+        self.assertEqual(again, self.rid)
         self.fill(self.lib, again)
         self.assertEqual(self.fields(self.lib, again, self.kim), {})
         self.lib.set_fields(again, [self.kim], {'title': 'A'})
@@ -646,6 +648,35 @@ class FieldsPageTests(Waits, unittest.TestCase):
         self.assertEqual(studies[self.uids[2]]['fields'], {'diagnosis': 'FNH'})
         self.assertEqual(studies[self.uids[0]]['fields']['title'], 'Liver mass S8')
 
+    def test_what_is_typed_is_not_stored_late(self):
+        """A second or two after the last key: the program can end in some other way than by
+        closing it.  Then it has to be in the library, and in the folder of the collection."""
+        rid = self.make('teaching')
+        self.select(self.uids[0])
+        path = os.path.join(self.lib.root_path(rid), 'collection.json')
+
+        def written():
+            with open(path, encoding='utf-8') as f:
+                return json.load(f)['studies'][self.uids[0]]
+
+        def one():
+            return next(s for s in self.lib.studies() if s['study_uid'] == self.uids[0])
+        for what, typed, stored, in_folder in (
+                ('a field', lambda: QTest.keyClicks(self.form.editors['title'], 'Mass'),
+                 lambda: self.stored(rid, self.uids[0]).get('title') == 'Mass',
+                 lambda: written().get('fields', {}).get('title') == 'Mass'),
+                ('the memo', lambda: QTest.keyClicks(self.page.memo, 'S8'), lambda: one()['comment'] == 'S8',
+                 lambda: written().get('memo') == 'S8'),
+                ('tags', lambda: (QTest.keyClicks(self.page.tags, 'HCC'), QTest.keyClick(self.page.tags, Qt.Key.Key_Return)),
+                 lambda: one()['tags'] == 'HCC', lambda: written().get('tags') == ['HCC'])):
+            with self.subTest(what):
+                start = time.monotonic()
+                typed()
+                self.pump_until(stored, 5)
+                self.assertLess(time.monotonic() - start, 1.7)              # (0.7 s)
+                self.pump_until(in_folder, 5)
+                self.assertLess(time.monotonic() - start, 3.4)              # (and 1.2 s)
+
     def test_tried_again_when_storing_failed(self):
         rid = self.make('teaching')
         self.select(self.uids[0])
@@ -882,6 +913,90 @@ class FieldsPageTests(Waits, unittest.TestCase):
         self.pump(0.12)
         self.assertEqual((seen(), self.columns()), (secret, columns))
         self.assertFalse(page.hides_diagnosis(f'study:x@{rid}'))
+
+    def test_hidden_in_a_folder_of_the_collection_as_well(self):
+        """A saved filter, or a folder that was taken for a collection, can lead there."""
+        rid, page = self.make('teaching'), self.page
+        ahn = self.uids[0]
+        self.lib.set_fields(rid, [ahn], {'diagnosis': 'aDiagnosis', 'history': 'aHistory'})
+        self.lib.set_comment(ahn, 'aMemo')
+        page.reload()
+        inside = os.path.basename(os.path.dirname(self.lib.study_files(ahn, rid)[0]).rsplit(os.sep, 1)[0])
+        view = ('dir', rid, inside)
+        page._show_view(view)
+        page.reload()
+        self.pump(0.1)
+        self.assertEqual((page._view, page.proxy.rowCount()), (view, 1))
+        self.select(ahn)
+        secret = ('aDiagnosis', 'aMemo', 'Test study')
+        self.assertTrue(all(x in self.visible_text() for x in secret))
+        page.hide_diagnoses(True)
+        self.assertEqual(page._view, view)
+        self.assertEqual([x for x in secret if x in self.visible_text()], [])
+        self.assertIn('aHistory', self.visible_text())
+        found = lambda text: page._count({'view': view, 'text': text, 'days': None, 'mods': set()},   # noqa: E731
+                                         date.today())
+        self.assertEqual((found('adiagnosis'), found('ahistory')), (0, 1))
+        # It is the collection in all other ways, too.
+        with mock.patch.object(QMenu, 'exec') as menu, mock.patch.object(QMessageBox, 'question') as asked:
+            menu.side_effect = lambda *_a: None
+            _targets, out = page._collection_actions(QMenu(page))
+            self.assertTrue(out is not None and out.isEnabled())
+            page.take_out_dialog(page._viewed_collection(), [ahn])
+            asked.assert_called_once()
+
+    def test_what_is_taken_from_a_hidden_collection_are_its_own_copies(self):
+        """Copied or exported it is what was looked at, and not the original in another folder:
+        if the copies are not there, nothing."""
+        rid, page, said = self.make('teaching'), self.page, []
+        other, _ = page.new_collection('other', self.home)
+        page.message.connect(said.append)
+        folder = next(r['id'] for r in self.lib.roots() if r['kind'] == 'folder')
+        ahn, baek, _cho = self.uids
+        gone, cases = page._tr('lib_msg_gone'), self.lib.root_path(rid)
+        offline = lambda *names: page._tr('lib_msg_offline').format(name=', '.join(names))          # noqa: E731
+        self.show(rid)
+
+        def taken(source=None):
+            """-> (from where they would be copied, from where exported), and what is said"""
+            said.clear()
+            with mock.patch.object(page.copier, 'enqueue') as copy, \
+                    mock.patch.object(ui._ExportDialog, 'exec', lambda dlg: exported.extend(dlg._plans)):
+                exported = []
+                page.add_to_collection([ahn, baek], other, source)
+                plans = copy.call_args[0][1] if copy.called else []
+                page.export_studies_dialog([ahn, baek], source)
+            return [p['from'][1] for p in plans], [p['source'] for p in exported], set(said)
+        both, original = [rid, rid], [folder, folder]
+        self.assertEqual(taken(), (both, both, set()))
+        page.hide_diagnoses(True)
+        self.assertEqual(taken(), (both, both, set()))
+        # One series, from the thumbnail: for a moment it can still be that of the view before.
+        self.select(ahn)
+        page._series_sig = (ahn, folder, *page._series_sig[2:])
+        with mock.patch.object(QMenu, 'exec', lambda menu, _at: menu.actions()[1]), \
+                mock.patch.object(page, 'export_studies_dialog') as export:
+            page._series_menu(page.series.visualItemRect(page.series.item(0)).center())
+        self.assertEqual(export.call_args[0][:2], ([ahn], rid))
+        # One of them is not there any more.
+        os.rename(cases, os.path.join(self.tmp, 'aside'))
+        shutil.copytree(os.path.join(self.tmp, 'aside'), cases)
+        shutil.rmtree(os.path.dirname(os.path.dirname(self.lib.study_files(ahn, rid)[0])))
+        self.lib.scan_root(rid)
+        page.reload()
+        self.assertEqual(taken(), ([rid], [rid], {gone}))
+        # Taken from the folder of the originals, by its own menu, it is from there.
+        self.assertEqual(taken(folder), (original, original, set()))
+        # The drive of the collection is away.
+        os.rename(cases, cases + '-away')
+        self.assertEqual(taken(), ([], [], {offline('teaching')}))
+        self.assertEqual(taken(folder), (original, original, set()))
+        # Nothing is hidden: they are where they are, as before.
+        page.hide_diagnoses(False)
+        self.assertEqual(taken(), (original, original, set()))
+        os.rename(self.data, self.data + '-away')
+        self.assertEqual(taken()[:2], ([], []))
+        self.assertEqual({x for s in said for x in ('reading', 'teaching') if x in s}, {'reading', 'teaching'})
 
     def test_the_keyboard_is_not_left_in_another_field(self):
         """When the field that is typed in gets hidden, the list takes over."""

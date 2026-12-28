@@ -249,6 +249,21 @@ class ScreenTests(Waits, unittest.TestCase):
         got = self.copied()
         self.assertEqual(got.size(), (QSizeF(panel.size()) * ratio).toSize())        # (as Qt rounds, not Python)
 
+    def test_a_copy_is_black_where_the_panel_is(self):
+        """The panels let what is behind them through.  In a copy that was nothing at all, which
+        is white on a slide."""
+        panel = self.lines(500, 500)
+        panel.toggle_tags(True)                             # the text keeps the outside in the copy
+        panel.zoom = 0.5
+        panel._make_display()
+        img = self.copied().toImage().convertToFormat(QImage.Format.Format_ARGB32)
+        self.assertGreater(img.width(), panel._disp_pix.width() * 1.5)
+        outside = [img.pixelColor(img.width() // 2, y) for y in (1, img.height() - 2)]
+        self.assertEqual([c.getRgb() for c in outside], [(0, 0, 0, 255)] * 2)
+        data = np.frombuffer(img.constBits().asstring(img.sizeInBytes()), np.uint8).reshape(img.height(), -1, 4)
+        self.assertEqual(data[:, :img.width(), 3].min(), 255)
+        self.assertGreater(data[:, :, :3].max(), 100)       # and all else is there
+
     def test_the_cross_is_at_the_same_place_of_the_image(self):
         panel = self.lines()
         panel._crosshair = (300.0, 800.0)                       # row, column

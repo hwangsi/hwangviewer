@@ -20,7 +20,7 @@ import hv_collection as hvc                         # noqa: E402
 import hv_library                                   # noqa: E402
 import hv_marks as hvm                              # noqa: E402
 from hv_library import Library                      # noqa: E402
-from make_dicom import write_file, write_study, write_twins      # noqa: E402
+from make_dicom import numbers_again, write_file, write_study, write_twins      # noqa: E402
 
 
 def tree(folder):
@@ -545,14 +545,16 @@ class ManifestTests(CollectionCase):
 
         def another(lib):
             lib.wipe()
+            numbers_again(lib)
             cid = lib.create_collection('another', tempfile.mkdtemp(dir=self.tmp))
-            self.assertEqual(cid, 1)                            # the number is used again
+            self.assertEqual(cid, 1)
             self.copy(cid, lee, self.folder(os.path.join(self.tmp, 'lee'), lib), lib)
             lib.set_comment(lee, 'of another')
             lib.set_status([self.kim], 2)
 
         def again(lib):
             lib.wipe()
+            numbers_again(lib)
             time.sleep(0.02)                    # (the clock of Windows moves on every 16 ms)
             self.assertEqual(lib.adopt_collection(self.path)[0], 1)
 
@@ -612,6 +614,7 @@ class ManifestTests(CollectionCase):
 
         def slowly(folder):
             window.wipe()
+            numbers_again(window)
             self.assertEqual(window.create_collection('another', tempfile.mkdtemp(dir=self.tmp)), 1)
             return load(folder)
         with mock.patch.object(hvc, 'load_manifest', slowly):

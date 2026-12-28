@@ -201,6 +201,13 @@ def write_study(folder, *, series=((1, 'Axial', 4),), ext='.dcm', study_uid=None
     return study_uid, series_uids
 
 
+def numbers_again(library):
+    """The next folder gets the number of one that is gone, as from versions before 4.9.5: a
+    window of one can have the same library open."""
+    with library._conn() as conn:
+        conn.execute("DELETE FROM meta WHERE key='last_root'")
+
+
 def write_twins(one, two, same=('series', 'sop'), n=3):
     """Two patients whose files have the same UIDs but for the study's, as some
     programs that de-identify leave them -> (their study UIDs, the series UID).

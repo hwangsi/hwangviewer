@@ -160,7 +160,7 @@ class Copying(Case):
             self.assertEqual((res['new'], res.get('carried'), res.get('marks')), (0, None, None) if erased else (2, 1, 1))
         left = {table: window._conn().execute(f"SELECT * FROM {table}").fetchall()
                 for table in ('root', 'study_fields', 'mark', 'anon_mark', 'meta')}
-        self.assertEqual(left, {**dict.fromkeys(left, []), 'meta': [('schema_version', '3')]})
+        self.assertEqual(left, {**dict.fromkeys(left, []), 'meta': [('schema_version', '3'), ('last_root', str(col))]})
 
     def test_dates_removed(self):
         a = self.study('a')
