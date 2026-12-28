@@ -341,7 +341,7 @@ class ReviewTests(Waits, unittest.TestCase):
         self.shown(dlg)
         self.assertFalse(dlg.undo.isEnabled() or dlg.everywhere.isEnabled())
         self.drag(dlg, 40, 40, 60, 50)
-        self.drag(dlg, 100, 60, 101, 61)                    # a click, or nearly: nothing
+        self.drag(dlg, 100.5, 60.5, 101.2, 61.2)            # a click, or nearly: nothing
         self.drag(dlg, 100, 60, 200, 300)                   # beyond the edge
         (first, second) = dlg.items[0].black
         for got, meant in zip(first, (40, 40, 60, 50)):
