@@ -2239,7 +2239,9 @@ class DicomPanel(QWidget):
     _PREFETCH_PLAYING = 8
 
     def _reset_pixel_cache(self):
-        """Drop cached pixels and pending prefetches (call when self.series changes)."""
+        """Drop cached pixels and pending prefetches (call when self.series changes), and the
+        text that was made of the headers: they can be the same ones with other values."""
+        self._corners = self._bottom_text = None, None
         for fut in self._prefetch.values():
             fut.cancel()
         self._prefetch = {}
@@ -2466,17 +2468,22 @@ class DicomPanel(QWidget):
         return QRect((self.width() - w) // 2 + self._paint_offset_x,
                      (self.height() - h) // 2 + self._paint_offset_y, w, h)
 
-    def worth_copying(self):
-        """QRect of what is not an empty margin of the panel, or None.  The text in the corners
-        and what is written beside an annotation can be anywhere in the letterbox.  Without them
-        it is the image, which does not fill that when it was made smaller or moved."""
+    def worth_copying(self, k):
+        """QRect of what is not an empty margin in a picture of the panel, or None; k: its pixels
+        for each unit of the panel.  The text in the corners and what is written beside an
+        annotation can be anywhere in the letterbox.  Without them it is the image, which does
+        not fill that when it was made smaller or moved."""
+        def pixels(rect):                   # as _in_pixels() has them: where they are drawn
+            return QRect(round(rect.x() * k), round(rect.y() * k), round(rect.width() * k), round(rect.height() * k))
         box = self.letterbox()
-        if box is None or self.show_tags or self.annotations() or (self.show_annotations and self._layers):
-            return box
+        if box is None:
+            return None
+        if self.show_tags or self.annotations() or (self.show_annotations and self._layers):
+            return pixels(box)
         w, h = self._disp_size.width(), self._disp_size.height()
-        image = QRect((self.width() - w) // 2 + self._paint_offset_x + self._pan_offset_x,
-                      (self.height() - h) // 2 + self._paint_offset_y + self._pan_offset_y, w, h)
-        return image.intersected(box) if image.intersects(box) else box
+        image = pixels(QRect((self.width() - w) // 2 + self._paint_offset_x + self._pan_offset_x,
+                             (self.height() - h) // 2 + self._paint_offset_y + self._pan_offset_y, w, h))
+        return image.intersected(pixels(box)) if image.intersects(pixels(box)) else pixels(box)
 
     _DRAWN_MAX = 4096 * 4096        # pixels; an image that is enlarged a lot gets by with fewer than the screen has
 
@@ -4607,11 +4614,9 @@ class ViewerGrid(QWidget):
         QApplication.processEvents()
         try:
             pix = ap.grab()
-            box = ap.worth_copying()
+            box = ap.worth_copying(pix.devicePixelRatio())
             if box is not None:             # without the empty margins of the panel
-                k = pix.devicePixelRatio()
-                pix = pix.copy(QRect(round(box.x() * k), round(box.y() * k), round(box.width() * k),
-                                     round(box.height() * k)).intersected(pix.rect()))
+                pix = pix.copy(box.intersected(pix.rect()))
         finally:
             # 蹂듭썝
             ap._active = True
@@ -4684,7 +4689,7 @@ class _AreaSelector(QWidget):
 
     def eventFilter(self, obj, event):
         # On another monitor, say: this would cover a part of the panels, for good.
-        if obj is self.target and event.type() == QEvent.Type.Resize:
+        if obj is self.target and event.type() in (QEvent.Type.Resize, _RATIO_CHANGE):
             self._cancel.start()
         return False
 

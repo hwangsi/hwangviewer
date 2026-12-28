@@ -101,7 +101,9 @@ class ClipTests(Waits, unittest.TestCase):
 
     def text(self, panel):
         ds = panel._get_ds()
-        return dv.build_overlay(ds, *panel._virtual_idx_total())[2]
+        text = dv.build_overlay(ds, *panel._virtual_idx_total())
+        self.assertEqual(panel._corner_text(ds), text)          # what is on the screen is made once for a frame
+        return text[2]
 
     # ── colour ──
     def test_colours_on_the_screen_in_copies_and_in_the_thumbnail(self):

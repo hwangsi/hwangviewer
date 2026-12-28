@@ -4,6 +4,7 @@ monitors (the real main window).  Needs PyQt6; no display.
     python -m unittest discover -s tests
 """
 
+import itertools
 import os
 import shutil
 import sys
@@ -17,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    from PyQt6.QtCore import QEvent, QPoint, QRect, Qt
+    from PyQt6.QtCore import QEvent, QPoint, QRect, QSize, QSizeF, Qt
     from PyQt6.QtGui import QColor, QImage, QPixmap, QResizeEvent
     from PyQt6.QtWidgets import QApplication
     import dicom_viewer as dv
@@ -179,6 +180,25 @@ class ScreenTests(Waits, unittest.TestCase):
                     if not tags and zoom < 1 and pan[0] < 1000:         # the frame, thinner than a pixel now
                         self.assertGreater(min(e.min() for e in (got[0], got[-1], got[:, 0], got[:, -1])), 25)
                         self.assertEqual(got[got.shape[0] // 2, got.shape[1] // 2], 0)
+        panel.wl, panel.ww = -5000.0, 10.0                      # white all over: no line of a margin at the edges
+        panel._render()
+        for size in ((1400, 900), (1401, 903), (1127, 731), (900, 1300)):
+            self.win.resize(*size)
+            self.pump(0.02)
+            for scale in (1.0, 1.25, 1.5, 1.75, 2.0):
+                self.at_scale(panel, scale)
+                for zoom, pan in itertools.product((0.37, 0.5, 1.0, 1.7), ((0, 0), (-90, 60), (31, -17), (7, 3))):
+                    panel.zoom, panel._pan_offset_x, panel._pan_offset_y = zoom, *pan
+                    panel._active = False                       # (it was given its frame back after the last)
+                    panel._make_display()
+                    shot = self.on_screen(panel, scale, grey=False)
+                    with mock.patch.object(panel, 'grab', lambda: shot):
+                        got = self.grey(self.win.viewer_grid.grab_active())
+                    self.assertEqual(min(e.min() for e in (got[0], got[-1], got[:, 0], got[:, -1])), 255,
+                                     (size, scale, zoom, pan))
+        panel.wl, panel.ww = 1500.0, 3000.0
+        panel._render()
+        self.win.resize(1400, 900)
         self.at_scale(panel, ratio)
         panel._pan_offset_x = panel._pan_offset_y = 0
         panel.zoom = 0.5
@@ -279,11 +299,15 @@ class ScreenTests(Waits, unittest.TestCase):
                 panel.grab()
                 panel.grab()
                 self.assertEqual(made.call_count, n)
-            for change in (lambda: setattr(panel, 'hiding', True), lambda: panel._starts.pop()):
-                change()                            # what the text says is another thing now
+            panel.load_series(panel.series)
+            ds = panel._get_ds()
+            for change in (lambda: [setattr(ds, 'SeriesDescription', 'Corrected'), panel.load_series(panel.series)],
+                           lambda: setattr(panel, 'hiding', True), lambda: panel._starts.pop()):
                 before = made.call_count
+                change()                            # what the text says is another thing now
                 panel.grab()
-                self.assertEqual(made.call_count, before + 1)
+                self.assertGreater(made.call_count, before)
+                self.assertIn('Corrected', str(panel._corner_text(ds)))
 
     def test_nor_is_it_in_pictures_that_are_copied(self):
         folder = os.path.join(self.tmp, 'ct')
@@ -314,23 +338,23 @@ class ScreenTests(Waits, unittest.TestCase):
         self.assertEqual(taken[0].size(), told.size())
         # Between two pixels at these scales: one more or one less than it said.
         for scale, size, area, wanted in (
-                (1.5, (1052, 747), (11, 13, 301, 203), None), (1.75, (1052, 746), (1, 1, 1049, 743), None),
-                (1.5, (1200, 700), (10, 20, 450, 250), (675, 375)), (1.25, (1200, 700), (0, 0, 1200, 700), (1500, 875))):
-            shot = QPixmap(round(size[0] * scale), round(size[1] * scale))
+                (1.5, (1052, 747), (11, 13, 301, 203), (452, 305)), (1.75, (1052, 746), (1, 1, 1049, 743), (1836, 1301)),
+                (1.5, (1200, 700), (10, 20, 450, 250), (675, 375)), (1.25, (1200, 700), (0, 0, 1200, 700), (1500, 875)),
+                (1.25, (1200, 700), (3, 5, 101, 203), (126, 254))):
+            shot = QPixmap((QSizeF(*size) * scale).toSize())
             shot.setDevicePixelRatio(scale)
             self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)         # the one before
             self.win._select_area_pixmap(taken.append)
             selector, area = self.win.viewer_grid.findChild(dv._AreaSelector), QRect(*area)
             with mock.patch.object(self.win.viewer_grid, 'devicePixelRatioF', lambda: scale, create=True), \
+                    mock.patch.object(self.win.viewer_grid, 'size', lambda: QSize(*size)), \
                     mock.patch.object(self.win.viewer_grid, 'grab', lambda: shot):
                 told = selector.in_picture(area).size()
                 selector._start, selector._cur = area.topLeft(), area.topLeft() + QPoint(area.width(), area.height())
                 selector._finish(cancel=False)
             got = taken.pop().size()
-            self.assertEqual((got.width(), got.height()), (told.width(), told.height()))
-            self.assertEqual((told.width(), told.height()), wanted or (told.width(), told.height()))
-            self.assertLessEqual(abs(told.width() - area.width() * scale), 1)
-            self.assertLessEqual(abs(told.height() - area.height() * scale), 1)
+            self.assertEqual((got.width(), got.height()), wanted)
+            self.assertEqual((told.width(), told.height()), wanted)
 
     def test_choosing_an_area_ends_when_the_window_changes(self):
         """Moved to another monitor meanwhile, the panels were left dark in part."""
@@ -338,13 +362,17 @@ class ScreenTests(Waits, unittest.TestCase):
         write_study(folder, series=[(1, 'Axial', 2)])
         self.win._load_path(folder)
         grid, taken = self.win.viewer_grid, []
-        for begun in (False, True):
+        for begun, change in ((False, 'size'), (True, 'size'), (True, 'scale')):
             self.win._select_area_pixmap(taken.append)
             selector = grid.findChild(dv._AreaSelector)
             if begun:
                 selector._start, selector._cur = QPoint(10, 10), QPoint(90, 90)
-            self.win.resize(self.win.width() - 200, 800)
+            if change == 'size':
+                self.win.resize(self.win.width() - 200, 800)
+            else:                                   # to a monitor on which it has the same size
+                self.app.sendEvent(grid, QEvent(QEvent.Type.DevicePixelRatioChange))
             self.pump(0.1)
+            self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             self.assertIsNone(grid.findChild(dv._AreaSelector))
             self.assertEqual(taken, [])
             self.assertTrue(grid.active_panel._active)

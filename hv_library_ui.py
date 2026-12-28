@@ -3576,7 +3576,8 @@ class LibraryPage(QWidget):
         self.series.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.series.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.series.itemDoubleClicked.connect(
-            lambda it: self.open_study(self._series_sig[0], it.data(Qt.ItemDataRole.UserRole) or ''))
+            lambda it: self.open_study(self._series_sig[0], it.data(Qt.ItemDataRole.UserRole) or '',
+                                       self._series_sig[1]))
         self.series.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.series.customContextMenuRequested.connect(self._series_menu)
         self._blank = QPixmap(THUMB_PX, THUMB_PX)
@@ -4789,15 +4790,18 @@ class LibraryPage(QWidget):
         if uid is not None:
             self.open_study(uid, series_uid)
 
-    def open_study(self, study_uid, series_uid=''):
-        """This one, whatever is chosen in the list by now."""
+    def open_study(self, study_uid, series_uid='', root_id=None):
+        """This one, whatever is chosen in the list by now.  root_id: the folder that what was
+        clicked belongs to, and only from there: another may not hide the diagnosis."""
         self._flush_edits()
         n = self.model.row_of(study_uid)
         if n >= 0:
-            self._open_row(self.model.rows[n], series_uid)
+            self._open_row(self.model.rows[n], series_uid, root_id)
 
-    def _open_row(self, row, series_uid=''):
+    def _open_row(self, row, series_uid='', root_id=None):
         """-> False if the user has to wait before any study can be opened."""
+        if root_id is not None:
+            row = {**row, 'locations': [x for x in row['locations'] if x[0] == root_id]}
         prefer = self._view[1] if self._view[0] in ('root', 'dir') else None
         uid, paths = row['study_uid'], []
         while not paths and row['locations']:         # on, if none of the files there were its own
@@ -4814,7 +4818,7 @@ class LibraryPage(QWidget):
             paths = self._library.study_files(uid, rid)
             row = {**row, 'locations': [x for x in row['locations'] if x[0] != rid]}
         if not paths:
-            self._still_here([uid])
+            self._still_here([uid], root_id)
             return
         self._library.mark_opened(uid)
         if row['status'] == STATUS_UNREAD:
@@ -5017,7 +5021,7 @@ class LibraryPage(QWidget):
         a_export = menu.addAction(self._tr('lib_ex_series'))
         chosen = menu.exec(self.series.viewport().mapToGlobal(pos))
         if chosen is a_open:
-            self.open_study(study, series)
+            self.open_study(study, series, rid)
         elif chosen is a_export:
             self.export_studies_dialog([study], rid, series)
 

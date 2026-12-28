@@ -22,7 +22,7 @@ try:
     from PyQt6.QtCore import QEvent, QPointF, Qt
     from PyQt6.QtGui import QMouseEvent
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QApplication, QMessageBox
+    from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
     import dicom_viewer as dv
     HAVE_QT = True
 except ImportError:
@@ -465,6 +465,67 @@ class ViewerTabTests(Waits, unittest.TestCase):
         page.hide_diagnoses(True)
         self.assertFalse(named(case) or 'Test study' in overlay(case))
         self.assertTrue(named(folder) and 'Test study' in overlay(folder))
+
+    def test_a_thumbnail_opens_from_the_folder_it_is_of(self):
+        """A teaching case that is in its original folder as well.  Just after another view was
+        chosen the thumbnails are still those of the case, whose diagnosis is hidden."""
+        page = self.win.library_page
+        page.add_folders([self.data])
+        self.wait_idle()
+        home = os.path.join(self.tmp, 'home')
+        rid, _ = page.new_collection('Cases', home, purpose='teaching')
+        page.add_to_collection([self.uid_a], rid)
+        end = time.time() + 20
+        while page.copier.busy() and time.time() < end:
+            self.pump(0.02)
+        self.wait_idle()
+        page._library.set_setting('hide_diagnoses', '1')
+        folder = next(r for r in page._roots if r != rid)
+
+        def row(uid):
+            return page.proxy.mapFromSource(page.model.index(page.model.row_of(uid), 0)).row()
+        for how in ('double click', 'menu', 'no longer there', 'taken out'):
+            for seen, other in ((rid, ('quick', 'all')), (folder, ('root', rid))):
+                if seen != rid and how in ('no longer there', 'taken out'):
+                    continue
+                with self.subTest(how, seen=seen):
+                    self.win._close_all_sessions()
+                    self.win._show_library(True)
+                    page._show_view(('root', seen))
+                    page.reload()
+                    page.table.selectRow(row(self.uid_a))
+                    self.pump(0.2)
+                    self.assertEqual(page._series_sig[:2], (self.uid_a, seen))
+                    item = page.series.item(0)
+                    page._show_view(other)
+                    page.table.selectRow(row(self.uid_b) if other[0] == 'quick' else 0)
+                    self.assertEqual(page._series_sig[:2], (self.uid_a, seen))              # for another 70 ms
+                    before, said = self.win._session, []
+                    page.message.connect(said.append)
+                    gone = mock.patch.object(page._library, 'root_online', lambda r: r != rid) \
+                        if how == 'no longer there' else \
+                        mock.patch.dict(page.model.rows[page.model.row_of(self.uid_a)], locations=[(folder, 12)]) \
+                        if how == 'taken out' else mock.patch.dict({})
+                    with gone:
+                        if how == 'menu':
+                            with mock.patch.object(QMenu, 'exec', lambda menu, _at: menu.actions()[0]):
+                                page._series_menu(page.series.visualItemRect(item).center())
+                        else:
+                            page.series.itemDoubleClicked.emit(item)
+                    page.message.disconnect(said.append)
+                    if how in ('no longer there', 'taken out'):         # and not from the other folder
+                        self.assertTrue(self.on_library())
+                        self.assertTrue(self.win._session is before and before.source is None)
+                        self.assertEqual(said, [dv.tr('lib_msg_offline').format(name='Cases')
+                                                if how == 'no longer there' else dv.tr('lib_msg_regrouped')])
+                        continue
+                    now = self.win._session
+                    self.assertEqual(now.source, f'study:{self.uid_a}@{seen}')
+                    self.assertEqual(now.grid.hiding, seen == rid)
+                    self.assertEqual('Test study' in now.tip, seen != rid)
+                    inside = [os.path.realpath(path).startswith(os.path.realpath(home) + os.sep)
+                              for panel in now.grid.panels for path, _ds in panel.series]
+                    self.assertEqual(set(inside), {seen == rid})
 
     def test_what_the_overlay_leaves_out(self):
         ds = pydicom.Dataset()
