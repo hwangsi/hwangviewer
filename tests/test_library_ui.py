@@ -1043,6 +1043,85 @@ class LibraryPageTests(Waits, unittest.TestCase):
         self.wait()
         self.assertEqual(sum(r['n_images'] for r in self.page.model.rows), 13 + 120)
 
+    def mouse(self, kind, uid, dx=0, modifiers=None):
+        """An event of the left button on a study in the list."""
+        table, none = self.page.table, Qt.MouseButton.NoButton
+        src = self.page.model.index(self.page.model.row_of(uid), hv_library_ui.C_PATIENT)
+        at = QPointF(table.visualRect(self.page.proxy.mapFromSource(src)).center() + QPoint(dx, 0))
+        kind, left = getattr(QEvent.Type, kind), Qt.MouseButton.LeftButton
+        QApplication.sendEvent(table.viewport(), QMouseEvent(
+            kind, at, QPointF(table.viewport().mapToGlobal(at.toPoint())),
+            none if kind == QEvent.Type.MouseMove else left,
+            none if kind == QEvent.Type.MouseButtonRelease else left,
+            modifiers or Qt.KeyboardModifier.NoModifier))
+
+    def test_a_double_click_opens_and_a_drag_after_a_click_does_not(self):
+        dragged, table = [], self.page.table
+
+        class Drag(hv_library_ui.QDrag):
+            def exec(self, *_actions):
+                dragged.append(self.mimeData().data(hv_library_ui._STUDIES_MIME).data().decode())
+                return Qt.DropAction.CopyAction
+        with mock.patch.object(hv_library_ui, 'QDrag', Drag):
+            for uid in (self.kim, self.lee):
+                self.opened.clear()
+                self.mouse('MouseButtonPress', uid)
+                self.mouse('MouseButtonRelease', uid)
+                self.mouse('MouseButtonDblClick', uid)
+                self.mouse('MouseMove', uid, 2)                             # a hand is not that steady
+                self.assertEqual(self.opened, [])
+                self.mouse('MouseButtonRelease', uid, 2)
+                self.assertEqual([cache_key.split('@')[0] for _p, cache_key, _s in self.opened], [f'study:{uid}'])
+                self.assertEqual([r['study_uid'] for r in self.page._selected_rows()], [uid])
+            self.assertEqual(dragged, [])
+            self.mouse('MouseButtonPress', self.lee)                        # one more click opens nothing
+            self.mouse('MouseButtonRelease', self.lee)
+            self.assertEqual(len(self.opened), 1)
+
+            # Chosen with a click, and taken to a collection at once.
+            self.opened.clear()
+            self.mouse('MouseButtonPress', self.old)
+            self.mouse('MouseButtonRelease', self.old)
+            self.mouse('MouseButtonDblClick', self.old)
+            for dx in (4, 9, 20, 40):
+                self.mouse('MouseMove', self.old, dx)
+            self.assertEqual(dragged, [self.old])
+            self.mouse('MouseButtonRelease', self.old, 40)                  # (Windows keeps this one)
+            self.assertEqual(self.opened, [])
+
+            # The second press on another study, as when the mouse is moving.
+            self.mouse('MouseButtonPress', self.kim)
+            self.mouse('MouseButtonRelease', self.kim)
+            self.mouse('MouseButtonDblClick', self.lee)
+            self.mouse('MouseButtonRelease', self.lee)
+            self.assertEqual(self.opened, [])
+            self.assertEqual([r['study_uid'] for r in self.page._selected_rows()], [self.lee])
+        self.assertEqual(table.state(), table.State.NoState)
+
+    def test_a_scan_does_not_come_between_two_clicks(self):
+        """On a list that was renewed after the first press, the second is a first one."""
+        self.pump(0.6)
+        rows = self.page.model.rows
+        with mock.patch.object(QApplication, 'doubleClickInterval', lambda: 200):
+            self.mouse('MouseButtonPress', self.kim)
+            self.mouse('MouseButtonRelease', self.kim)
+            self.page.scanner.changed.emit()
+            self.page._on_root_done(1, {})
+            self.page._on_scan_idle()
+            self.assertTrue(self.page.model.rows is rows)
+            self.mouse('MouseButtonDblClick', self.kim)
+            with mock.patch.object(QApplication, 'mouseButtons', lambda: Qt.MouseButton.LeftButton):
+                self.pump(0.4)                                              # held down for long
+                self.assertTrue(self.page.model.rows is rows)
+            self.mouse('MouseButtonRelease', self.kim)
+            self.assertEqual(len(self.opened), 1)
+            self.pump_until(lambda: self.page.model.rows is not rows, 2)
+        # What the user does shows at once, and so does a scan while nothing is pressed.
+        for renew in (self.page.reload, self.page.scanner.changed.emit):
+            rows = self.page.model.rows
+            renew()
+            self.assertTrue(self.page.model.rows is not rows)
+
     def test_a_study_in_two_places_gets_its_thumbnails_after_the_scan(self):
         """There may be another patient's among its files; mostly there is not,
         and nothing else about the study changes."""

@@ -218,8 +218,9 @@ class Drawing(Case):
             self.assertTrue(panel.delete_last_annotation())
         # one point back
         begin()
-        for key, modifier in ((Qt.Key.Key_Backspace, None), (Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)):
-            self.mouse('Click', panel, 50, 50)
+        # (Not twice in the same place: with real windows that is a double click, which closes it.)
+        for row, key, modifier in ((50, Qt.Key.Key_Backspace, None), (20, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)):
+            self.mouse('Click', panel, row, 50)
             self.key(key, modifier)
         self.key(Qt.Key.Key_Return)
         self.near(panel.annotations()[-1]['points'], corners)

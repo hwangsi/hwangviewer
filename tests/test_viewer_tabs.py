@@ -534,6 +534,13 @@ class ViewerTabTests(Waits, unittest.TestCase):
         self.assertIsNone(QApplication.activePopupWidget())
         self.assertEqual(len(self.titles()), 1)
 
+    def test_no_two_commands_have_the_same_keys(self):
+        """Qt would ignore the keys of both."""
+        actions = {id(a): a for a in self.win.findChildren(type(self.win._library_action))}.values()
+        keys = [k.toString() for a in actions for k in a.shortcuts() if not k.isEmpty()]
+        self.assertIn('Ctrl+Alt+S', keys)
+        self.assertEqual(sorted(k for k in set(keys) if keys.count(k) > 1), [])
+
     def test_tab_shortcuts(self):
         win = self.win
         win._load_path(self.a)

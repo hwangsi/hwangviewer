@@ -26,11 +26,11 @@ from functools import partial
 from PyQt6.QtCore import (
     Qt, QObject, pyqtSignal, QAbstractTableModel, QModelIndex, QPoint, QPointF,
     QSortFilterProxyModel, QSize, QTimer, QUrl, QEvent, QRect, QRectF,
-    QItemSelectionModel, QFile, QMimeData, QStandardPaths,
+    QItemSelectionModel, QFile, QMimeData, QStandardPaths, QElapsedTimer, QPersistentModelIndex,
 )
 from PyQt6.QtGui import (
     QColor, QCursor, QDrag, QFont, QIcon, QImage, QPainter, QPixmap, QPen, QBrush,
-    QDesktopServices, QKeySequence, QShortcut, QFontMetricsF, QPolygonF,
+    QDesktopServices, QKeySequence, QShortcut, QFontMetricsF, QPolygonF, QMouseEvent,
 )
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QLabel, QHBoxLayout, QVBoxLayout, QLineEdit, QPushButton,
@@ -2269,6 +2269,44 @@ class _StudyTable(QTableView):
     def __init__(self, tr, parent=None):
         super().__init__(parent)
         self._tr = tr
+        self._pressed = QPersistentModelIndex()        # where the last press was
+        self._since = QElapsedTimer()                  # ...and when
+        self._twice = False                            # that was the second one of a double click
+
+    # A double click opens the study when the button goes up again.  Qt would do it
+    # when it goes down, but that may also be the beginning of a drag: a click to
+    # choose the study, and at once another press to take it to a collection.
+    def mousePressEvent(self, ev):
+        self._twice = False
+        self._pressed = QPersistentModelIndex(self.indexAt(ev.position().toPoint()))
+        self._since.start()
+        super().mousePressEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev):
+        again = QModelIndex(self._pressed)
+        if (ev.button() != Qt.MouseButton.LeftButton or ev.modifiers() or not again.isValid()
+                or self.indexAt(ev.position().toPoint()) != again):
+            super().mouseDoubleClickEvent(ev)
+            return
+        self.mousePressEvent(QMouseEvent(
+            QEvent.Type.MouseButtonPress, ev.position(), ev.scenePosition(), ev.globalPosition(),
+            ev.button(), ev.buttons(), ev.modifiers()))
+        self._twice = True
+
+    def mouseReleaseEvent(self, ev):
+        super().mouseReleaseEvent(ev)
+        twice, self._twice = self._twice, False
+        if twice and self._pressed.isValid():
+            self.doubleClicked.emit(QModelIndex(self._pressed))
+
+    def busy_for(self):
+        """For how many ms the rows should still be left alone: between the presses
+        of a double click, and while a button is down.  On rows that have been
+        renewed, the second press is a first one again."""
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return 50
+        since = self._since.elapsed() if self._since.isValid() else math.inf
+        return max(0, QApplication.doubleClickInterval() + 20 - since)
 
     def chosen(self):
         """An index for each selected row, from the top.  (Asking the selection
@@ -2281,6 +2319,7 @@ class _StudyTable(QTableView):
     def startDrag(self, _actions):
         """With a small label beside the mouse.  Qt would show a picture of all the
         rows, which hides the collection they are to be dropped on."""
+        self._twice = False
         indexes = self.chosen()
         if not indexes:
             return
@@ -3296,11 +3335,11 @@ class LibraryPage(QWidget):
         self._thumb_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lib-thumb")
         self._thumb_ready.connect(self._on_thumb_ready)
         self._rereads = []                 # [(thread, what stops it)], see _read_again
-        self._read_late.connect(self.reload)
+        self._read_late.connect(self.refresh)
 
         self.scanner = LibraryScanner(library, get_executor, discard_executor, self)
         self.scanner.progress.connect(self._on_scan_progress)
-        self.scanner.changed.connect(self.reload)
+        self.scanner.changed.connect(self.refresh)
         self.scanner.root_done.connect(self._on_root_done)
         self.scanner.idle.connect(self._on_scan_idle)
         self._executors = get_executor, discard_executor
@@ -3658,6 +3697,8 @@ class LibraryPage(QWidget):
         main.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(main_w, 1)
 
+        self._refresh_timer = QTimer(self, singleShot=True)      # see refresh()
+        self._refresh_timer.timeout.connect(self.refresh)
         self._select_timer = QTimer(self)      # collapses bursts of arrow-key moves
         self._select_timer.setSingleShot(True)
         self._select_timer.setInterval(70)
@@ -3751,6 +3792,14 @@ class LibraryPage(QWidget):
             r['institution'], r['loc_text'],
             *(_field_text(self._tr, fields, f) for fields in r['fields'].values()
               for f in fields))).casefold()
+
+    def refresh(self):
+        """reload(), for what goes on in the background: not in the middle of a click."""
+        wait = 0 if self._closed else self.table.busy_for()
+        if wait:
+            self._refresh_timer.start(math.ceil(wait))
+        else:
+            self.reload()
 
     def reload(self):
         """Re-read folders and studies, keeping the selection."""
@@ -3978,6 +4027,9 @@ class LibraryPage(QWidget):
             return
         self._arranged = (purpose, anonymous, hiding)
         hh = self.table.horizontalHeader()
+        if purpose:             # before any is hidden: Qt leaves the place of the ID empty otherwise
+            hh.setSectionResizeMode(C_DESC, QHeaderView.ResizeMode.Interactive)
+            self.table.setColumnWidth(C_DESC, _DESC_WIDTH)
         for col, field in _COL_FIELDS.items():
             hh.setSectionHidden(col, field not in _FIELD_COLS.get(purpose, ())
                                 or (field == 'subject' and anonymous)
@@ -3987,10 +4039,8 @@ class LibraryPage(QWidget):
         hh.setSectionHidden(C_LOC, bool(purpose))            # all in the same place
         hh.setSectionHidden(C_ID, bool(purpose) and anonymous)     # the same as the name
         # With more columns than fit, one that takes what is left gets nothing.
-        hh.setSectionResizeMode(C_DESC, QHeaderView.ResizeMode.Interactive if purpose
-                                else QHeaderView.ResizeMode.Stretch)
-        if purpose:
-            self.table.setColumnWidth(C_DESC, _DESC_WIDTH)
+        if not purpose:
+            hh.setSectionResizeMode(C_DESC, QHeaderView.ResizeMode.Stretch)
         self._fit_titles()
         self._fit_table()
         if hh.isSectionHidden(hh.sortIndicatorSection()):
@@ -6089,7 +6139,7 @@ class LibraryPage(QWidget):
                       "  [stopped]" if res.get('cancelled') else "",
                       f"  [workers failed: {res['pool_error']}]" if res.get('pool_error')
                       else ("  [error]" if res.get('error') else "")))
-        self.reload()
+        self.refresh()
         reported = rid in self._after_copy     # the copy, as far as it went well
         self._after_copy.discard(rid)
         if res.get('unopened'):
@@ -6107,7 +6157,7 @@ class LibraryPage(QWidget):
     def _on_scan_idle(self):
         self._scan_text = ''
         self._show_work()
-        self.reload()
+        self.refresh()
 
     # ── keys, drops ───────────────────────────────────────────
     def _compose_search(self, commit, preedit):

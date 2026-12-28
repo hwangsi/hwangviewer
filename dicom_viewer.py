@@ -39,7 +39,7 @@ except ImportError:
     PYDICOM_OK = False
 
 APP_NAME    = "HwangViewer"
-APP_VERSION = "4.9.3"
+APP_VERSION = "4.9.4"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -295,11 +295,11 @@ try:
         QListWidget, QFileDialog, QMessageBox, QInputDialog,
         QToolBar, QToolButton, QMenu, QProgressBar,
         QListWidgetItem, QPushButton,
-        QDialog, QTextBrowser, QDialogButtonBox, QStackedWidget, QTabBar
+        QDialog, QTextBrowser, QDialogButtonBox, QStackedWidget, QStyle, QTabBar
     )
     from PyQt6.QtCore import (
         Qt, QObject, pyqtSignal, QSize, QEvent, QRect, QPoint, QTimer, QSignalBlocker,
-        QTranslator, QSaveFile, QPointF
+        QTranslator, QSaveFile, QPointF, QRectF
     )
     from PyQt6.QtGui import (
         QImage, QPixmap, QPainter, QPen, QColor,
@@ -334,6 +334,7 @@ _SHORTCUTS_HTML = {
 <tr><td><b>Ctrl+Shift+O</b></td><td>폴더 열기</td></tr>
 <tr><td><b>Ctrl+S</b></td><td>활성 패널 저장</td></tr>
 <tr><td><b>Ctrl+Shift+S</b></td><td>전체 패널 저장</td></tr>
+<tr><td><b>Ctrl+Alt+S</b></td><td>영역을 골라 저장</td></tr>
 <tr><td><b>Ctrl+Q</b></td><td>종료</td></tr>
 </table>
 <h3>📋 Clipboard</h3>
@@ -415,6 +416,7 @@ _SHORTCUTS_HTML = {
 <tr><td><b>Ctrl+Shift+O</b></td><td>Open folder</td></tr>
 <tr><td><b>Ctrl+S</b></td><td>Save active panel</td></tr>
 <tr><td><b>Ctrl+Shift+S</b></td><td>Save all panels</td></tr>
+<tr><td><b>Ctrl+Alt+S</b></td><td>Save an area</td></tr>
 <tr><td><b>Ctrl+Q</b></td><td>Quit</td></tr>
 </table>
 <h3>📋 Clipboard</h3>
@@ -496,6 +498,7 @@ Smooth: 1px per 4px mouse</span></td></tr>
 <tr><td><b>Ctrl+Shift+O</b></td><td>Abrir carpeta</td></tr>
 <tr><td><b>Ctrl+S</b></td><td>Guardar panel activo</td></tr>
 <tr><td><b>Ctrl+Shift+S</b></td><td>Guardar todos los paneles</td></tr>
+<tr><td><b>Ctrl+Alt+S</b></td><td>Guardar un área</td></tr>
 <tr><td><b>Ctrl+Q</b></td><td>Salir</td></tr>
 </table>
 <h3>📋 Clipboard</h3>
@@ -577,6 +580,7 @@ Suave: 1px por cada 4px de ratón</span></td></tr>
 <tr><td><b>Ctrl+Shift+O</b></td><td>フォルダを開く</td></tr>
 <tr><td><b>Ctrl+S</b></td><td>アクティブパネルを保存</td></tr>
 <tr><td><b>Ctrl+Shift+S</b></td><td>全パネルを保存</td></tr>
+<tr><td><b>Ctrl+Alt+S</b></td><td>領域を保存</td></tr>
 <tr><td><b>Ctrl+Q</b></td><td>終了</td></tr>
 </table>
 <h3>📋 Clipboard</h3>
@@ -658,6 +662,7 @@ Suave: 1px por cada 4px de ratón</span></td></tr>
 <tr><td><b>Ctrl+Shift+O</b></td><td>打开文件夹</td></tr>
 <tr><td><b>Ctrl+S</b></td><td>保存活动面板</td></tr>
 <tr><td><b>Ctrl+Shift+S</b></td><td>保存所有面板</td></tr>
+<tr><td><b>Ctrl+Alt+S</b></td><td>保存区域</td></tr>
 <tr><td><b>Ctrl+Q</b></td><td>退出</td></tr>
 </table>
 <h3>📋 Clipboard</h3>
@@ -1751,7 +1756,7 @@ class _ClipBar(QWidget):
             self.panel.player.hold('capture')
         else:
             self.panel.player.release('capture')
-        self.place()
+        self.panel._place_overlays()
 
     def is_captured(self):
         return self._captured
@@ -2031,6 +2036,9 @@ class _Marks(QObject):
 # ?????????????????????????????????????????????????????????????
 #  ?⑥씪 DICOM ?⑤꼸
 # ?????????????????????????????????????????????????????????????
+_RATIO_CHANGE = getattr(QEvent.Type, 'DevicePixelRatioChange', None)      # since Qt 6.6
+
+
 class DicomPanel(QWidget):
     clicked       = pyqtSignal(object)
     cross_clicked = pyqtSignal(object, object)  # (panel, world_np_array)
@@ -2047,6 +2055,7 @@ class DicomPanel(QWidget):
         self.zoom      = 1.0
         self._raw_pix  = None
         self._disp_pix = None
+        self._disp_size = QSize()       # of the image on the panel (zoom included), in units of the panel
         self._last_pos    = None
         self._drag_accum  = 0
         self._drag_moved  = False      # ?쒕옒洹?vs ?대┃ 援щ텇
@@ -2090,6 +2099,7 @@ class DicomPanel(QWidget):
         self.player    = _ClipPlayer(self)
         self._clip_bar = _ClipBar(self)
         self._bottom_text = None, None      # see bottom_text()
+        self._head_lines = None, 0          # (file, hiding), lines of text above the sync badge
 
         self.setMinimumSize(200, 200)
         # 諛곌꼍 transparent ??letterbox ?곸뿭??ViewerGrid??寃?뺤씠 鍮꾩튂怨?
@@ -2434,6 +2444,11 @@ class DicomPanel(QWidget):
         self._place_overlays()
         self.update()
 
+    def event(self, event):
+        if event.type() == _RATIO_CHANGE and self._raw_pix:
+            self._make_display()        # on a monitor with another scale
+        return super().event(event)
+
     def _place_overlays(self):
         if self._bval_overlay is not None:
             self._update_bvalue_overlay()
@@ -2446,10 +2461,21 @@ class DicomPanel(QWidget):
         if self._disp_pix is None or not self.series:
             return None
         zoom = max(0.001, float(self.zoom))
-        w = int(round(self._disp_pix.width() / zoom))
-        h = int(round(self._disp_pix.height() / zoom))
+        w = int(round(self._disp_size.width() / zoom))
+        h = int(round(self._disp_size.height() / zoom))
         return QRect((self.width() - w) // 2 + self._paint_offset_x,
                      (self.height() - h) // 2 + self._paint_offset_y, w, h)
+
+    _DRAWN_MAX = 4096 * 4096        # pixels; an image that is enlarged a lot gets by with fewer than the screen has
+
+    @staticmethod
+    def _in_pixels(p, rect):
+        """-> QRectF of a rectangle of the panel, moved to whole pixels of what p paints on.
+        Between them, at a scale of 125 or 150 %, a line of the image is left out."""
+        to_screen = p.deviceTransform()
+        at, k = to_screen.map(QPointF(rect.topLeft())), to_screen.m11()
+        return to_screen.inverted()[0].mapRect(
+            QRectF(round(at.x()), round(at.y()), round(rect.width() * k), round(rect.height() * k)))
 
     def _make_display(self):
         if self._raw_pix is None:
@@ -2465,16 +2491,20 @@ class DicomPanel(QWidget):
         final_w = max(1, int(iw * base_scale * self.zoom))
         final_h = max(1, int(ih * base_scale * self.zoom))
 
-        scaled = self._raw_pix.scaled(
-            final_w, final_h,
-            Qt.AspectRatioMode.KeepAspectRatio,
+        # Everything is placed by _disp_size.  The pixmap has as many pixels as the screen
+        # has there: at a scale of 150 % one of _disp_size would be stretched, and the fine
+        # lines of a radiograph are lost.
+        size = QSize(iw, ih).scaled(final_w, final_h, Qt.AspectRatioMode.KeepAspectRatio)
+        W, H = max(1, size.width()), max(1, size.height())
+        ratio = max(1.0, min(self.devicePixelRatioF(), math.sqrt(self._DRAWN_MAX / (W * H))))
+        result = self._raw_pix.scaled(
+            max(1, round(W * ratio)), max(1, round(H * ratio)),
+            Qt.AspectRatioMode.IgnoreAspectRatio,
             Qt.TransformationMode.SmoothTransformation
         )
+        result.setDevicePixelRatio(ratio)
 
-        result  = QPixmap(scaled)
-        W, H    = result.width(), result.height()
-
-        # ?? Cross-reference 援먯감??(?대?吏??臾띠씤 ?붿냼留???_disp_pix??洹몃┝) ?
+        # Cross-reference: drawn on the pixmap, so that it stays with the image
         if self._crosshair is not None:
             painter = QPainter(result)
             row_f, col_f = self._crosshair
@@ -2489,13 +2519,13 @@ class DicomPanel(QWidget):
             painter.drawEllipse(ch_x - 6, ch_y - 6, 12, 12)
             painter.end()
 
-        old = self._disp_pix
+        old, self._disp_size = self._disp_size if self._disp_pix is not None else None, QSize(W, H)
         self._disp_pix = result
         self.update()
         # Another size means other margins, from which the grid works out where
         # the images go.  (Not for every frame of a clip: it repaints all panels.)
         par = self.parent()
-        if (old is None or old.size() != result.size()) and hasattr(par, '_relayout_panels'):
+        if old != self._disp_size and hasattr(par, '_relayout_panels'):
             par._relayout_panels()
         self._place_overlays()
 
@@ -2539,26 +2569,31 @@ class DicomPanel(QWidget):
             # zoom 1.0 ?쒖젏??letterbox(?대?吏媛 ?ㅼ뼱媛?? ?곸뿭 怨꾩궛.
             # ???곸뿭?쇰줈 clip?댁꽌, zoom?쇰줈 _disp_pix媛 而ㅼ졇???몄젒 ?⑤꼸 ?곸뿭??移⑤쾾?섏? ?딄쾶 ??
             zoom = max(0.001, float(self.zoom))
-            base_w = int(round(self._disp_pix.width()  / zoom))
-            base_h = int(round(self._disp_pix.height() / zoom))
+            base_w = int(round(self._disp_size.width()  / zoom))
+            base_h = int(round(self._disp_size.height() / zoom))
             # base ?곸뿭??醫뚯긽????paint_offset(媛?議곗젅)? ?곕씪媛吏留?pan_offset? 誘몄쟻??
             # (panning? zoom ?대?吏 ?덉뿉???ㅻⅨ 遺遺꾩쓣 蹂대뒗 嫄곕땲源?clip ?곸뿭? 怨좎젙)
             cx = (self.width()  - base_w) // 2 + self._paint_offset_x
             cy = (self.height() - base_h) // 2 + self._paint_offset_y
-            p.setClipRect(cx, cy, base_w, base_h)
+            seen = self._in_pixels(p, QRect(cx, cy, base_w, base_h))
+            p.setClipRect(seen)
 
             # ?ㅼ젣 洹몃┫ ?꾩튂 (paint + pan offset 紐⑤몢 ?곸슜)
-            x = ((self.width()  - self._disp_pix.width())  // 2
+            x = ((self.width()  - self._disp_size.width())  // 2
                  + self._paint_offset_x + self._pan_offset_x)
-            y = ((self.height() - self._disp_pix.height()) // 2
+            y = ((self.height() - self._disp_size.height()) // 2
                  + self._paint_offset_y + self._pan_offset_y)
-            p.drawPixmap(x, y, self._disp_pix)
+            # Smooth only where the pixmap has fewer pixels than the screen: one to one it
+            # would blur.
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform,
+                            self._disp_pix.devicePixelRatio() != p.device().devicePixelRatioF())
+            p.drawPixmap(self._in_pixels(p, QRect(QPoint(x, y), self._disp_size)).topLeft(), self._disp_pix)
             if self.show_annotations and self._layers is not None:
                 self._layers.paint(self, p)
 
             # ?? clip ?댁젣 ??letterbox ?곸뿭 ?꾩뿉 ?띿뒪???뚮몢由??ㅻ쾭?덉씠 ??
             # zoom怨?臾닿??섍쾶 ??긽 letterbox ??媛?μ옄由ъ뿉 ?쒖떆?섎룄濡?paintEvent?먯꽌 洹몃┝
-            p.setClipRect(cx, cy, base_w, base_h)   # 湲???뚮몢由щ룄 letterbox ?곸뿭留?
+            p.setClipRect(seen)   # 湲???뚮몢由щ룄 letterbox ?곸뿭留?
             self._paint_overlay(p, cx, cy, base_w, base_h)
             p.setClipping(False)
         else:
@@ -2677,8 +2712,8 @@ class DicomPanel(QWidget):
             return None
         iw = self._raw_pix.width()
         ih = self._raw_pix.height()
-        dw = self._disp_pix.width()
-        dh = self._disp_pix.height()
+        dw = self._disp_size.width()
+        dh = self._disp_size.height()
         if iw <= 0 or ih <= 0 or dw <= 0 or dh <= 0:
             return None
         ox = (self.width() - dw) // 2 + self._paint_offset_x + self._pan_offset_x
@@ -3349,8 +3384,8 @@ class DicomPanel(QWidget):
             return None, None
         iw = self._raw_pix.width()
         ih = self._raw_pix.height()
-        dw = self._disp_pix.width()
-        dh = self._disp_pix.height()
+        dw = self._disp_size.width()
+        dh = self._disp_size.height()
         # _disp_pix媛 洹몃젮吏??widget ??醫뚯긽????paintEvent? ?숈씪 ??
         ox = (self.width()  - dw) // 2 + self._paint_offset_x + self._pan_offset_x
         oy = (self.height() - dh) // 2 + self._paint_offset_y + self._pan_offset_y
@@ -3546,8 +3581,8 @@ class DicomPanel(QWidget):
             ov.hide()
             return
         zoom   = max(0.001, float(self.zoom))
-        base_w = int(round(self._disp_pix.width()  / zoom))
-        base_h = int(round(self._disp_pix.height() / zoom))
+        base_w = int(round(self._disp_size.width()  / zoom))
+        base_h = int(round(self._disp_size.height() / zoom))
         cx = (self.width()  - base_w) // 2 + self._paint_offset_x
         cy = (self.height() - base_h) // 2 + self._paint_offset_y
         MARGIN = 8
@@ -3630,23 +3665,25 @@ class DicomPanel(QWidget):
         self._sync_badge = badge
 
     def _update_sync_badge(self):
-        """Reposition ??badge in bottom-right of letterbox; hide when tags are off."""
+        """Below the text in the upper left corner: over it, it would hide the name of the
+        patient.  With that text it is hidden, and in pictures that are copied or saved."""
         badge = self._sync_badge
         if badge is None:
             return
-        if not self.show_tags:
-            badge.hide()
-            return
-        if self._disp_pix is None or not self.series:
+        if not self.show_tags or self._clip_bar.is_captured() or self._disp_pix is None or not self.series:
             badge.hide()
             return
         zoom   = max(0.001, float(self.zoom))
-        base_w = int(round(self._disp_pix.width()  / zoom))
-        base_h = int(round(self._disp_pix.height() / zoom))
+        base_w = int(round(self._disp_size.width()  / zoom))
+        base_h = int(round(self._disp_size.height() / zoom))
         cx = (self.width()  - base_w) // 2 + self._paint_offset_x
         cy = (self.height() - base_h) // 2 + self._paint_offset_y
+        path = self.series[self.idx][0]
+        if self._head_lines[0] != (path, self.hiding):
+            self._head_lines = (path, self.hiding), len(build_overlay(self._get_ds(), 0, 0, self.hiding)[0])
         MARGIN = 8
-        badge.move(cx + MARGIN, cy + MARGIN)
+        below = 11 + self._overlay_font(base_w)[1] * self._head_lines[1]
+        badge.move(cx + MARGIN, cy + max(MARGIN, min(below, base_h - badge.height() - MARGIN)))
         badge.show()
         badge.raise_()
 
@@ -3832,9 +3869,14 @@ class DicomPanel(QWidget):
 
     def _handle_wheel(self, delta, modifiers):
         """wheelEvent 蹂몄껜 ???ㅻⅨ ?⑤꼸?먯꽌 ?꾩엫 ?몄텧??媛?ν븯?꾨줉 遺꾨━."""
+        # Notches turned while the window was busy come as one event.  (The small
+        # steps of a touchpad count as a notch each, as they always have.)
+        if not delta:
+            return                         # sideways
+        notches = max(1, round(abs(delta) / 120)) * (1 if delta > 0 else -1)
         if modifiers & Qt.KeyboardModifier.ControlModifier:
             # Ctrl+?ㅽ겕濡????뺣?/異뺤냼
-            factor = 1.15 if delta > 0 else 1 / 1.15
+            factor = 1.15 ** notches
             self.zoom = max(0.05, min(30.0, self.zoom * factor))
             self._make_display()
             if self.sync_manager:
@@ -3843,8 +3885,7 @@ class DicomPanel(QWidget):
             # ?ㅽ겕濡????щ씪?댁뒪 ?대룞
             if not self.series:
                 return
-            step = -1 if delta > 0 else 1   # ?꾨줈 ?ㅽ겕濡?= ?댁쟾 ?щ씪?댁뒪
-            self._navigate_slice(step)
+            self._navigate_slice(-notches)
 
     def keyPressEvent(self, event):
         key = event.key()
@@ -4001,7 +4042,7 @@ class BValueOverlay(QWidget):
 #  ?숆린??諛곗? (?? bottom-right of viewport)
 # ?????????????????????????????????????????????????????????????
 class SyncBadge(QWidget):
-    """Circular ??badge in the bottom-right corner of a DicomPanel viewport.
+    """Circular ∞ badge in the upper left corner of the image, below the text there.
     Clicking toggles global group sync ON/OFF via GroupSyncManager (all panels at once).
     Uses QPainter for text rendering to avoid QPushButton font/encoding issues."""
 
@@ -4167,8 +4208,8 @@ class ViewerGrid(QWidget):
 
             # 媛??⑤꼸??letterbox ?쒓퀎 (?대?吏 二쇰? 寃????
             if p._disp_pix is not None:
-                lb_x = max(0, (cell_w - p._disp_pix.width())  // 2)
-                lb_y = max(0, (cell_h - p._disp_pix.height()) // 2)
+                lb_x = max(0, (cell_w - p._disp_size.width())  // 2)
+                lb_y = max(0, (cell_h - p._disp_size.height()) // 2)
             else:
                 lb_x = lb_y = 0
 
@@ -4237,8 +4278,8 @@ class ViewerGrid(QWidget):
         if not panel._disp_pix:
             return None
         zoom = max(0.001, float(panel.zoom))
-        base_w = int(round(panel._disp_pix.width()  / zoom))
-        base_h = int(round(panel._disp_pix.height() / zoom))
+        base_w = int(round(panel._disp_size.width()  / zoom))
+        base_h = int(round(panel._disp_size.height() / zoom))
         # paintEvent? ?숈씪??letterbox 醫뚯긽????(pan_offset? 誘몄쟻??
         local_x = (panel.width()  - base_w) // 2 + panel._paint_offset_x
         local_y = (panel.height() - base_h) // 2 + panel._paint_offset_y
@@ -4273,14 +4314,14 @@ class ViewerGrid(QWidget):
         if pan_y is None:
             pan_y = panel._pan_offset_y
         # ?⑤꼸 widget ?덉뿉??_disp_pix 洹몃젮吏??醫뚯긽??(paint_offset + pan_offset)
-        local_x = ((panel.width()  - panel._disp_pix.width())  // 2
+        local_x = ((panel.width()  - panel._disp_size.width())  // 2
                    + panel._paint_offset_x + pan_x)
-        local_y = ((panel.height() - panel._disp_pix.height()) // 2
+        local_y = ((panel.height() - panel._disp_size.height()) // 2
                    + panel._paint_offset_y + pan_y)
         # 湲濡쒕쾶 醫뚰몴 = ?⑤꼸 widget???꾩튂 + 濡쒖뺄
         gx = panel.x() + local_x
         gy = panel.y() + local_y
-        return (gx, gy, panel._disp_pix.width(), panel._disp_pix.height())
+        return (gx, gy, panel._disp_size.width(), panel._disp_size.height())
 
     def _snap_to_neighbors(self, active_panel, new_pan_x, new_pan_y, threshold=8):
         """active_panel??(new_pan_x, new_pan_y)濡?panning????
@@ -4550,6 +4591,11 @@ class ViewerGrid(QWidget):
         QApplication.processEvents()
         try:
             pix = ap.grab()
+            box = ap.letterbox()
+            if box is not None:             # without the empty margins of the panel
+                k = pix.devicePixelRatio()
+                pix = pix.copy(QRect(round(box.x() * k), round(box.y() * k), round(box.width() * k),
+                                     round(box.height() * k)).intersected(pix.rect()))
         finally:
             # 蹂듭썝
             ap._active = True
@@ -4654,6 +4700,11 @@ class _AreaSelector(QWidget):
             self.callback(rect)
         self.deleteLater()
 
+    def picture_size(self, rect):
+        """-> (width, height) of the picture that comes of it, in its own pixels"""
+        ratio = self.target.devicePixelRatioF()
+        return round(rect.width() * ratio), round(rect.height() * ratio)
+
     def paintEvent(self, event):
         p = QPainter(self)
         # ?붾㈃ ?꾩껜 ?대몢???ㅻ쾭?덉씠 (?좏깮 ?곸뿭 ?쒖쇅)
@@ -4676,7 +4727,7 @@ class _AreaSelector(QWidget):
             p.setPen(pen)
             p.drawRect(sel)
             # ?곗긽?⑥뿉 ?ш린 ?쒖떆
-            label = f"{sel.width()} x {sel.height()}"
+            label = "%d x %d" % self.picture_size(sel)
             p.setFont(QFont("Consolas", 11))
             p.fillRect(sel.left(), sel.top() - 22,
                        len(label) * 9 + 12, 20, QColor(0, 0, 0, 200))
@@ -4876,6 +4927,7 @@ class SeriesSidebar(QWidget):
             QListWidget::item:selected { background:#004a8f;color:white; }
             QListWidget::item:hover    { background:#1e3a5f; }
         """)
+        self.lw.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.lw.setIconSize(QSize(144, 144))   # ?몃꽕???쒖떆 ?ш린 (2諛?
         self.lw.itemDoubleClicked.connect(
             lambda item: self.series_double_clicked.emit(self.lw.row(item))
@@ -4923,7 +4975,8 @@ class SeriesSidebar(QWidget):
         self.lw.clear()
 
         # ?? ?꾩씠肄?144px) + 醫뚯슦 ?щ갚???쒖쇅???띿뒪??媛??????
-        avail_w = max(50, self.width() - 144 - 22)
+        # What is left for the text beside the picture, also with a scroll bar.
+        avail_w = max(50, self.width() - 144 - 22 - self.lw.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent))
 
         # 1?④퀎: 紐⑤뱺 ??ぉ ?곗씠???섏쭛 + 泥?以??ㅻ챸) 紐⑸줉 ?앹꽦
         items_data   = []
@@ -4936,7 +4989,10 @@ class SeriesSidebar(QWidget):
             first_lines.append(f"[{num}] {desc}")
             starts = image_starts(pairs)
             clips  = sum(1 for i in starts if is_clip(pairs[i][1]))
-            items_data.append((label, num, desc, mod, len(starts), clips))
+            count = len(starts)
+            more  = f"   {count} image{'s' * (count != 1)}  {mod}" + (f"\n   {clips} clip{'s' * (clips > 1)}" if clips else '')
+            items_data.append((label, f"[{num}] {desc}\n{more}"))
+            first_lines += more.split('\n')
 
         # 2?④퀎: 紐⑤뱺 泥?以꾩씠 ??以꾩뿉 ?ㅼ뼱?ㅻ뒗 理쒕? ?고듃 ?ш린 怨꾩궛
         font_px = _fit_font_px(first_lines, avail_w, "Consolas", min_px=11, max_px=18)
@@ -4961,9 +5017,8 @@ class SeriesSidebar(QWidget):
         """)
 
         # 5?④퀎: ??ぉ 異붽?
-        for i, (label, num, desc, mod, count, clips) in enumerate(items_data):
-            item = QListWidgetItem(f"[{num}] {desc}\n      {count} image{'s' * (count != 1)}  {mod}"
-                                   + (f"\n      {clips} clip{'s' * (clips > 1)}" if clips else ''))
+        for i, (label, text) in enumerate(items_data):
+            item = QListWidgetItem(text)
             item.setToolTip(label)
             if thumbnails and i < len(thumbnails) and thumbnails[i] is not None:
                 item.setIcon(QIcon(thumbnails[i]))
@@ -4993,6 +5048,7 @@ class LoadingWindow(QWidget):
             None,
             Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint
         )
+        self.viewer = None          # the main window, when there is one
         self.setObjectName("loadingWindow")
         self.setFixedSize(420, 230)
 
@@ -5066,7 +5122,9 @@ class LoadingWindow(QWidget):
         """)
 
     def _center_on_screen(self):
-        screen = QApplication.primaryScreen()
+        # On the monitor where the viewer is, once it is on one.
+        over = self.viewer if self.viewer is not None and self.viewer.isVisible() else None
+        screen = over.screen() if over is not None else QApplication.primaryScreen()
         if not screen:
             return
         available = screen.availableGeometry()
@@ -5098,15 +5156,59 @@ _MAX_STUDY_TABS = 10      # open studies; each keeps its headers and panels in m
 class _StudyTabBar(QTabBar):
     """The tabs above the pages: the library, then one per open study."""
     close_requested = pyqtSignal(int)
+    WIDEST = 260                # the text of a tab, at 96 dpi
 
-    def __init__(self, parent=None):
+    def __init__(self, titles, parent=None):
+        """titles(what is in tabData) -> its title and shorter ones, the shortest last"""
         super().__init__(parent)
+        self._titles = titles
+        self._fitting = False
         self.setExpanding(False)
         self.setDrawBase(False)
         self.setUsesScrollButtons(True)
-        self.setElideMode(Qt.TextElideMode.ElideRight)
+        # Qt would make the tabs narrower and cut both ends of the title: the family
+        # name was the first to go.
+        self.setElideMode(Qt.TextElideMode.ElideNone)
         # No keyboard focus: the arrow keys belong to the active panel.
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def minimumTabSizeHint(self, index):
+        return self.tabSizeHint(index)
+
+    def fit(self):
+        """The longest titles with which all tabs are in view.  When there is not even
+        room for the names there are buttons to scroll."""
+        if self._fitting:
+            return
+        self._fitting = True
+        try:
+            every = [self._titles(self.tabData(i)) for i in range(self.count())]
+            measure, widest = self.fontMetrics(), round(self.WIDEST * self.logicalDpiX() / 96)
+            for short in range(max(map(len, every), default=0)):
+                titles = [texts[min(short, len(texts) - 1)] for texts in every]
+                for i, text in enumerate(titles):
+                    if titles.count(text) > 1:          # two studies of a patient: with their dates
+                        text = every[i][0]
+                    text = measure.elidedText(text, Qt.TextElideMode.ElideRight, widest)
+                    if text != self.tabText(i):
+                        self.setTabText(i, text)
+                if sum(self.tabSizeHint(i).width() for i in range(self.count())) <= self.width():
+                    break
+        finally:
+            self._fitting = False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self.fit()
+
+    def tabRemoved(self, index):
+        super().tabRemoved(index)
+        self.fit()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.MiddleButton:
@@ -5153,6 +5255,7 @@ class _ViewerSession:
         self.source      = None     # what is loaded: a path or the library's key; None = empty tab
         self.n_files     = 0
         self.title       = ''
+        self.short_titles = ()          # for when the tabs do not fit, the shortest last
         self.tip         = ''
         self.last_used   = 0.0
         self.layout_chosen = False  # the user picked the layout (it was not chosen by series count)
@@ -5215,6 +5318,7 @@ class DicomViewer(QMainWindow):
     def __init__(self, loading_window=None):
         super().__init__()
         self._loading_window = loading_window or LoadingWindow()
+        self._loading_window.viewer = self
         self._loading_show("Starting Hwang Viewer", 5, 100)
         try:
             import hv_jpeg
@@ -5249,9 +5353,12 @@ class DicomViewer(QMainWindow):
         self._pool_idle_timer = QTimer(self)
         self._pool_idle_timer.timeout.connect(_trim_idle_pool)
         self._pool_idle_timer.start(30_000)
-        # (Maximised from a size that is too small for the page, Windows keeps the
-        # window at the smallest one that will do, at a scale of 200 %.)
-        self.resize(self.screen().availableGeometry().size() * 0.8)
+        # Not lower than the window has to be, with its two rows of buttons: they
+        # come while it is being maximised.  Qt then still goes by this size, and
+        # would make the window as small as they allow.
+        room = self.screen().availableGeometry().size()
+        least = self.minimumSizeHint().height() + 2 * self._toolbar1.sizeHint().height()
+        self.resize((room * 0.8).expandedTo(QSize(0, min(least, room.height()))))
         self.showMaximized()       # ???쒖옉遺???꾩껜?붾㈃
         self._loading_show("Ready", 100, 100)
         self._loading_hide()
@@ -5367,7 +5474,7 @@ class DicomViewer(QMainWindow):
         vbox = QVBoxLayout(central)
         vbox.setContentsMargins(0, 0, 0, 0)
         vbox.setSpacing(0)
-        self._tabs = _StudyTabBar()
+        self._tabs = _StudyTabBar(self._titles_of)
         self._tabs.currentChanged.connect(self._on_tab_changed)
         self._tabs.close_requested.connect(self._close_tab)
         self._tabs.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -5438,7 +5545,7 @@ class DicomViewer(QMainWindow):
         self._act(fm, "Save Img...",    "Ctrl+S",       self.save_active)
         self._act(fm, "Save Scr...",    "Ctrl+Shift+S", self.save_all)
         fm.addSeparator()
-        self._act(fm, "Save Area...", "Ctrl+Alt+S", self.save_area)
+        save_area = self._act(fm, "Save Area...", "Ctrl+Alt+S", self.save_area)
         fm.addSeparator()
         keep.append(self._act(fm, "Quit", "Ctrl+Q", self.close))
 
@@ -5447,7 +5554,7 @@ class DicomViewer(QMainWindow):
         self._act(em, "Copy Scr",     "Ctrl+Shift+C", self.copy_all)
         self._act(em, "Copy Area...", "Ctrl+Alt+C",   self.copy_area)
 
-        self._act(em, "Save Area...", "Ctrl+Alt+S", self.save_area)
+        em.addAction(save_area)           # (the same one: with two, Qt ignores the keys of both)
 
         vm = mb.addMenu("View")
         self._library_action = self._act(vm, "Library / Viewer", "W", self.toggle_library)
@@ -5709,7 +5816,7 @@ class DicomViewer(QMainWindow):
             self._refresh_tab(session)
         i = self._tab_index('library')
         if i >= 0:
-            self._tabs.setTabText(i, tr('tab_library'))
+            self._tabs.fit()
         self.viewer_grid.update()
         if self.library_page is not None:
             self.library_page.retranslate()
@@ -5974,12 +6081,13 @@ class DicomViewer(QMainWindow):
             QToolButton:pressed {{ background:#004a8f; }}
             QToolButton:disabled {{ color:#5a5a5a; }}
             QWidget#tabStrip {{ background:#161616; border-bottom:1px solid #333; }}
+            QTabBar {{ font-size:{fs_u}px; }}       /* what the widths of the tabs go by */
             QTabBar::tab {{
                 background:#1c1c1c; color:#9a9a9a;
                 border:1px solid #2c2c2c; border-bottom:none;
                 border-top-left-radius:5px; border-top-right-radius:5px;
                 padding:{pv + 3}px {ph + 8}px; margin:4px 2px 0px 0px;
-                font-size:{fs_u}px; max-width:{round(260 * sc)}px;
+                font-size:{fs_u}px;
             }}
             QTabBar::tab:selected {{ background:#004a8f; color:#fff; border-color:#004a8f; }}
             QTabBar::tab:hover:!selected {{ background:#2a2a2a; color:#ddd; }}
@@ -6497,12 +6605,18 @@ class DicomViewer(QMainWindow):
             with QSignalBlocker(self._tabs):
                 self._tabs.setCurrentIndex(i)
 
+    @staticmethod
+    def _titles_of(target):
+        """For the tab with this in its tabData."""
+        if isinstance(target, _ViewerSession) and target.title:
+            return (target.title, *target.short_titles)
+        return (tr('tab_library' if target == 'library' else 'tab_viewer'),)
+
     def _refresh_tab(self, session):
         """Title, tooltip and close button of a session's tab."""
         i = self._tab_index(session)
         if i < 0:
             return
-        self._tabs.setTabText(i, session.title or tr('tab_viewer'))
         self._tabs.setTabToolTip(i, session.tip)
         side = QTabBar.ButtonPosition.RightSide
         button = self._tabs.tabButton(i, side)
@@ -6520,6 +6634,7 @@ class DicomViewer(QMainWindow):
             self._tabs.setTabButton(i, side, button)
         if button is not None and session.source is not None:
             button.setToolTip(tr('tab_close_tip'))
+        self._tabs.fit()
 
     def _name_session(self, session):
         """Tab title and tooltip from what was loaded into the session."""
@@ -6535,10 +6650,11 @@ class DicomViewer(QMainWindow):
         path = str(session.source) if os.path.exists(str(session.source)) else ''
         if len(patients) > 1:
             folder = os.path.basename(path.rstrip('/\\')) or name
-            session.title = tr('tab_patients').format(name=folder, n=len(patients))
+            session.title, session.short_titles = tr('tab_patients').format(name=folder, n=len(patients)), ()
             head = session.title
         else:
             session.title = ' · '.join(x for x in (name, mods, date) if x)
+            session.short_titles = ' · '.join(x for x in (name, mods) if x), name
             head = '  '.join(x for x in (name, pid) if x)
         n_images = sum(len(image_starts(pairs)) for _label, pairs in session.series_list)
         session.tip = '\n'.join(x for x in (
@@ -6796,13 +6912,15 @@ class DicomViewer(QMainWindow):
             self.marks.save()             # what could not be saved so far
             self.library_page.shutdown()
 
-    @staticmethod
-    def _auto_pick_layout(n_series):
-        """?쒕━利??섏뿉 ?곕씪 媛???곹빀??layout 異붿쿇."""
+    def _auto_pick_layout(self, n_series):
+        """The layout in which this many series are seen largest.  On an upright monitor
+        two of them side by side have a quarter of the size that they have one above the
+        other.  (By the window: the panels of a new tab have no size yet.)"""
+        upright = self._stack.height() > self._stack.width() - self.sidebar.width()
         if n_series <= 1:  return '1x1'
-        if n_series == 2:  return '1x2'
+        if n_series == 2:  return '2x1' if upright else '1x2'
         if n_series <= 4:  return '2x2'
-        if n_series <= 6:  return '2x3'
+        if n_series <= 6:  return '3x2' if upright else '2x3'
         return '3x3'
 
     def _activate_panel(self, panel):

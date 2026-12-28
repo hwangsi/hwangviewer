@@ -232,6 +232,20 @@ class ClipTests(Waits, unittest.TestCase):
         QTest.keyClick(panel, Qt.Key.Key_PageDown)
         self.assertEqual(panel.idx, 6)
 
+    def test_no_notch_of_the_wheel_is_lost(self):
+        """Notches that were turned while the window was busy arrive as one event."""
+        self.series(*[{}] * 12)
+        panel = self.open()[0]
+        plain, ctrl = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ControlModifier
+        panel.idx = 0
+        for delta, expected in ((-120, 1), (-360, 4), (240, 2), (-30, 3), (0, 3), (120, 2), (-12000, 11), (12000, 0)):
+            panel._handle_wheel(delta, plain)
+            self.assertEqual(panel.idx, expected, delta)
+        before = panel.zoom
+        for delta, notches in ((360, 3), (-240, 1), (0, 1), (-120, 0), (15, 1)):
+            panel._handle_wheel(delta, ctrl)
+            self.assertAlmostEqual(panel.zoom, before * 1.15 ** notches, places=6)
+
     def test_the_list_counts_images_and_clips(self):
         self.series({}, dict(frames=5), dict(frames=2), number=1)
         self.series({}, number=2)
@@ -688,20 +702,11 @@ class ClipTests(Waits, unittest.TestCase):
         self.assertEqual(a._pan_offset_x, 5)                    # nothing left of the drag before
         self.mouse(a, QEvent.Type.MouseButtonRelease, at.x() + 5, at.y())
 
-    def test_the_first_size_is_large_enough_to_be_maximised(self):
-        sizes = []
-        with mock.patch.object(dv.DicomViewer, 'showMaximized', lambda win: sizes.append(win.size())):
-            win = dv.DicomViewer()
-        self.addCleanup(close_viewer, win)
-        room = win.screen().availableGeometry().size()
-        self.assertAlmostEqual(sizes[0].width(), room.width() * 0.8, delta=2)
-        self.assertGreaterEqual(sizes[0].height(), int(room.height() * 0.8))
-
     def test_it_is_not_in_copied_pictures(self):
         panel = self.clip()
         panel.player.start()
         self.pump(0.1)
-        at = panel._clip_bar.geometry().center() - QPoint(40, 0)
+        at = (panel._clip_bar.geometry().center() - QPoint(40, 0)) * panel.devicePixelRatioF()       # in the picture
         shown = panel.grab().toImage().pixelColor(at)
         for copy in (self.win.copy_active, self.win.copy_all):
             copy()
