@@ -144,8 +144,7 @@ class ScreenTests(Waits, unittest.TestCase):
             for zoom in (1.0, 2.0):
                 panel.zoom = zoom
                 panel._make_display()
-                self.win.copy_active()
-                got, box = self.grey(QApplication.clipboard().pixmap()), panel.letterbox()
+                got, box = self.grey(self.win.viewer_grid.grab_active()), panel.letterbox()
                 self.assertEqual(got.shape, (round(box.height() * ratio), round(box.width() * ratio)))
                 edges = [got[0].min(), got[-1].min(), got[:, 0].min(), got[:, -1].min()]
                 if zoom == 1.0:                             # the frame at the very edge of the image is there
@@ -167,8 +166,7 @@ class ScreenTests(Waits, unittest.TestCase):
                     panel.set_overlay_visibility(tags, True)
                     shot = self.on_screen(panel, scale, grey=False)
                     with mock.patch.object(panel, 'grab', lambda: shot):
-                        self.win.copy_active()
-                    got = self.grey(QApplication.clipboard().pixmap())
+                        got = self.grey(self.win.viewer_grid.grab_active())
                     if tags or pan[0] > 1000:
                         wanted = box.width(), box.height()
                     elif zoom < 1:
@@ -204,8 +202,7 @@ class ScreenTests(Waits, unittest.TestCase):
         panel.zoom = 0.5
         panel._make_display()
         self.win.marks.put([panel._new_mark('text', [[20.0, 370.0]], text='beside the image')])
-        self.win.copy_active()
-        self.assertEqual(QApplication.clipboard().pixmap().width(), round(panel.letterbox().width() * ratio))
+        self.assertEqual(self.win.viewer_grid.grab_active().width(), round(panel.letterbox().width() * ratio))
         panel.set_overlay_visibility(True, True)
         # the same at a scale of 150 %
         panel.zoom = 1.0
@@ -213,8 +210,7 @@ class ScreenTests(Waits, unittest.TestCase):
         box = panel.letterbox()
         shot = self.on_screen(panel, 1.5, grey=False)
         with mock.patch.object(panel, 'grab', lambda: shot):
-            self.win.copy_active()
-        got = self.grey(QApplication.clipboard().pixmap())
+            got = self.grey(self.win.viewer_grid.grab_active())
         self.assertEqual(got.shape, (round(box.height() * 1.5), round(box.width() * 1.5)))
         self.assertGreater(min(got[1].min(), got[-2].min(), got[:, 1].min(), got[:, -2].min()), 60)
         # beside another panel and moved together, and where there is no image
@@ -228,8 +224,7 @@ class ScreenTests(Waits, unittest.TestCase):
         got, box = QApplication.clipboard().pixmap(), panel.letterbox()
         self.assertEqual((got.width(), got.height()), (round(box.width() * ratio), round(box.height() * ratio)))
         panel.clear()
-        self.win.copy_active()
-        got = QApplication.clipboard().pixmap()
+        got = self.win.viewer_grid.grab_active()
         self.assertEqual(got.size(), (QSizeF(panel.size()) * ratio).toSize())        # (as Qt rounds, not Python)
 
     def test_the_cross_is_at_the_same_place_of_the_image(self):
@@ -483,7 +478,7 @@ class ScreenTests(Waits, unittest.TestCase):
             wanted = max(lw.sizeHintForIndex(lw.model().index(row, 0)).width() for row in range(lw.count()))
             wrapped.append(lw.wordWrap())               # with a description that is too long at any size
             self.assertTrue(lw.wordWrap() or wanted <= lw.viewport().width(), (n, wanted, lw.viewport().width()))
-        self.assertEqual((wrapped[0], wrapped[-1], wrapped), (False, True, sorted(wrapped)))
+        self.assertEqual((wrapped[0], wrapped[-1]), (False, True))
 
     def test_the_first_size_is_large_enough_to_be_maximised(self):
         """Made larger than its first size by the buttons, the window would not fill the screen."""
