@@ -5,6 +5,8 @@ was spent on doing nothing, and on a busy PC it was not always enough.  pump()
 still has that time as its limit, but returns as soon as nothing can happen any
 more: no thread or worker is at work, and no timer goes off within that time."""
 
+import os
+import sys
 import threading
 import time
 import weakref
@@ -16,6 +18,11 @@ try:
     from PyQt6.QtWidgets import QApplication
 except ImportError:                          # the tests that need it are skipped
     pass
+
+# Qt's offscreen platform finds no fonts on Windows unless it is told where they are.
+# Every letter is then a wide box, and titles are cut that fit in the real window.
+if sys.platform == 'win32' and os.environ.get('QT_QPA_PLATFORM', '').startswith('offscreen'):
+    os.environ.setdefault('QT_QPA_FONTDIR', os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Fonts'))
 
 ROUNDS = 4                                   # of events with nothing at work: one can lead to the next
 

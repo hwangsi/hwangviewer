@@ -947,6 +947,28 @@ class FieldsPageTests(Waits, unittest.TestCase):
         self.assertFalse(self.form.editors['subject'].isVisible())
         self.assertTrue(self.form.hint.isVisible())              # goes along with the copies
 
+    def test_no_gap_between_the_columns(self):
+        """Hidden while the description took what was left, the ID left its place empty."""
+        views = [self.make('general'), self.make('research'), self.make('teaching'),
+                 self.make('research', ('HCC', 'shift'), 'copies'), self.make('teaching', ('T', 'shift'), 'cases')]
+        hh = self.page.table.horizontalHeader()
+        self.page.resize(2200, 1200)                # (room for the description to take)
+
+        def look(what):
+            at = 0
+            for c in sorted(range(hh.count()), key=hh.visualIndex):
+                if not hh.isSectionHidden(c):
+                    self.assertEqual(hh.sectionPosition(c), at, (what, ui.STRINGS['en'].get(c, c)))
+                    at += hh.sectionSize(c)
+            self.assertEqual(hh.length(), at, what)
+        for hiding in (False, True):
+            self.page.hide_diagnoses(hiding)
+            for before in (None, *views):
+                for rid in views:
+                    self.show(before)
+                    self.show(rid)
+                    look((hiding, before, rid))
+
     def test_fields_go_along_into_deidentified_copies(self):
         rid = self.make('teaching')
         a, b, c = self.uids

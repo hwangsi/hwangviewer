@@ -26,11 +26,11 @@ from functools import partial
 from PyQt6.QtCore import (
     Qt, QObject, pyqtSignal, QAbstractTableModel, QModelIndex, QPoint, QPointF,
     QSortFilterProxyModel, QSize, QTimer, QUrl, QEvent, QRect, QRectF,
-    QItemSelectionModel, QFile, QMimeData, QStandardPaths,
+    QItemSelectionModel, QFile, QMimeData, QStandardPaths, QElapsedTimer, QPersistentModelIndex,
 )
 from PyQt6.QtGui import (
     QColor, QCursor, QDrag, QFont, QIcon, QImage, QPainter, QPixmap, QPen, QBrush,
-    QDesktopServices, QKeySequence, QShortcut, QFontMetricsF, QPolygonF,
+    QDesktopServices, QKeySequence, QShortcut, QFontMetricsF, QPolygonF, QMouseEvent,
 )
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QLabel, QHBoxLayout, QVBoxLayout, QLineEdit, QPushButton,
@@ -187,6 +187,7 @@ STRINGS = {
         'lib_msg_unread':     "이 검사가 있는 폴더의 파일을 아직 다시 읽는 중입니다.\n\n이전 버전에서는 UID가 같은 두 환자의 영상이 섞였을 수 있어, 새 버전은 그런 파일을 한 번 다시 읽습니다. 스캔이 끝난 뒤 다시 하세요.",
         'lib_rereading':      "이 검사가 있는 폴더의 파일을 다시 읽고 있습니다. 이전 버전에서 다른 환자의 영상과 섞였을 수 있는 파일입니다.\n\n끝나면 하던 일을 이어서 합니다.",
         'lib_msg_regrouped':  "파일을 다시 읽어 보니 다른 환자의 영상이어서, 고른 검사가 더는 여기에 없습니다. 목록에서 다시 고르세요.",
+        'lib_msg_gone':       "고른 검사의 영상이 더는 여기에 없어 열지 않았습니다.",
         'lib_msg_offline':    "드라이브가 연결되어 있지 않아 열 수 없습니다: {name}",
         'lib_msg_open_many':  "한 번에 {n}개까지 엽니다. 나머지는 열지 않았습니다.",
         'lib_msg_scan_done':  "색인 완료: {name}  —  새 파일 {added}개, 없어진 파일 {removed}개",
@@ -512,6 +513,7 @@ STRINGS = {
         'lib_msg_unread':     "Files in the folder of these studies are still being read again.\n\nEarlier versions may have mixed up images of two patients with the same UIDs, so this version reads such files once more. Please try again when the scan has finished.",
         'lib_rereading':      "Reading files again in the folder of these studies. In an earlier version they may have been mixed up with images of another patient.\n\nWhat you asked for goes on when this is done.",
         'lib_msg_regrouped':  "The files turned out to be images of another patient, so the selected study is no longer here. Please select again in the list.",
+        'lib_msg_gone':       "Not opened: the images of the selected study are no longer here.",
         'lib_msg_offline':    "Cannot open: the drive is not connected ({name})",
         'lib_msg_open_many':  "Opened {n} studies; the rest of the selection was left closed.",
         'lib_msg_scan_done':  "Indexed {name}  —  {added} new files, {removed} gone",
@@ -837,6 +839,7 @@ STRINGS = {
         'lib_msg_unread':     "Aún se están volviendo a leer archivos de la carpeta de estos estudios.\n\nLas versiones anteriores podían mezclar imágenes de dos pacientes con los mismos UID, por lo que esta versión lee esos archivos una vez más. Inténtelo de nuevo cuando termine el escaneo.",
         'lib_rereading':      "Se están volviendo a leer archivos de la carpeta de estos estudios. En una versión anterior pudieron mezclarse con imágenes de otro paciente.\n\nAl terminar continúa lo que pidió.",
         'lib_msg_regrouped':  "Los archivos resultaron ser imágenes de otro paciente, por lo que el estudio seleccionado ya no está aquí. Vuelva a seleccionar en la lista.",
+        'lib_msg_gone':       "No se abrió: las imágenes del estudio seleccionado ya no están aquí.",
         'lib_msg_offline':    "No se puede abrir: la unidad no está conectada ({name})",
         'lib_msg_open_many':  "Se abrieron {n} estudios; el resto de la selección no se abrió.",
         'lib_msg_scan_done':  "Indexado {name}  —  {added} archivos nuevos, {removed} eliminados",
@@ -1162,6 +1165,7 @@ STRINGS = {
         'lib_msg_unread':     "この検査があるフォルダのファイルをまだ読み直しています。\n\n以前のバージョンでは、UIDが同じ2人の患者の画像が混ざることがあったため、新しいバージョンではそのようなファイルを一度読み直します。スキャンが終わってからもう一度お試しください。",
         'lib_rereading':      "この検査があるフォルダのファイルを読み直しています。以前のバージョンで別の患者の画像と混ざった可能性があるファイルです。\n\n終わると、操作の続きを行います。",
         'lib_msg_regrouped':  "ファイルを読み直したところ別の患者の画像だったため、選んだ検査はもうここにありません。リストから選び直してください。",
+        'lib_msg_gone':       "選んだ検査の画像がもうここにないため、開きませんでした。",
         'lib_msg_offline':    "ドライブが接続されていないため開けません: {name}",
         'lib_msg_open_many':  "一度に開けるのは {n} 件までです。残りは開いていません。",
         'lib_msg_scan_done':  "インデックス完了: {name}  —  新規 {added} 件、削除 {removed} 件",
@@ -1487,6 +1491,7 @@ STRINGS = {
         'lib_msg_unread':     "这些检查所在文件夹中的文件仍在重新读取。\n\n以前的版本可能会混淆 UID 相同的两名患者的图像，因此新版本会将这类文件重新读取一次。请在扫描结束后重试。",
         'lib_rereading':      "正在重新读取这些检查所在文件夹中的文件。在以前的版本中，它们可能与其他患者的图像混在了一起。\n\n完成后会继续您刚才的操作。",
         'lib_msg_regrouped':  "重新读取后发现这些文件是其他患者的图像，所选检查已不在这里。请在列表中重新选择。",
+        'lib_msg_gone':       "所选检查的图像已不在这里，因此没有打开。",
         'lib_msg_offline':    "无法打开：驱动器未连接（{name}）",
         'lib_msg_open_many':  "一次最多打开 {n} 个检查，其余未打开。",
         'lib_msg_scan_done':  "索引完成: {name}  —  新增 {added} 个文件，移除 {removed} 个",
@@ -2269,6 +2274,50 @@ class _StudyTable(QTableView):
     def __init__(self, tr, parent=None):
         super().__init__(parent)
         self._tr = tr
+        self._pressed = QPersistentModelIndex()        # where the last press was
+        self._since = QElapsedTimer()                  # ...and when
+        self._twice = False                            # that was the second one of a double click
+
+    # A double click opens the study when the button goes up again.  Qt would do it
+    # when it goes down, but that may also be the beginning of a drag: a click to
+    # choose the study, and at once another press to take it to a collection.  Until
+    # then another study can be chosen (an arrow key): in that case nothing is opened.
+    def mousePressEvent(self, ev):
+        self._twice = False
+        self._pressed = QPersistentModelIndex(self.indexAt(ev.position().toPoint()))
+        self._since.start()
+        super().mousePressEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev):
+        again = QModelIndex(self._pressed)
+        if (ev.button() != Qt.MouseButton.LeftButton or ev.modifiers() or not again.isValid()
+                or self.indexAt(ev.position().toPoint()) != again):
+            super().mouseDoubleClickEvent(ev)
+            return
+        self.mousePressEvent(QMouseEvent(
+            QEvent.Type.MouseButtonPress, ev.position(), ev.scenePosition(), ev.globalPosition(),
+            ev.button(), ev.buttons(), ev.modifiers()))
+        self._twice = True
+
+    def mouseReleaseEvent(self, ev):
+        super().mouseReleaseEvent(ev)
+        twice, self._twice = self._twice, False
+        row = self._pressed.row()                      # (-1 if it is not in the list any more)
+        if twice and row >= 0 and [i.row() for i in self.chosen()] == [row]:
+            self.doubleClicked.emit(QModelIndex(self._pressed))
+
+    def focusOutEvent(self, ev):
+        self._twice = False
+        super().focusOutEvent(ev)
+
+    def busy_for(self):
+        """For how many ms the rows should still be left alone: between the presses
+        of a double click, and while a button is down or a menu is open.  On rows that
+        have been renewed, the second press is a first one again."""
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton or QApplication.activePopupWidget() is not None:
+            return 50
+        since = self._since.elapsed() if self._since.isValid() else math.inf
+        return max(0, QApplication.doubleClickInterval() + 20 - since)
 
     def chosen(self):
         """An index for each selected row, from the top.  (Asking the selection
@@ -2281,6 +2330,7 @@ class _StudyTable(QTableView):
     def startDrag(self, _actions):
         """With a small label beside the mouse.  Qt would show a picture of all the
         rows, which hides the collection they are to be dropped on."""
+        self._twice = False
         indexes = self.chosen()
         if not indexes:
             return
@@ -3296,11 +3346,11 @@ class LibraryPage(QWidget):
         self._thumb_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lib-thumb")
         self._thumb_ready.connect(self._on_thumb_ready)
         self._rereads = []                 # [(thread, what stops it)], see _read_again
-        self._read_late.connect(self.reload)
+        self._read_late.connect(self.refresh)
 
         self.scanner = LibraryScanner(library, get_executor, discard_executor, self)
         self.scanner.progress.connect(self._on_scan_progress)
-        self.scanner.changed.connect(self.reload)
+        self.scanner.changed.connect(self.refresh)
         self.scanner.root_done.connect(self._on_root_done)
         self.scanner.idle.connect(self._on_scan_idle)
         self._executors = get_executor, discard_executor
@@ -3475,7 +3525,7 @@ class LibraryPage(QWidget):
         self.table.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._study_menu)
-        self.table.doubleClicked.connect(lambda _i: self.open_current())
+        self.table.doubleClicked.connect(lambda i: self.open_study(self._row_at(i)['study_uid']))
         self.table.installEventFilter(self)
         self._ime_tail = ''          # text being composed on the list, shown at the end of the search box
         self._selection_connection = self.table.selectionModel().selectionChanged.connect(
@@ -3531,7 +3581,8 @@ class LibraryPage(QWidget):
         self.series.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.series.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.series.itemDoubleClicked.connect(
-            lambda it: self.open_current(it.data(Qt.ItemDataRole.UserRole) or ''))
+            lambda it: self.open_study(self._series_sig[0], it.data(Qt.ItemDataRole.UserRole) or '',
+                                       self._series_sig[1]))
         self.series.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.series.customContextMenuRequested.connect(self._series_menu)
         self._blank = QPixmap(THUMB_PX, THUMB_PX)
@@ -3658,6 +3709,8 @@ class LibraryPage(QWidget):
         main.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(main_w, 1)
 
+        self._refresh_timer = QTimer(self, singleShot=True)      # see refresh()
+        self._refresh_timer.timeout.connect(self.refresh)
         self._select_timer = QTimer(self)      # collapses bursts of arrow-key moves
         self._select_timer.setSingleShot(True)
         self._select_timer.setInterval(70)
@@ -3752,6 +3805,14 @@ class LibraryPage(QWidget):
             *(_field_text(self._tr, fields, f) for fields in r['fields'].values()
               for f in fields))).casefold()
 
+    def refresh(self):
+        """reload(), for what goes on in the background: not in the middle of a click."""
+        wait = 0 if self._closed else self.table.busy_for()
+        if wait:
+            self._refresh_timer.start(math.ceil(wait))
+        else:
+            self.reload()
+
     def reload(self):
         """Re-read folders and studies, keeping the selection."""
         if self._closed:
@@ -3773,7 +3834,7 @@ class LibraryPage(QWidget):
         hiding = frozenset(
             r['id'] for r in self._roots.values() if r['purpose'] == 'teaching'
             and self._is_collection(r['id'])) if self._library.setting('hide_diagnoses') else frozenset()
-        if hiding != self._hiding:
+        if changed := hiding != self._hiding:
             self._hiding, self._answer_shown = hiding, False
             self.hiding_changed.emit()
         self._arrange()
@@ -3784,6 +3845,8 @@ class LibraryPage(QWidget):
         self._restore_selection(keep, current)
         self._update_stack()
         self._select_timer.start()
+        if changed:
+            self._show_current()              # at once: the thumbnails may be those of another folder
         if self._marks_in != self._library.marks_in:       # from another PC
             self._marks_in = self._library.marks_in
             self.marks_changed.emit()
@@ -3962,6 +4025,17 @@ class LibraryPage(QWidget):
         view = self._view
         return view[1] if view[0] == 'root' and self._is_collection(view[1]) else None
 
+    def _only_root(self):
+        """The collection shown, if its diagnoses are hidden: its studies are shown and opened
+        from there or not at all.  In another folder the same study is not hidden."""
+        rid = self._viewed_root()
+        return rid if rid in self._hiding else None
+
+    def _places(self, row):
+        """[(folder, number of files)] where a study is, as far as it may be shown from there."""
+        only = self._only_root()
+        return [x for x in row['locations'] if only in (None, x[0])]
+
     def _arrange(self):
         """Set the page up for what the list shows.  For a research or teaching
         collection that is: its fields on the right under the study's details,
@@ -3978,6 +4052,9 @@ class LibraryPage(QWidget):
             return
         self._arranged = (purpose, anonymous, hiding)
         hh = self.table.horizontalHeader()
+        if purpose:             # before any is hidden: Qt leaves the place of the ID empty otherwise
+            hh.setSectionResizeMode(C_DESC, QHeaderView.ResizeMode.Interactive)
+            self.table.setColumnWidth(C_DESC, _DESC_WIDTH)
         for col, field in _COL_FIELDS.items():
             hh.setSectionHidden(col, field not in _FIELD_COLS.get(purpose, ())
                                 or (field == 'subject' and anonymous)
@@ -3987,10 +4064,8 @@ class LibraryPage(QWidget):
         hh.setSectionHidden(C_LOC, bool(purpose))            # all in the same place
         hh.setSectionHidden(C_ID, bool(purpose) and anonymous)     # the same as the name
         # With more columns than fit, one that takes what is left gets nothing.
-        hh.setSectionResizeMode(C_DESC, QHeaderView.ResizeMode.Interactive if purpose
-                                else QHeaderView.ResizeMode.Stretch)
-        if purpose:
-            self.table.setColumnWidth(C_DESC, _DESC_WIDTH)
+        if not purpose:
+            hh.setSectionResizeMode(C_DESC, QHeaderView.ResizeMode.Stretch)
         self._fit_titles()
         self._fit_table()
         if hh.isSectionHidden(hh.sortIndicatorSection()):
@@ -4626,11 +4701,11 @@ class LibraryPage(QWidget):
     def _set_series(self, row):
         rid, online = None, False
         if row is not None:
-            prefer = self._view[1] if self._view[0] in ('root', 'dir') else None
-            rid = self._library.pick_root(row['locations'], prefer)
+            places = self._places(row)
+            rid = self._library.pick_root(places, self._viewed_root())
             online = rid is not None
-            if not online:
-                rid = row['locations'][0][0]  # still list the series, from the index
+            if not online:                    # still list the series, from the index
+                rid = places[0][0] if places else self._only_root()
         unread = bool(row is not None and self._library.unread([row['study_uid']], rid))
         sig = None if row is None else (row['study_uid'], rid, online,
                                         row['n_series'], row['n_images'], unread)
@@ -4715,7 +4790,7 @@ class LibraryPage(QWidget):
     def open_selected(self):
         """Enter on the list: every selected study opens in a viewer tab of its
         own.  The one with the keyboard focus goes last, so it ends up shown."""
-        rows = self._selected_rows()
+        rows, only = self._selected_rows(), self._only_root()
         current = self._current_row()
         if current is None or len(rows) <= 1:
             self.open_current()
@@ -4723,21 +4798,32 @@ class LibraryPage(QWidget):
         self._flush_edits()
         others = [r for r in rows if r is not current]
         for row in others[:_OPEN_MANY_MAX - 1] + [current]:
-            if self._open_row(row) is False:
+            if self._open_row(row, root_id=only) is False:
                 return
         if len(others) > _OPEN_MANY_MAX - 1:
             self.message.emit(self._tr('lib_msg_open_many').format(n=_OPEN_MANY_MAX))
 
     def open_current(self, series_uid=''):
-        self._flush_edits()
-        row = self._current_row()
-        if row is not None:
-            self._open_row(row, series_uid)
+        uid = self._current_uid()
+        if uid is not None:
+            self.open_study(uid, series_uid)
 
-    def _open_row(self, row, series_uid=''):
+    def open_study(self, study_uid, series_uid='', root_id=None):
+        """This one, whatever is chosen in the list by now.  root_id: the folder that what was
+        clicked belongs to, and only from there: another may not hide the diagnosis.  Where they
+        are hidden it is always the collection shown, also for a thumbnail of the view before."""
+        only = self._only_root()
+        root_id = root_id if only is None else only
+        self._flush_edits()
+        n = self.model.row_of(study_uid)
+        if n >= 0:
+            self._open_row(self.model.rows[n], series_uid, root_id)
+
+    def _open_row(self, row, series_uid='', root_id=None):
         """-> False if the user has to wait before any study can be opened."""
-        prefer = self._view[1] if self._view[0] in ('root', 'dir') else None
-        uid, paths = row['study_uid'], []
+        if root_id is not None:
+            row = {**row, 'locations': [x for x in row['locations'] if x[0] == root_id]}
+        prefer, uid, paths, read_again = self._viewed_root(), row['study_uid'], [], False
         while not paths and row['locations']:         # on, if none of the files there were its own
             rid = self._library.pick_root(row['locations'], prefer)
             if rid is not None and not self._library.check_root(rid):
@@ -4747,12 +4833,17 @@ class LibraryPage(QWidget):
                 self.message.emit(self._tr('lib_msg_offline').format(
                     name=', '.join(self._root_name(r) for r, _n in row['locations'])))
                 return
+            rows = self.model.rows
             if not self._certain([uid], rid, whole=False):
                 return False
+            read_again = read_again or self.model.rows is not rows
             paths = self._library.study_files(uid, rid)
             row = {**row, 'locations': [x for x in row['locations'] if x[0] != rid]}
         if not paths:
-            self._still_here([uid])
+            if not read_again or self._still_here([uid], root_id):
+                # Gone since they were clicked.  The list may not know it yet: see refresh().
+                self.reload()
+                self.message.emit(self._tr('lib_msg_gone'))
             return
         self._library.mark_opened(uid)
         if row['status'] == STATUS_UNREAD:
@@ -4838,12 +4929,18 @@ class LibraryPage(QWidget):
         return left
 
     def _study_folder(self, row):
-        prefer = self._view[1] if self._view[0] in ('root', 'dir') else None
-        rid = self._library.pick_root(row['locations'], prefer)
-        if rid is None:
+        """The folder with the files of a study; None if they are not there, and the user is told."""
+        places = self._places(row)
+        rid = self._library.pick_root(places, self._viewed_root())
+        if places and (rid is None or not self._library.check_root(rid)):
+            self.reload()
+            self.message.emit(self._tr('lib_msg_offline').format(
+                name=', '.join(self._root_name(r) for r, _n in places)))
             return None
-        paths = self._library.study_files(row['study_uid'], rid)
+        paths = self._library.study_files(row['study_uid'], rid) if places else []
         if not paths:
+            self.reload()
+            self.message.emit(self._tr('lib_msg_gone'))
             return None
         try:
             return os.path.commonpath([os.path.dirname(p) for p in paths])
@@ -4955,7 +5052,7 @@ class LibraryPage(QWidget):
         a_export = menu.addAction(self._tr('lib_ex_series'))
         chosen = menu.exec(self.series.viewport().mapToGlobal(pos))
         if chosen is a_open:
-            self.open_current(series)
+            self.open_study(study, series, rid)
         elif chosen is a_export:
             self.export_studies_dialog([study], rid, series)
 
@@ -6089,7 +6186,7 @@ class LibraryPage(QWidget):
                       "  [stopped]" if res.get('cancelled') else "",
                       f"  [workers failed: {res['pool_error']}]" if res.get('pool_error')
                       else ("  [error]" if res.get('error') else "")))
-        self.reload()
+        self.refresh()
         reported = rid in self._after_copy     # the copy, as far as it went well
         self._after_copy.discard(rid)
         if res.get('unopened'):
@@ -6107,7 +6204,7 @@ class LibraryPage(QWidget):
     def _on_scan_idle(self):
         self._scan_text = ''
         self._show_work()
-        self.reload()
+        self.refresh()
 
     # ── keys, drops ───────────────────────────────────────────
     def _compose_search(self, commit, preedit):
