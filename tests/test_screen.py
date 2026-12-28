@@ -82,7 +82,7 @@ class ScreenTests(Waits, unittest.TestCase):
         """-> the picture that Copy Img puts on the clipboard, in place of what is there"""
         board, before = QApplication.clipboard(), QPixmap(3, 3)
         before.fill(QColor(255, 0, 0))
-        for _ in range(20):                         # on Windows another program can have it open just then
+        for _ in range(20 if QApplication.platformName() == 'windows' else 1):   # another program can have it open
             board.setPixmap(before)
             self.win.copy_active()
             if board.pixmap().size() != before.size():

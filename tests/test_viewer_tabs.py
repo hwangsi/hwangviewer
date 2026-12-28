@@ -473,7 +473,8 @@ class ViewerTabTests(Waits, unittest.TestCase):
 
     def test_a_thumbnail_opens_from_the_folder_it_is_of(self):
         """A teaching case that is in its original folder as well.  Just after another view was
-        chosen the thumbnails are still those of the case, whose diagnosis is hidden."""
+        chosen the thumbnails are still those of the case, whose diagnosis is hidden.  The other
+        way round, when they are those of the original, it has been hidden by now."""
         page = self.win.library_page
         page.add_folders([self.data])
         self.wait_idle()
@@ -525,11 +526,34 @@ class ViewerTabTests(Waits, unittest.TestCase):
                                                 if how == 'no longer there' else dv.tr('lib_msg_gone')])
                         continue
                     now = self.win._session
-                    self.assertEqual(now.source, f'study:{self.uid_a}@{seen}')
-                    self.assertEqual(now.grid.hiding, seen == rid)
-                    self.assertEqual('Test study' in now.tip, seen != rid)
-                    inside = [path_in(path, home) for panel in now.grid.panels for path, _ds in panel.series]
-                    self.assertEqual(set(inside), {seen == rid})
+                    self.assertEqual(now.source, f'study:{self.uid_a}@{rid}')
+                    self.assertTrue(now.grid.hiding)
+                    self.assertNotIn('Test study', now.tip)
+                    self.assertTrue(all(path_in(path, home) for panel in now.grid.panels for path, _ds in panel.series))
+        # Nothing hidden: from the folder of the thumbnail, both ways.
+        page.hide_diagnoses(False)
+        for seen, other in ((rid, folder), (folder, rid)):
+            self.win._close_all_sessions()
+            self.win._show_library(True)
+            page._show_view(('root', seen))
+            page.table.selectRow(row(self.uid_a))
+            self.pump(0.2)
+            page._show_view(('root', other))
+            page.series.itemDoubleClicked.emit(page.series.item(0))
+            self.assertEqual(self.win._session.source, f'study:{self.uid_a}@{seen}')
+        # A study of the view before that is not in the collection.
+        page.hide_diagnoses(True)
+        self.win._close_all_sessions()
+        self.win._show_library(True)
+        page._show_view(('root', folder))
+        page.table.selectRow(row(self.uid_b))
+        self.pump(0.2)
+        page._show_view(('root', rid))
+        said = []
+        page.message.connect(said.append)
+        page.series.itemDoubleClicked.emit(page.series.item(0))
+        self.assertTrue(self.on_library())
+        self.assertEqual(said, [dv.tr('lib_msg_gone')])
 
     def test_a_hidden_case_is_opened_from_its_collection_or_not_at_all(self):
         """The original of a teaching case is in the library as well, and a tab opened from there
@@ -619,7 +643,10 @@ class ViewerTabTests(Waits, unittest.TestCase):
                                 self.assertEqual(page._series_sig[1:3], (rid, False))
                                 self.assertEqual(page.series.count(), 3)
                                 if way == 'menu of a thumbnail':
-                                    self.assertIsNone(page._series_menu(thumbnail()))  # there is none
+                                    with mock.patch.object(QMenu, 'exec') as asked:    # there is none
+                                        page._series_menu(thumbnail())
+                                    asked.assert_not_called()
+                                    self.assertEqual(tabs(), [])
                                     continue
                             page.message.connect(said.append)
                             act()
@@ -665,8 +692,54 @@ class ViewerTabTests(Waits, unittest.TestCase):
                     move(True)
                     page.rescan([rid])
                     self.wait_idle()
-        page.message.disconnect(said.append)
         self.assertIn(offline, said)
+        # ...nor a folder that is not there any more, or not with these files.
+        move(False)
+        page.rescan([rid])
+        self.wait_idle()
+        for state, why in (('drive', offline), ('files, scanned', dv.tr('lib_msg_gone'))):
+            page.reload()
+            page.table.selectRow(page.proxy.mapFromSource(page.model.index(page.model.row_of(self.uid_a), 0)).row())
+            self.pump(0.2)
+            said.clear()
+            move(True)
+            if state != 'drive':
+                with mock.patch.object(page, 'refresh'):                    # the list is behind
+                    page.rescan([rid])
+                    self.wait_idle()
+            page.reveal_btn.click()
+            self.assertEqual((len(shown), said[-1]), (1, why))
+            move(False)
+            page.rescan([rid])
+            self.wait_idle()
+        # While several are opened the copies of the last one go, and the list hears of it.
+        page._show_view(('root', rid))
+        page.reload()
+        page.table.selectAll()
+        page.table.selectionModel().setCurrentIndex(
+            page.proxy.mapFromSource(page.model.index(page.model.row_of(self.uid_a), 0)),
+            page.table.selectionModel().SelectionFlag.NoUpdate)
+        self.pump(0.2)
+        said.clear()
+
+        def between(_paths, key, _series):
+            self.assertEqual(key, f'study:{self.uid_b}@{rid}')
+            move(True)
+            page._library.scan_root(rid)
+            page.reload()
+        page.open_files.connect(between)
+        page.open_selected()
+        page.open_files.disconnect(between)
+        self.assertIn(dv.tr('lib_msg_gone'), said)
+        self.assertNotIn(dv.tr('lib_msg_regrouped'), said)
+        self.assertEqual([t.source for t in tabs() if t.source.startswith(f'study:{self.uid_a}@')], [])
+        page.message.disconnect(said.append)
+        move(False)
+        page._library.scan_root(rid)
+        state = 'drive'
+        move(True)
+        page.rescan([rid])
+        self.wait_idle()
         # Not hidden, the original is opened when the copy cannot be, as from any folder.
         page.hide_diagnoses(False)
         self.win._close_all_sessions()
@@ -679,6 +752,43 @@ class ViewerTabTests(Waits, unittest.TestCase):
         self.assertEqual(page._series_sig[1], folder)
         page.hide_diagnoses(True)
         self.assertEqual(page._series_sig[1:3], (rid, False))
+
+    def test_files_that_were_moved_are_read_where_they_are_now(self):
+        """As many files as before, in another subfolder: neither the headers that were kept nor
+        the open tab are of any use."""
+        page = self.win.library_page
+        page.add_folders([self.data])
+        self.wait_idle()
+        page._show_view(('quick', 'all'))
+        for closed, name in ((True, 'a2'), (False, 'a3')):
+            self.open_study(self.uid_a)
+            session = self.win._session
+            if closed:
+                self.win._close_all_sessions()
+            self.win._show_library(True)
+            os.rename(self.a, os.path.join(self.data, name))
+            self.a = os.path.join(self.data, name)
+            page.rescan()
+            self.wait_idle()
+            page.reload()
+            self.open_study(self.uid_a)
+            now = self.win._session
+            if not closed:
+                self.assertIs(now, session)
+            paths = [path for panel in now.grid.panels for path, _ds in panel.series]
+            self.assertEqual(len(paths), 12)
+            self.assertTrue(all(path_in(path, self.a) for path in paths), paths[:1])
+            self.assertTrue(all(p._raw_pix is not None for p in now.grid.panels if p.series))
+        with mock.patch.object(dv.DicomViewer, '_scan_headers') as read:      # nothing has changed
+            self.win._show_library(True)
+            now.grid.panels[0].zoom = 2.5
+            self.open_study(self.uid_a)
+            self.assertIs(self.win._session, now)
+            self.assertEqual(now.grid.panels[0].zoom, 2.5)                    # as it was left
+            self.win._close_all_sessions()
+            self.open_study(self.uid_a)
+            self.assertEqual(len(self.win._series_list), 3)
+        read.assert_not_called()
 
     def test_what_the_overlay_leaves_out(self):
         ds = pydicom.Dataset()

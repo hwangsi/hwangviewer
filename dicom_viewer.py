@@ -282,7 +282,7 @@ def _install_crash_logging():
         pass
 
 
-# {folder path or 'study:<uid>@<root>': (n_files, [(Path, ds), ...])}, most recent last.
+# {folder path or 'study:<uid>@<root>': ([Path, ...] as asked for, [(Path, ds), ...])}, most recent last.
 # Bounded: with the library a session opens many studies, and each entry
 # holds every header of one of them.
 _header_cache: OrderedDict = OrderedDict()
@@ -5292,7 +5292,7 @@ class _ViewerSession:
 
     def __init__(self):
         self.source      = None     # what is loaded: a path or the library's key; None = empty tab
-        self.n_files     = 0
+        self.files       = []
         self.title       = ''
         self.short_titles = ()          # for when the tabs do not fit, the shortest last
         self.tip         = ''
@@ -6448,7 +6448,7 @@ class DicomViewer(QMainWindow):
     def _load_into_tab(self, candidates, cache_key, source):
         total = len(candidates)
         open_tab = self._session_by_source(source)
-        if open_tab is not None and open_tab.n_files == total:
+        if open_tab is not None and open_tab.files == candidates:
             # Already open and unchanged: show its tab as the user left it.
             self._activate_session(open_tab)
             self._show_library(False)
@@ -6467,18 +6467,18 @@ class DicomViewer(QMainWindow):
         cache_hit = False
 
         if cache_key and cache_key in _header_cache:
-            cached_n, cached_headers = _header_cache[cache_key]
-            if cached_n == total:
+            cached_files, cached_headers = _header_cache[cache_key]
+            if cached_files == candidates:
                 file_headers = list(cached_headers)
                 cache_hit    = True
                 _header_cache.move_to_end(cache_key)
             else:
-                del _header_cache[cache_key]   # file count changed
+                del _header_cache[cache_key]   # other files, or they were moved
 
         if not file_headers:
             file_headers = self._scan_headers(candidates)
             if cache_key and file_headers:
-                _header_cache[cache_key] = (total, list(file_headers))
+                _header_cache[cache_key] = (candidates, list(file_headers))
                 while len(_header_cache) > _HEADER_CACHE_MAX:
                     _header_cache.popitem(last=False)
 
@@ -6499,7 +6499,7 @@ class DicomViewer(QMainWindow):
         if session is None:
             self._progress_hide()
             return False
-        session.source, session.n_files, session.study = source, total, None
+        session.source, session.files, session.study = source, candidates, None
         session.grid.hide_diagnosis(self._hides_diagnosis(source))
         self._activate_session(session)
         self._show_library(False)

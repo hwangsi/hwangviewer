@@ -4810,8 +4810,10 @@ class LibraryPage(QWidget):
 
     def open_study(self, study_uid, series_uid='', root_id=None):
         """This one, whatever is chosen in the list by now.  root_id: the folder that what was
-        clicked belongs to, and only from there: another may not hide the diagnosis."""
-        root_id = self._only_root() if root_id is None else root_id
+        clicked belongs to, and only from there: another may not hide the diagnosis.  Where they
+        are hidden it is always the collection shown, also for a thumbnail of the view before."""
+        only = self._only_root()
+        root_id = root_id if only is None else only
         self._flush_edits()
         n = self.model.row_of(study_uid)
         if n >= 0:
@@ -4821,7 +4823,7 @@ class LibraryPage(QWidget):
         """-> False if the user has to wait before any study can be opened."""
         if root_id is not None:
             row = {**row, 'locations': [x for x in row['locations'] if x[0] == root_id]}
-        prefer, uid, paths, known = self._viewed_root(), row['study_uid'], [], bool(row['locations'])
+        prefer, uid, paths, read_again = self._viewed_root(), row['study_uid'], [], False
         while not paths and row['locations']:         # on, if none of the files there were its own
             rid = self._library.pick_root(row['locations'], prefer)
             if rid is not None and not self._library.check_root(rid):
@@ -4831,12 +4833,14 @@ class LibraryPage(QWidget):
                 self.message.emit(self._tr('lib_msg_offline').format(
                     name=', '.join(self._root_name(r) for r, _n in row['locations'])))
                 return
+            rows = self.model.rows
             if not self._certain([uid], rid, whole=False):
                 return False
+            read_again = read_again or self.model.rows is not rows
             paths = self._library.study_files(uid, rid)
             row = {**row, 'locations': [x for x in row['locations'] if x[0] != rid]}
         if not paths:
-            if not known or self._still_here([uid], root_id):
+            if not read_again or self._still_here([uid], root_id):
                 # Gone since they were clicked.  The list may not know it yet: see refresh().
                 self.reload()
                 self.message.emit(self._tr('lib_msg_gone'))
@@ -4925,14 +4929,18 @@ class LibraryPage(QWidget):
         return left
 
     def _study_folder(self, row):
+        """The folder with the files of a study; None if they are not there, and the user is told."""
         places = self._places(row)
         rid = self._library.pick_root(places, self._viewed_root())
-        if rid is None:
+        if places and (rid is None or not self._library.check_root(rid)):
+            self.reload()
             self.message.emit(self._tr('lib_msg_offline').format(
                 name=', '.join(self._root_name(r) for r, _n in places)))
             return None
-        paths = self._library.study_files(row['study_uid'], rid)
+        paths = self._library.study_files(row['study_uid'], rid) if places else []
         if not paths:
+            self.reload()
+            self.message.emit(self._tr('lib_msg_gone'))
             return None
         try:
             return os.path.commonpath([os.path.dirname(p) for p in paths])
