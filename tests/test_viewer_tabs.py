@@ -970,7 +970,8 @@ class ViewerTabTests(Waits, unittest.TestCase):
                                        if b.isVisible() and b.x() > button.x()), after.y()))
             self.assertEqual(len(places), 2, places)        # one for each number of series
             arrows.append(places)
-        self.assertNotEqual(*arrows)
+        if win.width() > 2000:                              # (Windows makes no window wider than the screen)
+            self.assertNotEqual(*arrows)
         win._series_list, win._series_page = series, 0
 
     # ── what a study is not shown without ─────────────────────
