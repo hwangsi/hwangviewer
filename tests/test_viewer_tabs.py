@@ -24,6 +24,7 @@ try:
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
     import dicom_viewer as dv
+    import hv_library_ui
     HAVE_QT = True
 except ImportError:
     HAVE_QT = False
@@ -31,6 +32,10 @@ except ImportError:
 from make_dicom import write_study                  # noqa: E402
 from qt_cleanup import close_viewer                 # noqa: E402
 from qt_wait import Waits, until_idle               # noqa: E402
+
+
+def path_in(path, folder):
+    return os.path.realpath(path).startswith(os.path.realpath(folder) + os.sep)
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 is not installed")
@@ -517,15 +522,163 @@ class ViewerTabTests(Waits, unittest.TestCase):
                         self.assertTrue(self.on_library())
                         self.assertTrue(self.win._session is before and before.source is None)
                         self.assertEqual(said, [dv.tr('lib_msg_offline').format(name='Cases')
-                                                if how == 'no longer there' else dv.tr('lib_msg_regrouped')])
+                                                if how == 'no longer there' else dv.tr('lib_msg_gone')])
                         continue
                     now = self.win._session
                     self.assertEqual(now.source, f'study:{self.uid_a}@{seen}')
                     self.assertEqual(now.grid.hiding, seen == rid)
                     self.assertEqual('Test study' in now.tip, seen != rid)
-                    inside = [os.path.realpath(path).startswith(os.path.realpath(home) + os.sep)
-                              for panel in now.grid.panels for path, _ds in panel.series]
+                    inside = [path_in(path, home) for panel in now.grid.panels for path, _ds in panel.series]
                     self.assertEqual(set(inside), {seen == rid})
+
+    def test_a_hidden_case_is_opened_from_its_collection_or_not_at_all(self):
+        """The original of a teaching case is in the library as well, and a tab opened from there
+        shows the answer.  The copies are gone, or their drive is: the scan knows it or not yet,
+        and the list, which waits for the second press of a double click, or not yet."""
+        page, left = self.win.library_page, Qt.MouseButton.LeftButton
+        page.add_folders([self.data])
+        self.wait_idle()
+        folder = next(iter(page._roots))
+        rid, _ = page.new_collection('Cases', os.path.join(self.tmp, 'home'), purpose='teaching')
+        page.add_to_collection([self.uid_a, self.uid_b], rid)
+        self.pump_until(lambda: not page.copier.busy())
+        self.wait_idle()
+        page._show_view(('root', folder))
+        self.open_study(self.uid_a)
+        panel = self.win.viewer_grid.active_panel
+        self.win.marks.put([panel._new_mark('text', [[20.0, 20.0]], text='THE ANSWER')])
+        page.hide_diagnoses(True)
+        cases, away = page._roots[rid]['path'], os.path.join(self.tmp, 'away')
+        copies = page._library.study_files(self.uid_a, rid)
+        self.assertEqual(len(copies), 12)
+
+        def place():
+            index = page.proxy.mapFromSource(page.model.index(page.model.row_of(self.uid_a), 1))
+            return page.table.visualRect(index).center()
+
+        def second_press():
+            QTest.mouseDClick(page.table.viewport(), left, pos=place())
+            QTest.mouseRelease(page.table.viewport(), left, pos=place())
+
+        def with_the_other():
+            page.table.selectAll()
+            QTest.keyClick(page.table, Qt.Key.Key_Return)
+
+        def menu(show, pos):
+            with mock.patch.object(QMenu, 'exec', lambda menu, _at: menu.actions()[0]):
+                show(pos)
+        thumbnail = lambda: page.series.visualItemRect(page.series.item(0)).center()            # noqa: E731
+        ways = {'double click': second_press,
+                'Enter': lambda: QTest.keyClick(page.table, Qt.Key.Key_Return),
+                'two at once': with_the_other,
+                'button': lambda: page.open_btn.click(),
+                'menu': lambda: menu(page._study_menu, place()),
+                'thumbnail': lambda: page.series.itemDoubleClicked.emit(page.series.item(0)),
+                'menu of a thumbnail': lambda: menu(page._series_menu, thumbnail())}
+
+        def move(there):
+            """The copies of the case, or all of the collection."""
+            if state.startswith('drive'):
+                os.rename(*((cases, away) if there else (away, cases)))
+            else:
+                for n, path in enumerate(copies):
+                    os.rename(*((path, f'{away}-{n}') if there else (f'{away}-{n}', path)))
+
+        def tabs():
+            return [s for s in self.win._sessions if s.source is not None]
+        offline = dv.tr('lib_msg_offline').format(name='Cases')
+        for state in ('all there', 'files', 'files, scanned', 'drive', 'drive, scanned', 'drive, list renewed'):
+            for way, act in ways.items():
+                with self.subTest(state, way=way):
+                    self.win._close_all_sessions()
+                    self.win._show_library(True)
+                    dv._header_cache.clear()
+                    page._show_view(('root', rid))
+                    page.reload()
+                    self.pump(0.2)
+                    said = []
+                    with mock.patch.object(QApplication, 'doubleClickInterval', lambda: 60000), \
+                            mock.patch.object(QMessageBox, 'warning', lambda *a: said.append(a[2])):
+                        page.table.setFocus()
+                        QTest.mouseClick(page.table.viewport(), left, pos=place())
+                        self.pump(0.2)
+                        self.assertEqual((page._detail_uid, page._series_sig[1]), (self.uid_a, rid))
+                        if state != 'all there':
+                            move(True)
+                        try:
+                            if 'scanned' in state or 'renewed' in state:
+                                page.rescan([rid])
+                                self.wait_idle()
+                                self.assertEqual(len(page._library.study_files(self.uid_a, rid)),
+                                                 12 if state.startswith('drive') else 0)
+                                self.assertTrue(page._refresh_timer.isActive())        # the list is as it was
+                            if 'renewed' in state:
+                                page.reload()
+                                QTest.mouseClick(page.table.viewport(), left, pos=place())     # on a new row
+                                self.pump(0.2)
+                                self.assertEqual(page._series_sig[1:3], (rid, False))
+                                self.assertEqual(page.series.count(), 3)
+                                if way == 'menu of a thumbnail':
+                                    self.assertIsNone(page._series_menu(thumbnail()))  # there is none
+                                    continue
+                            page.message.connect(said.append)
+                            act()
+                            page.message.disconnect(said.append)
+                            self.pump(0.3)
+                            for tab in tabs():
+                                self.assertIn(tab.source, (f'study:{self.uid_a}@{rid}', f'study:{self.uid_b}@{rid}'))
+                                self.assertTrue(tab.grid.hiding)
+                                self.assertNotIn('Test study', tab.tip)
+                                for panel in [p for p in tab.grid.panels if p.series]:
+                                    self.assertNotIn('Test study', str(panel._corner_text(panel._get_ds())))
+                                    self.assertFalse([m for m in panel.annotations() if m['type'] == 'text'])
+                                    for path, ds in panel.series:
+                                        self.assertTrue(path_in(path, cases), path)
+                                        self.assertEqual(f'study:{ds.StudyInstanceUID}@{rid}', tab.source)
+                            others = [t for t in tabs() if t.source.startswith(f'study:{self.uid_b}@')]
+                            self.assertEqual(len(others), way == 'two at once' and not state.startswith('drive'))
+                            self.assertEqual(len(tabs()) - len(others), state == 'all there')
+                            if state != 'all there':
+                                self.assertIn({'files': dv.tr('dlg_no_dicom'),
+                                               'files, scanned': dv.tr('lib_msg_gone')}.get(state, offline), said)
+                                self.assertTrue(self.on_library() or others)
+                            if state == 'files, scanned':                   # the list knows it now
+                                self.assertEqual(page.proxy.rowCount(), 1)
+                        finally:
+                            if state != 'all there':
+                                move(False)
+                                page.rescan([rid])
+                                self.wait_idle()
+        # Nor is the folder of the original shown in the Explorer.
+        state, shown, said = 'drive', [], []
+        page._show_view(('root', rid))
+        page.message.connect(said.append)
+        with mock.patch.object(hv_library_ui.QDesktopServices, 'openUrl', lambda url: shown.append(url.toLocalFile())):
+            for there in (True, False):
+                page.reload()
+                page.table.selectRow(page.proxy.mapFromSource(page.model.index(page.model.row_of(self.uid_a), 0)).row())
+                self.pump(0.2)
+                page.reveal_btn.click()
+                self.assertEqual(len(shown), 1)
+                if there:
+                    self.assertTrue(path_in(shown[0], cases))
+                    move(True)
+                    page.rescan([rid])
+                    self.wait_idle()
+        page.message.disconnect(said.append)
+        self.assertIn(offline, said)
+        # Not hidden, the original is opened when the copy cannot be, as from any folder.
+        page.hide_diagnoses(False)
+        self.win._close_all_sessions()
+        self.win._show_library(True)
+        self.open_study(self.uid_a)
+        self.assertEqual([t.source for t in tabs()], [f'study:{self.uid_a}@{folder}'])
+        self.assertIn('THE ANSWER', str(self.win.viewer_grid.active_panel.annotations()))
+        # Hidden again while the thumbnails are those of the original: they are not any more.
+        self.win._show_library(True)
+        self.assertEqual(page._series_sig[1], folder)
+        page.hide_diagnoses(True)
+        self.assertEqual(page._series_sig[1:3], (rid, False))
 
     def test_what_the_overlay_leaves_out(self):
         ds = pydicom.Dataset()

@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
     from PyQt6.QtCore import QEvent, QPoint, QRect, QSize, QSizeF, Qt
-    from PyQt6.QtGui import QColor, QImage, QPixmap, QResizeEvent
+    from PyQt6.QtGui import QColor, QFont, QFontMetrics, QImage, QPixmap, QResizeEvent
     from PyQt6.QtWidgets import QApplication
     import dicom_viewer as dv
     HAVE_QT = True
@@ -72,8 +72,23 @@ class ScreenTests(Waits, unittest.TestCase):
     def at_scale(self, panel, ratio):
         """The panel believes that it is on a screen with this scale, and is told so by Qt."""
         panel.devicePixelRatioF = lambda: ratio
-        self.app.sendEvent(panel, QEvent(QEvent.Type.DevicePixelRatioChange))
+        if dv._RATIO_CHANGE is None:                # before Qt 6.6
+            panel._make_display()
+        else:
+            self.app.sendEvent(panel, QEvent(dv._RATIO_CHANGE))
         self.assertEqual(panel._disp_pix.devicePixelRatio(), ratio)
+
+    def copied(self):
+        """-> the picture that Copy Img puts on the clipboard, in place of what is there"""
+        board, before = QApplication.clipboard(), QPixmap(3, 3)
+        before.fill(QColor(255, 0, 0))
+        for _ in range(20):                         # on Windows another program can have it open just then
+            board.setPixmap(before)
+            self.win.copy_active()
+            if board.pixmap().size() != before.size():
+                return board.pixmap()
+            self.pump(0.05)
+        self.fail('nothing was copied')
 
     def on_screen(self, panel, ratio, grey=True):
         """-> grey values of the panel as such a screen shows it"""
@@ -144,7 +159,7 @@ class ScreenTests(Waits, unittest.TestCase):
             for zoom in (1.0, 2.0):
                 panel.zoom = zoom
                 panel._make_display()
-                got, box = self.grey(self.win.viewer_grid.grab_active()), panel.letterbox()
+                got, box = self.grey(self.copied()), panel.letterbox()
                 self.assertEqual(got.shape, (round(box.height() * ratio), round(box.width() * ratio)))
                 edges = [got[0].min(), got[-1].min(), got[:, 0].min(), got[:, -1].min()]
                 if zoom == 1.0:                             # the frame at the very edge of the image is there
@@ -166,9 +181,12 @@ class ScreenTests(Waits, unittest.TestCase):
                     panel.set_overlay_visibility(tags, True)
                     shot = self.on_screen(panel, scale, grey=False)
                     with mock.patch.object(panel, 'grab', lambda: shot):
-                        got = self.grey(self.win.viewer_grid.grab_active())
-                    if tags or pan[0] > 1000:
+                        got = self.grey(self.copied())
+                    if tags or pan[0] > 1000:               # to the pixel, at the far edge of the panel as well
                         wanted = box.width(), box.height()
+                        self.assertEqual(list(got.shape), [
+                            min(round(at * scale) + round(n * scale), end) - round(at * scale) for at, n, end in (
+                                (box.y(), box.height(), shot.height()), (box.x(), box.width(), shot.width()))])
                     elif zoom < 1:
                         wanted = size.width(), size.height()
                     else:
@@ -195,6 +213,9 @@ class ScreenTests(Waits, unittest.TestCase):
                         got = self.grey(self.win.viewer_grid.grab_active())
                     self.assertEqual(min(e.min() for e in (got[0], got[-1], got[:, 0], got[:, -1])), 255,
                                      (size, scale, zoom, pan))
+                    white = self.grey(shot) == 255              # and no line of the image is missing
+                    seen = [np.flatnonzero(white.any(axis)) for axis in (1, 0)]
+                    self.assertEqual(got.shape, tuple(at[-1] - at[0] + 1 for at in seen), (size, scale, zoom, pan))
         panel.wl, panel.ww = 1500.0, 3000.0
         panel._render()
         self.win.resize(1400, 900)
@@ -203,7 +224,7 @@ class ScreenTests(Waits, unittest.TestCase):
         panel.zoom = 0.5
         panel._make_display()
         self.win.marks.put([panel._new_mark('text', [[20.0, 370.0]], text='beside the image')])
-        self.assertEqual(self.win.viewer_grid.grab_active().width(), round(panel.letterbox().width() * ratio))
+        self.assertEqual(self.copied().width(), round(panel.letterbox().width() * ratio))
         panel.set_overlay_visibility(True, True)
         # the same at a scale of 150 %
         panel.zoom = 1.0
@@ -221,11 +242,10 @@ class ScreenTests(Waits, unittest.TestCase):
         self.win.viewer_grid.set_image_offset(-60, 0)
         self.pump(0.05)
         panel = self.win.viewer_grid.active_panel
-        self.win.copy_active()
-        got, box = QApplication.clipboard().pixmap(), panel.letterbox()
+        got, box = self.copied(), panel.letterbox()
         self.assertEqual((got.width(), got.height()), (round(box.width() * ratio), round(box.height() * ratio)))
         panel.clear()
-        got = self.win.viewer_grid.grab_active()
+        got = self.copied()
         self.assertEqual(got.size(), (QSizeF(panel.size()) * ratio).toSize())        # (as Qt rounds, not Python)
 
     def test_the_cross_is_at_the_same_place_of_the_image(self):
@@ -358,7 +378,7 @@ class ScreenTests(Waits, unittest.TestCase):
         write_study(folder, series=[(1, 'Axial', 2)])
         self.win._load_path(folder)
         grid, taken = self.win.viewer_grid, []
-        for begun, change in ((False, 'size'), (True, 'size'), (True, 'scale')):
+        for begun, change in ((False, 'size'), (True, 'size'), (True, 'scale'))[:3 if dv._RATIO_CHANGE else 2]:
             self.win._select_area_pixmap(taken.append)
             selector = grid.findChild(dv._AreaSelector)
             if begun:
@@ -366,7 +386,7 @@ class ScreenTests(Waits, unittest.TestCase):
             if change == 'size':
                 self.win.resize(self.win.width() - 200, 800)
             else:                                   # to a monitor on which it has the same size
-                self.app.sendEvent(grid, QEvent(QEvent.Type.DevicePixelRatioChange))
+                self.app.sendEvent(grid, QEvent(dv._RATIO_CHANGE))
             self.pump(0.1)
             self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             self.assertIsNone(grid.findChild(dv._AreaSelector))
@@ -473,17 +493,21 @@ class ScreenTests(Waits, unittest.TestCase):
         # At a scale of 200 % the letters can be a little wider than they were measured, by less than
         # the padding (6) to their right.
         spare = 0 if lw.devicePixelRatioF() == 1 else 5
-        wrapped = []
+        letters, wrapped = QFont('Consolas'), []
+        letters.setPixelSize(11)                        # as small as they get
         for n in range(16, 80):
             for _label, pairs in self.win._series_list:
-                pairs[0][1].SeriesDescription = 'M' * (n // 4) + 'i' * (n % 4)
+                pairs[0][1].SeriesDescription = text = 'M' * (n // 4) + 'i' * (n % 4)
             self.win.sidebar.populate(self.win._series_list, [QPixmap(144, 144)] * 11)
             self.app.processEvents()
             wanted = max(lw.sizeHintForIndex(lw.model().index(row, 0)).width() for row in range(lw.count()))
-            wrapped.append(lw.wordWrap())               # with a description that is too long at any size
+            wrapped.append((lw.wordWrap(), QFontMetrics(letters).horizontalAdvance(f'[11] {text}')))
             self.assertTrue(lw.wordWrap() or wanted <= lw.viewport().width() + spare,
                             (n, wanted, lw.viewport().width()))
-        self.assertEqual((wrapped[0], wrapped[-1]), (False, True))
+        # In more than one line from a certain width on.  (Not from a certain n: three i are wider
+        # than an M where all letters have the same width.)
+        one, more = ([width for how, width in wrapped if how == w] for w in (False, True))
+        self.assertLess(max(one), min(more))
 
     def test_the_first_size_is_large_enough_to_be_maximised(self):
         """Made larger than its first size by the buttons, the window would not fill the screen."""

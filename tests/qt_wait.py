@@ -21,7 +21,7 @@ except ImportError:                          # the tests that need it are skippe
 
 # Qt's offscreen platform finds no fonts on Windows unless it is told where they are.
 # Every letter is then a wide box, and titles are cut that fit in the real window.
-if sys.platform == 'win32' and os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
+if sys.platform == 'win32' and os.environ.get('QT_QPA_PLATFORM', '').startswith('offscreen'):
     os.environ.setdefault('QT_QPA_FONTDIR', os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Fonts'))
 
 ROUNDS = 4                                   # of events with nothing at work: one can lead to the next

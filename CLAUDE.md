@@ -215,18 +215,18 @@ v4.9.4 (2026-12-28) — 고해상도 모니터: 화면의 화소만큼 그리는
 |--------|------|------|
 | `Library` | hv_library.py:849 | SQLite 색인: 폴더 등록, 스캔, 스터디·시리즈 조회, 상태/메모/태그 |
 | `_SyntheticIds` | hv_library.py:508 | UID 없는 파일의 스터디·시리즈 ID (폴더 내용 기반) |
-| `LibraryScanner` | hv_library_ui.py:1978 | 백그라운드 스캔 스레드 (등록 폴더를 차례로 색인, Qt 시그널로 진행 보고) |
-| `CollectionCopier` | hv_library_ui.py:2065 | 컬렉션으로 복사하고 검사를 내보내는 백그라운드 스레드 (작업을 차례로, 진행·중지) |
-| `_FormDialog` | hv_library_ui.py:2904 | 폴더를 만드는 창의 공통 부분 (저장 위치, 고르는 단추, 글에 맞춘 높이. 아래로 자라다 화면을 벗어나면 위로 옮긴다) |
-| `_ExportDialog` | hv_library_ui.py:3105 | 검사 내보내기 (형식, 시리즈 이름, 저장 위치·폴더 이름, 안 되는 이유) |
-| `_SourceTree` | hv_library_ui.py:2547 | 왼쪽 트리: 스터디를 컬렉션 위에 드롭 |
-| `_NewCollectionDialog` | hv_library_ui.py:3001 | 새 컬렉션 (이름, 저장 위치, 익명화 여부·번호 앞글자·날짜 처리, 클라우드 동기화 경고) |
-| `_FieldsForm` | hv_library_ui.py:2663 | 연구·교육 컬렉션의 입력 칸 (오른쪽, 상세 아래) |
-| `_ReadingDialog` | hv_library_ui.py:3263 | 파일을 다시 읽는 동안의 진행과 취소 (`_certain`) |
-| `_LeftOutDialog` | hv_library_ui.py:3214 | 익명화 사본이나 내보내기에서 빠진 영상, 옮기지 않은 입력 칸의 목록 |
-| `_StudyModel` / `_StudyProxy` | hv_library_ui.py:2359 / 2497 | 스터디 표 모델, 검색·기간·모달리티·보기 필터와 정렬 |
+| `LibraryScanner` | hv_library_ui.py:1983 | 백그라운드 스캔 스레드 (등록 폴더를 차례로 색인, Qt 시그널로 진행 보고) |
+| `CollectionCopier` | hv_library_ui.py:2070 | 컬렉션으로 복사하고 검사를 내보내는 백그라운드 스레드 (작업을 차례로, 진행·중지) |
+| `_FormDialog` | hv_library_ui.py:2909 | 폴더를 만드는 창의 공통 부분 (저장 위치, 고르는 단추, 글에 맞춘 높이. 아래로 자라다 화면을 벗어나면 위로 옮긴다) |
+| `_ExportDialog` | hv_library_ui.py:3110 | 검사 내보내기 (형식, 시리즈 이름, 저장 위치·폴더 이름, 안 되는 이유) |
+| `_SourceTree` | hv_library_ui.py:2552 | 왼쪽 트리: 스터디를 컬렉션 위에 드롭 |
+| `_NewCollectionDialog` | hv_library_ui.py:3006 | 새 컬렉션 (이름, 저장 위치, 익명화 여부·번호 앞글자·날짜 처리, 클라우드 동기화 경고) |
+| `_FieldsForm` | hv_library_ui.py:2668 | 연구·교육 컬렉션의 입력 칸 (오른쪽, 상세 아래) |
+| `_ReadingDialog` | hv_library_ui.py:3268 | 파일을 다시 읽는 동안의 진행과 취소 (`_certain`) |
+| `_LeftOutDialog` | hv_library_ui.py:3219 | 익명화 사본이나 내보내기에서 빠진 영상, 옮기지 않은 입력 칸의 목록 |
+| `_StudyModel` / `_StudyProxy` | hv_library_ui.py:2364 / 2502 | 스터디 표 모델, 검색·기간·모달리티·보기 필터와 정렬 |
 | `ReviewDialog` / `Item` / `_Canvas` | hv_review_ui.py:194 / 55 / 93 | 초음파 확인 창 / 확인하는 영상 하나 / 끌어서 지우는 그림 |
-| `LibraryPage` | hv_library_ui.py:3301 | 라이브러리 화면 (소스 트리, 검색, 스터디 표, 시리즈 썸네일, 상세) |
+| `LibraryPage` | hv_library_ui.py:3306 | 라이브러리 화면 (소스 트리, 검색, 스터디 표, 시리즈 썸네일, 상세) |
 
 ## 주요 함수 위치
 
@@ -283,21 +283,21 @@ v4.9.4 (2026-12-28) — 고해상도 모니터: 화면의 화소만큼 그리는
 | `convert_series()` / `_arrange()` / `_step()` / `_volumes()` | hv_nifti.py:597 / 358 / 306 / 335 | NIfTI 워커 작업 하나 / 영상을 볼륨으로 나누기 / 간격 확인 / 같은 자리의 여러 영상 나누기 |
 | `anonymize_files()` / `anonymize_studies()` | hv_anonymize.py:1115 / 1134 | 워커 작업 하나 / 복사 작업 전체 |
 | `image_regions()` / `erased_frame()` / `_erase()` / `_is_black()` | hv_anonymize.py:345 / 406 / 485 / 530 | 초음파 영상의 영역 / 지운 화소(화면과 사본 공용) / 데이터셋의 화소 바꾸기 / 쓴 파일 확인 |
-| `LibraryPage._review()` / `_add_reviewed()` | hv_library_ui.py:5193 / 5215 | 확인 창 띄우기 / 확인한 영상 복사 |
+| `LibraryPage._review()` / `_add_reviewed()` | hv_library_ui.py:5216 / 5238 | 확인 창 띄우기 / 확인한 영상 복사 |
 | `Library._carry_fields()` / `text_identifiers()` / `found_in_text()` | hv_library.py:2257 / hv_anonymize.py:700 / 770 | 적어 둔 내용을 익명화 사본으로 옮기기 / 글에서 찾을 이름·번호·날짜 / 글 검사 |
 | `why_not()` / `anonymize()` / `_passes()` | hv_anonymize.py:365 / 961 / 1000 | 빼야 할 영상인지 / 데이터셋 익명화 / 쓴 파일 다시 검사 |
-| `LibraryPage.save_linking_table()` / `save_list()` / `_save_table()` | hv_library_ui.py:5491 / 5513 / 5461 | 연결표 / 검사 목록 저장 (`.xlsx` 또는 CSV) / 둘이 같이 쓰는 파일 쓰기 |
-| `LibraryPage.measurements_dialog()` / `measured_dialog()` / `_table_of()` | hv_library_ui.py:5556 / 5569 / 5606 | 측정값 저장: 고른 스터디 / 뷰어의 탭 / 표의 행 |
-| `LibraryPage.hide_diagnoses()` / `_cover()` / `hides_diagnosis()` | hv_library_ui.py:4093 / 4107 / 4087 | 진단 가리기 켜고 끄기 / 고른 검사의 칸 가리기 / 뷰어가 묻는 것 |
+| `LibraryPage.save_linking_table()` / `save_list()` / `_save_table()` | hv_library_ui.py:5514 / 5536 / 5484 | 연결표 / 검사 목록 저장 (`.xlsx` 또는 CSV) / 둘이 같이 쓰는 파일 쓰기 |
+| `LibraryPage.measurements_dialog()` / `measured_dialog()` / `_table_of()` | hv_library_ui.py:5579 / 5592 / 5629 | 측정값 저장: 고른 스터디 / 뷰어의 탭 / 표의 행 |
+| `LibraryPage.hide_diagnoses()` / `_cover()` / `hides_diagnosis()` | hv_library_ui.py:4111 / 4125 / 4105 | 진단 가리기 켜고 끄기 / 고른 검사의 칸 가리기 / 뷰어가 묻는 것 |
 | `ViewerGrid.hide_diagnosis()` | 4499 | 그 탭의 오버레이에서 검사명 빼기 |
-| `LibraryPage.add_to_collection()` / `take_out()` / `delete_collection()` | hv_library_ui.py:5120 / 5657 / 5736 | 컬렉션에 복사 / 빼기 / 삭제 |
-| `LibraryPage.export_studies_dialog()` / `_on_exported()` | hv_library_ui.py:5322 / 5377 | 내보내기 창 / 결과 알리기 |
-| `LibraryPage._set_conditions()` / `_on_conditions()` / `save_filter()` / `_count()` | hv_library_ui.py:4335 / 4360 / 4415 / 4371 | 검색란과 단추 채우기 / 사용자가 조건을 바꿨을 때 / 필터 저장 / 필터가 찾는 검사 수 |
+| `LibraryPage.add_to_collection()` / `take_out()` / `delete_collection()` | hv_library_ui.py:5143 / 5680 / 5759 | 컬렉션에 복사 / 빼기 / 삭제 |
+| `LibraryPage.export_studies_dialog()` / `_on_exported()` | hv_library_ui.py:5345 / 5400 | 내보내기 창 / 결과 알리기 |
+| `LibraryPage._set_conditions()` / `_on_conditions()` / `save_filter()` / `_count()` | hv_library_ui.py:4353 / 4378 / 4433 / 4389 | 검색란과 단추 채우기 / 사용자가 조건을 바꿨을 때 / 필터 저장 / 필터가 찾는 검사 수 |
 | `merge_fields()` | hv_collection.py:314 | 입력 칸의 3-way 병합 |
-| `LibraryPage._arrange()` / `_show_fields()` / `_save_fields()` | hv_library_ui.py:4021 / 4627 / 4648 | 보는 컬렉션에 맞게 열·오른쪽 칸 배치 / 입력 칸 채우기 / 저장 |
+| `LibraryPage._arrange()` / `_show_fields()` / `_save_fields()` | hv_library_ui.py:4039 / 4645 / 4666 | 보는 컬렉션에 맞게 열·오른쪽 칸 배치 / 입력 칸 채우기 / 저장 |
 | `DicomViewer._close_sources()` | 6868 | 휴지통으로 갈 사본을 열어 둔 탭 닫기 |
-| `_dir_tree()` / `LibraryPage._attach_dirs()` | hv_library_ui.py:1815 / 3927 | 하위 폴더 트리 만들기 / 펼칠 때만 항목 생성 |
-| `LibraryPage.reload()` / `open_selected()` / `add_folders()` | hv_library_ui.py:3811 / 4772 / 5767 | 목록 새로고침 / 선택 스터디 열기(여러 개면 탭 하나씩) / 폴더 등록 + 스캔 |
+| `_dir_tree()` / `LibraryPage._attach_dirs()` | hv_library_ui.py:1820 / 3934 | 하위 폴더 트리 만들기 / 펼칠 때만 항목 생성 |
+| `LibraryPage.reload()` / `open_selected()` / `add_folders()` | hv_library_ui.py:3816 / 4790 / 5790 | 목록 새로고침 / 선택 스터디 열기(여러 개면 탭 하나씩) / 폴더 등록 + 스캔 |
 
 ## 확장 지점 (`hv_extend.py`, v4.9.3)
 
@@ -430,6 +430,7 @@ v4.9.4 (2026-12-28) — 고해상도 모니터: 화면의 화소만큼 그리는
 - 칸은 비우지 않고 **감추기만** 한다. 비우면 저장 타이머가 빈 내용을 저장한다. 쓰고 있던 칸이 감춰지면 초점을 목록으로 옮긴다(`_cover`). Qt에 맡기면 다음 칸(분과)으로 가서, 목록을 움직이려는 ↓가 분과를 바꾼다
 - `답 보기`는 고른 검사 하나에만, 다른 검사를 고를 때까지다 (`_answer_shown`)
 - 뷰어: 그 컬렉션에서 연 탭(`study:<uid>@<root_id>`)은 오버레이에서 검사명과 프로토콜명, 탭 툴팁에서 검사명이 빠진다. `hiding_changed` 시그널이 오면 열린 탭 모두 `hides_diagnosis(source)`로 다시 묻는다
+- **가림은 어느 폴더에서 열었는지(`@<root_id>`)를 따른다.** 같은 검사가 원본 폴더에도 있으므로, 그 컬렉션을 보는 동안에는 다른 폴더로 넘어가면 안 된다. `_only_root()`가 그 컬렉션이면 여는 길(표, Enter, 여러 개, 단추, 메뉴), 썸네일(`_set_series`), 탐색기에서 열기가 모두 `_places()`나 `root_id`로 거기에 묶이고, 파일이 없거나 오프라인이면 열지 않고 알린다. 다른 보기에서는 전처럼 연결된 다른 폴더에서 연다. 스캔이 사본이 없어진 것을 알아도 목록은 더블클릭이 끝날 때까지 옛것이므로(`refresh`), 목록의 행이 아니라 색인에서 받은 파일로 판단할 것. 검사를 열거나 보여 주는 길을 새로 만들면 여기를 거치게 할 것 (`test_a_hidden_case_is_opened_from_its_collection_or_not_at_all`)
 - 가리지 않는 것: 컬렉션 이름, 시리즈 이름, `전체 스터디` 같은 다른 보기
 
 ### 검사 목록 저장
@@ -497,7 +498,7 @@ v4.9.4 (2026-12-28) — 고해상도 모니터: 화면의 화소만큼 그리는
 - 여러 환자의 파일이 섞인 검사(`row['patients']`): 환자 이름 앞의 삼각형(`_warning_pixmap`)과 툴팁, 상세의 주황색 줄(`d_mixed`; 좁아서 잘리므로 다른 환자만 적는다. 여러 검사를 고르면 몇 건인지). 다른 환자의 이름과 ID로도 검색된다. 그 줄이 나올 때 창이 커지지 않도록 메모 칸의 높이에서 그만큼 뺀다(`_fit_memo`; 메모를 가린 동안에는 빈 줄을 남겨 둔다). 줄이는 것이 먼저다: Qt는 위젯을 보이는 순간 창의 최소 크기를 다시 정한다. 줄의 높이는 고정한다: `QLabel`의 높이는 글자의 종류(한글, 로마자, 빈 글)에 따라 다르다
 - 맨 왼쪽 위 칸(상태 열의 제목)은 정렬이 아니라 모두 선택이다 (`_Header.all_wanted` → `_select_all`; 목록에 보이는 것만). 칸의 오른쪽 끝은 폭 조절로 남겨 두었다. 상태순 정렬은 제목 우클릭 메뉴(`_header_menu`)
 - 컬렉션에 끌어다 놓기(`_SourceTree._collection_at`): 줄에 꼭 맞추지 않아도 된다. `컬렉션` 제목은 첫 컬렉션, 마지막 줄 아래 세 줄(`_SLACK`)까지는 마지막 컬렉션으로 본다. 그보다 아래와 폴더 위는 받지 않는다 (복사하지 않고 놓을 자리). 어디로 들어갈지는 테두리로 보인다. 고른 줄은 `_StudyTable.chosen`으로 읽는다: `selectedIndexes`나 `selectedRows`는 2만 줄에서 0.5초 넘게 걸린다. 끌 때 따라오는 것은 작은 표시다(`_StudyTable.startDrag`): Qt에 맡기면 고른 줄 전체의 그림이 놓을 곳과 테두리를 가린다
-- 키: `Enter` 선택한 스터디 열기(여러 개면 탭 하나씩, 한 번에 `_OPEN_MANY_MAX`=6개까지, 포커스 행이 마지막에 열려 화면에 남음), 더블클릭 = 그 행만(두 번째 단추를 **뗄 때** 연다: 누를 때 열면 클릭한 뒤 바로 끄는 것과 구별할 수 없다. `_StudyTable`). **여는 것은 언제나 누른 검사다**: 뗄 때까지 다른 검사가 선택됐거나 초점이 떠났으면 열지 않고, 받는 쪽은 `open_current`가 아니라 `open_study(uid)`를 부른다(썸네일도 같다: 방향키나 보기를 바꾼 뒤 70 ms 동안은 앞 검사의 썸네일이다. 그래서 그 썸네일의 폴더 `root_id`도 넘기고 거기서만 연다. 다른 폴더의 사본은 진단을 가리지 않을 수 있다), `Esc` 검색 지우기, 표에서 글자 입력 → 검색 (`Backspace`는 검색어 끝 글자 지우기), `Ctrl+F`
+- 키: `Enter` 선택한 스터디 열기(여러 개면 탭 하나씩, 한 번에 `_OPEN_MANY_MAX`=6개까지, 포커스 행이 마지막에 열려 화면에 남음), 더블클릭 = 그 행만(두 번째 단추를 **뗄 때** 연다. `Ctrl` 같은 글쇠와 함께면 Qt가 누를 때 연다: 누를 때 열면 클릭한 뒤 바로 끄는 것과 구별할 수 없다. `_StudyTable`). **여는 것은 언제나 누른 검사다**: 뗄 때까지 다른 검사가 선택됐거나 초점이 떠났으면 열지 않고, 받는 쪽은 `open_current`가 아니라 `open_study(uid)`를 부른다(썸네일도 같다: 방향키나 보기를 바꾼 뒤 70 ms 동안은 앞 검사의 썸네일이다. 그래서 그 썸네일의 폴더 `root_id`도 넘기고 거기서만 연다. 다른 폴더의 사본은 진단을 가리지 않을 수 있다), `Esc` 검색 지우기, 표에서 글자 입력 → 검색 (`Backspace`는 검색어 끝 글자 지우기), `Ctrl+F`
 - 표에서 한글(입력기) 입력: 편집할 것이 없는 표는 Qt가 입력기를 꺼서 첫 글자가 영문으로 들어온다. `eventFilter`가 표의 `InputMethodQuery`에 `ImEnabled=True`로 답해 입력기를 켜 두고, `InputMethod` 이벤트의 commit/preedit을 `_compose_search`가 검색란 끝에 넣는다 (조합 중인 글자는 `_ime_tail`). 조합이 끝나면(commit 있고 preedit 없음) 포커스를 검색란으로 넘긴다
   - **조합 중에는 표에서 포커스를 옮기거나 표를 숨기면 안 된다** — 음절이 깨지고 입력기가 꺼져 키가 죽는다. `ㄱ`은 어떤 검사와도 맞지 않으므로, `_update_stack`은 `_composing_on_list()`인 동안 "조건에 맞는 검사 없음" 화면으로 바꾸지 않고 빈 표를 둔다. 조합이 끝나면 `_compose_search`가 `_update_stack`을 다시 부른다
   - 합성 `QInputMethodEvent`는 숨겨진 표에도 도착한다. 그래서 테스트는 단계마다 표가 보이고 포커스가 있는지를 확인한다 (이벤트만 보내는 테스트는 실제 입력기의 실패를 잡지 못했다)

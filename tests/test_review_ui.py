@@ -352,6 +352,17 @@ class ReviewTests(Waits, unittest.TestCase):
         self.assertEqual(at(50, 45).lightness(), 0)         # and it is seen to be
         self.assertGreater(at(70, 45).lightness(), 20)
         self.assertEqual(second[2:], (160, 120))
+        c = dlg.canvas
+
+        def drawn(x0, y0, x1, y1):
+            with mock.patch.multiple(c, _from=QPointF(box.x() + x0 * k, box.y() + y0 * k),
+                                     _to=QPointF(box.x() + x1 * k, box.y() + y1 * k)):
+                return c._drawn()
+        # Three pixels of the image are enough, two are not, whatever size the window has.
+        self.assertEqual(drawn(100.2, 60.2, 102.8, 62.8), (100, 60, 103, 63))
+        self.assertEqual(drawn(102.8, 62.8, 100.2, 60.2), (100, 60, 103, 63))
+        self.assertIsNone(drawn(100.2, 60.2, 101.8, 90))
+        self.assertIsNone(drawn(100.2, 60.2, 130, 61.8))
         QTest.keyClick(dlg.list, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
         self.assertEqual(dlg.items[0].black, [first])
         dlg.everywhere.click()
