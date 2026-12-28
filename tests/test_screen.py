@@ -173,7 +173,8 @@ class ScreenTests(Waits, unittest.TestCase):
                         wanted = size.width(), size.height()
                     else:
                         wanted = size.width() - abs(pan[0]), size.height() - abs(pan[1])
-                    self.assertTrue(all(abs(n - w * scale) <= 1 for n, w in zip(got.shape[::-1], wanted)),
+                    # (three are rounded where it is cut: the image's corner, its size, and the edge)
+                    self.assertTrue(all(abs(n - w * scale) <= 1.5 for n, w in zip(got.shape[::-1], wanted)),
                                     (zoom, pan, scale, tags, got.shape, wanted))
                     if not tags and zoom < 1 and pan[0] < 1000:         # the frame, thinner than a pixel now
                         self.assertGreater(min(e.min() for e in (got[0], got[-1], got[:, 0], got[:, -1])), 25)
@@ -469,6 +470,9 @@ class ScreenTests(Waits, unittest.TestCase):
         self.assertGreater(lw.verticalScrollBar().maximum(), 0)
         self.assertEqual(lw.horizontalScrollBar().maximum(), 0)
         self.assertFalse(lw.horizontalScrollBar().isVisible())
+        # At a scale of 200 % the letters can be a little wider than they were measured, by less than
+        # the padding (6) to their right.
+        spare = 0 if lw.devicePixelRatioF() == 1 else 5
         wrapped = []
         for n in range(16, 80):
             for _label, pairs in self.win._series_list:
@@ -477,7 +481,8 @@ class ScreenTests(Waits, unittest.TestCase):
             self.app.processEvents()
             wanted = max(lw.sizeHintForIndex(lw.model().index(row, 0)).width() for row in range(lw.count()))
             wrapped.append(lw.wordWrap())               # with a description that is too long at any size
-            self.assertTrue(lw.wordWrap() or wanted <= lw.viewport().width(), (n, wanted, lw.viewport().width()))
+            self.assertTrue(lw.wordWrap() or wanted <= lw.viewport().width() + spare,
+                            (n, wanted, lw.viewport().width()))
         self.assertEqual((wrapped[0], wrapped[-1]), (False, True))
 
     def test_the_first_size_is_large_enough_to_be_maximised(self):
