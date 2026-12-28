@@ -299,7 +299,7 @@ try:
     )
     from PyQt6.QtCore import (
         Qt, QObject, pyqtSignal, QSize, QEvent, QRect, QPoint, QTimer, QSignalBlocker,
-        QTranslator, QSaveFile, QPointF, QRectF
+        QTranslator, QSaveFile, QPointF, QRectF, QSizeF
     )
     from PyQt6.QtGui import (
         QImage, QPixmap, QPainter, QPen, QColor,
@@ -2099,7 +2099,7 @@ class DicomPanel(QWidget):
         self.player    = _ClipPlayer(self)
         self._clip_bar = _ClipBar(self)
         self._bottom_text = None, None      # see bottom_text()
-        self._head_lines = None, 0          # (file, hiding), lines of text above the sync badge
+        self._corners = None, None          # see _corner_text()
 
         self.setMinimumSize(200, 200)
         # 諛곌꼍 transparent ??letterbox ?곸뿭??ViewerGrid??寃?뺤씠 鍮꾩튂怨?
@@ -2466,6 +2466,18 @@ class DicomPanel(QWidget):
         return QRect((self.width() - w) // 2 + self._paint_offset_x,
                      (self.height() - h) // 2 + self._paint_offset_y, w, h)
 
+    def worth_copying(self):
+        """QRect of what is not an empty margin of the panel, or None.  The text in the corners
+        and what is written beside an annotation can be anywhere in the letterbox.  Without them
+        it is the image, which does not fill that when it was made smaller or moved."""
+        box = self.letterbox()
+        if box is None or self.show_tags or self.annotations() or (self.show_annotations and self._layers):
+            return box
+        w, h = self._disp_size.width(), self._disp_size.height()
+        image = QRect((self.width() - w) // 2 + self._paint_offset_x + self._pan_offset_x,
+                      (self.height() - h) // 2 + self._paint_offset_y + self._pan_offset_y, w, h)
+        return image.intersected(box) if image.intersects(box) else box
+
     _DRAWN_MAX = 4096 * 4096        # pixels; an image that is enlarged a lot gets by with fewer than the screen has
 
     @staticmethod
@@ -2622,6 +2634,14 @@ class DicomPanel(QWidget):
         font.setPixelSize(size)
         return font, size + 5
 
+    def _corner_text(self, ds):
+        """-> the lines of text in the four corners.  Made once for an image: with several panels
+        that move together it takes as long as drawing them."""
+        key = id(ds), self._virtual_idx_total(), self.hiding
+        if self._corners[0] != key:
+            self._corners = key, build_overlay(ds, *key[1], self.hiding), ds       # (ds: so that its id stays its own)
+        return self._corners[1]
+
     def _window_text(self):
         zoom = f"{self.zoom:.1f}x"
         return f"WL {self.wl:.0f}  WW {self.ww:.0f}   {zoom}" if self._window_applies() else zoom
@@ -2677,8 +2697,7 @@ class DicomPanel(QWidget):
         if self.show_tags and self.series:
             ds = self._get_ds()
             if ds is not None:
-                v_idx, v_total = self._virtual_idx_total()
-                tl, tr, bl, br = build_overlay(ds, v_idx, v_total, self.hiding)
+                tl, tr, bl, br = self._corner_text(ds)
                 # ?곷떒 醫?
                 for i, line in enumerate(tl):
                     draw_text(M, M + LH * i + LH, line)
@@ -3678,11 +3697,8 @@ class DicomPanel(QWidget):
         base_h = int(round(self._disp_size.height() / zoom))
         cx = (self.width()  - base_w) // 2 + self._paint_offset_x
         cy = (self.height() - base_h) // 2 + self._paint_offset_y
-        path = self.series[self.idx][0]
-        if self._head_lines[0] != (path, self.hiding):
-            self._head_lines = (path, self.hiding), len(build_overlay(self._get_ds(), 0, 0, self.hiding)[0])
         MARGIN = 8
-        below = 11 + self._overlay_font(base_w)[1] * self._head_lines[1]
+        below = 11 + self._overlay_font(base_w)[1] * len(self._corner_text(self._get_ds())[0])
         badge.move(cx + MARGIN, cy + max(MARGIN, min(below, base_h - badge.height() - MARGIN)))
         badge.show()
         badge.raise_()
@@ -4591,7 +4607,7 @@ class ViewerGrid(QWidget):
         QApplication.processEvents()
         try:
             pix = ap.grab()
-            box = ap.letterbox()
+            box = ap.worth_copying()
             if box is not None:             # without the empty margins of the panel
                 k = pix.devicePixelRatio()
                 pix = pix.copy(QRect(round(box.x() * k), round(box.y() * k), round(box.width() * k),
@@ -4657,10 +4673,20 @@ class _AreaSelector(QWidget):
         self.callback = callback
         self._start   = None
         self._cur     = None
+        self._done    = False
         self.setGeometry(0, 0, target.width(), target.height())
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._cancel = QTimer(self, singleShot=True, interval=0)
+        self._cancel.timeout.connect(lambda: self._finish(cancel=True))
+        target.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        # On another monitor, say: this would cover a part of the panels, for good.
+        if obj is self.target and event.type() == QEvent.Type.Resize:
+            self._cancel.start()
+        return False
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
@@ -4688,6 +4714,10 @@ class _AreaSelector(QWidget):
     def _finish(self, cancel):
         # 肄쒕갚 ?꾩뿉 selector瑜?癒쇱? ?④? ??callback ?덉뿉??grab???몄텧?섎㈃
         # selector overlay媛 寃곌낵???ы븿?섏뼱 ?대몢???ш컖???멸낸?좎씠 罹≪쿂?섎뒗 嫄?諛⑹?
+        if self._done:
+            return
+        self._done = True
+        self.target.removeEventFilter(self)
         self.hide()
         QApplication.processEvents()
         if cancel or self._start is None or self._cur is None:
@@ -4700,10 +4730,12 @@ class _AreaSelector(QWidget):
             self.callback(rect)
         self.deleteLater()
 
-    def picture_size(self, rect):
-        """-> (width, height) of the picture that comes of it, in its own pixels"""
-        ratio = self.target.devicePixelRatioF()
-        return round(rect.width() * ratio), round(rect.height() * ratio)
+    def in_picture(self, rect):
+        """-> QRect of this part of the target in a picture of all of it, in its pixels"""
+        size = self.target.size()
+        whole = (QSizeF(size) * self.target.devicePixelRatioF()).toSize()          # as grab() makes it
+        kx, ky = whole.width() / max(1, size.width()), whole.height() / max(1, size.height())
+        return QRect(round(rect.x() * kx), round(rect.y() * ky), round(rect.width() * kx), round(rect.height() * ky))
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -4727,7 +4759,8 @@ class _AreaSelector(QWidget):
             p.setPen(pen)
             p.drawRect(sel)
             # ?곗긽?⑥뿉 ?ш린 ?쒖떆
-            label = "%d x %d" % self.picture_size(sel)
+            size  = self.in_picture(sel).size()
+            label = f"{size.width()} x {size.height()}"
             p.setFont(QFont("Consolas", 11))
             p.fillRect(sel.left(), sel.top() - 22,
                        len(label) * 9 + 12, 20, QColor(0, 0, 0, 200))
@@ -4975,8 +5008,12 @@ class SeriesSidebar(QWidget):
         self.lw.clear()
 
         # ?? ?꾩씠肄?144px) + 醫뚯슦 ?щ갚???쒖쇅???띿뒪??媛??????
-        # What is left for the text beside the picture, also with a scroll bar.
-        avail_w = max(50, self.width() - 144 - 22 - self.lw.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent))
+        # What is left for the text beside the picture, also with a scroll bar: Qt has a margin
+        # on both sides of either, and the items have a padding of 6.
+        self.lw.ensurePolished()
+        margins = 4 * (self.lw.style().pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, None, self.lw) + 1) + 12
+        avail_w = max(50, self.width() - 2 * self.lw.frameWidth() - self.lw.verticalScrollBar().sizeHint().width()
+                      - 144 - margins - 2)
 
         # 1?④퀎: 紐⑤뱺 ??ぉ ?곗씠???섏쭛 + 泥?以??ㅻ챸) 紐⑸줉 ?앹꽦
         items_data   = []
@@ -5171,9 +5208,6 @@ class _StudyTabBar(QTabBar):
         self.setElideMode(Qt.TextElideMode.ElideNone)
         # No keyboard focus: the arrow keys belong to the active panel.
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-    def minimumTabSizeHint(self, index):
-        return self.tabSizeHint(index)
 
     def fit(self):
         """The longest titles with which all tabs are in view.  When there is not even
@@ -6091,8 +6125,11 @@ class DicomViewer(QMainWindow):
             }}
             QTabBar::tab:selected {{ background:#004a8f; color:#fff; border-color:#004a8f; }}
             QTabBar::tab:hover:!selected {{ background:#2a2a2a; color:#ddd; }}
+            QTabBar::scroller {{ width:{round(56 * sc)}px; }}      /* when not even the names fit */
+            QTabBar QToolButton {{ background:#3a3a3a; border:1px solid #7a7a7a; margin-top:4px; }}
+            QTabBar QToolButton:hover {{ background:#004a8f; }}
             QToolButton#tabClose {{
-                color:#b0b0b0; padding:0px 4px; margin-left:6px;
+                color:#b0b0b0; background:transparent; border:none; padding:0px 4px; margin:0px 0px 0px 6px;
                 border-radius:3px; font-size:{fs_u}px;
             }}
             QToolButton#tabClose:hover {{ background:#b33636; color:#fff; }}
@@ -7327,16 +7364,7 @@ class DicomViewer(QMainWindow):
                     p.repaint()
                 QApplication.processEvents()
 
-                full = self.viewer_grid.grab()
-                dpr_x = full.width() / max(1, self.viewer_grid.width())
-                dpr_y = full.height() / max(1, self.viewer_grid.height())
-                scaled = QRect(
-                    int(round(rect.x() * dpr_x)),
-                    int(round(rect.y() * dpr_y)),
-                    int(round(rect.width() * dpr_x)),
-                    int(round(rect.height() * dpr_y)),
-                )
-                on_pixmap(full.copy(scaled))
+                on_pixmap(self.viewer_grid.grab().copy(sel.in_picture(rect)))
             finally:
                 if was_active and active:
                     active._active = True

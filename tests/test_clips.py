@@ -706,13 +706,14 @@ class ClipTests(Waits, unittest.TestCase):
         panel = self.clip()
         panel.player.start()
         self.pump(0.1)
-        at = (panel._clip_bar.geometry().center() - QPoint(40, 0)) * panel.devicePixelRatioF()       # in the picture
-        shown = panel.grab().toImage().pixelColor(at)
-        for copy in (self.win.copy_active, self.win.copy_all):
+        at, ratio = panel._clip_bar.geometry().center() - QPoint(40, 0), panel.devicePixelRatioF()
+        shown = panel.grab().toImage().pixelColor(at * ratio)
+        # (a copy of the image begins where the image does)
+        for copy, begins in (self.win.copy_active, panel.letterbox().topLeft()), (self.win.copy_all, QPoint()):
             copy()
             self.assertTrue(panel._clip_bar.isVisible())
             self.assertTrue(panel.player.on)
-            got = QApplication.clipboard().pixmap().toImage().pixelColor(at)
+            got = QApplication.clipboard().pixmap().toImage().pixelColor((at - begins) * ratio)
             self.assertNotEqual(got.getRgb(), shown.getRgb())
             self.assertEqual(got.getRgb()[:3], QUARTERS['bottom left'])
         # choosing an area: the picture stands still until it is taken

@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
     from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
-    from PyQt6.QtGui import QImage, QInputMethodEvent, QInputMethodQueryEvent, QMouseEvent
+    from PyQt6.QtGui import QFocusEvent, QImage, QInputMethodEvent, QInputMethodQueryEvent, QMouseEvent
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox
     import hv_library_ui
@@ -1098,29 +1098,113 @@ class LibraryPageTests(Waits, unittest.TestCase):
             self.assertEqual([r['study_uid'] for r in self.page._selected_rows()], [self.lee])
         self.assertEqual(table.state(), table.State.NoState)
 
+    def test_a_double_click_opens_what_was_clicked_or_nothing(self):
+        """The study opens when the button goes up, and by then another can be the chosen one."""
+        page, table = self.page, self.page.table
+
+        def key(*keys):
+            return lambda: [QTest.keyClick(table, k) for k in keys]
+        down, up = Qt.Key.Key_Down, Qt.Key.Key_Up
+        nothing, itself = [], [self.lee]                    # the one in the middle of three
+        for what, meanwhile, opens in (
+                ('nothing', lambda: None, itself),
+                ('the next', key(down), nothing),
+                ('the one above', key(up), nothing),
+                ('there and back', key(down, up), itself),
+                ('the last', key(Qt.Key.Key_PageDown), nothing),
+                ('all of them', table.selectAll, nothing),
+                ('none', table.clearSelection, nothing),
+                ('the other way round', lambda: table.sortByColumn(
+                    hv_library_ui.C_DATE, Qt.SortOrder.AscendingOrder), itself),
+                ('not in the list any more', lambda: page.search.setText('김영희'), nothing),
+                ('still in the list', lambda: page.search.setText('이철수'), itself),
+                ('read again', page.reload, nothing),
+                ('after a scan', page.scanner.changed.emit, itself),
+                ('elsewhere', lambda: QApplication.sendEvent(table, QFocusEvent(QEvent.Type.FocusOut)), nothing)):
+            with self.subTest(what):
+                page.search.clear()
+                table.sortByColumn(hv_library_ui.C_DATE, Qt.SortOrder.DescendingOrder)
+                self.pump(0.05)
+                self.assertEqual(self.shown(), [self.kim, self.lee, self.old])
+                self.opened.clear()
+                self.mouse('MouseButtonPress', self.lee)
+                self.mouse('MouseButtonRelease', self.lee)
+                self.mouse('MouseButtonDblClick', self.lee)
+                with mock.patch.object(QApplication, 'mouseButtons', lambda: Qt.MouseButton.LeftButton):
+                    meanwhile()
+                at = QPointF(5, 5)                          # wherever that is
+                QApplication.sendEvent(table.viewport(), QMouseEvent(
+                    QEvent.Type.MouseButtonRelease, at, QPointF(table.viewport().mapToGlobal(at.toPoint())),
+                    Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+                self.assertEqual([cache_key[6:].split('@')[0] for _p, cache_key, _s in self.opened], opens)
+
+        # With Ctrl the first click takes it out of what is chosen, and another study is left there.
+        page.reload()
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        self.opened.clear()
+        page._restore_selection([self.kim, self.lee], self.lee)
+        for kind in ('MouseButtonPress', 'MouseButtonRelease', 'MouseButtonDblClick', 'MouseButtonRelease'):
+            self.mouse(kind, self.lee, modifiers=ctrl)
+        self.assertEqual(page._selected_uids(), [self.kim])
+        self.assertEqual([cache_key.split('@')[0] for _p, cache_key, _s in self.opened], [f'study:{self.lee}'])
+
+    def test_a_thumbnail_opens_its_own_study(self):
+        """Those of the study before are there for another moment after an arrow key."""
+        page = self.page
+        self.select(self.kim)
+        self.pump(0.2)
+        item = page.series.item(1)
+        for how in ('double click', 'menu'):
+            with self.subTest(how):
+                self.opened.clear()
+                page.table.selectRow(page.proxy.mapFromSource(page.model.index(page.model.row_of(self.lee), 0)).row())
+                self.assertEqual(page._current_uid(), self.lee)
+                self.assertEqual(page._series_sig[0], self.kim)
+                if how == 'menu':
+                    with mock.patch.object(hv_library_ui.QMenu, 'exec', lambda menu, _at: menu.actions()[0]):
+                        page._series_menu(page.series.visualItemRect(item).center())
+                else:
+                    page.series.itemDoubleClicked.emit(item)
+                (_paths, cache_key, series), = self.opened
+                self.assertEqual((cache_key.split('@')[0], series),
+                                 (f'study:{self.kim}', item.data(Qt.ItemDataRole.UserRole)))
+                page.table.selectRow(page.proxy.mapFromSource(page.model.index(page.model.row_of(self.kim), 0)).row())
+
     def test_a_scan_does_not_come_between_two_clicks(self):
         """On a list that was renewed after the first press, the second is a first one."""
         self.pump(0.6)
-        rows = self.page.model.rows
-        with mock.patch.object(QApplication, 'doubleClickInterval', lambda: 200):
+        page, now = self.page, [0]
+        rows, timer = page.model.rows, page._refresh_timer
+        # A clock that only goes on when the test says so.
+        clock = mock.Mock(start=lambda: now.__setitem__(0, 0), isValid=lambda: True, elapsed=lambda: now[0])
+        with mock.patch.object(QApplication, 'doubleClickInterval', lambda: 200), \
+                mock.patch.object(page.table, '_since', clock):
             self.mouse('MouseButtonPress', self.kim)
             self.mouse('MouseButtonRelease', self.kim)
-            self.page.scanner.changed.emit()
-            self.page._on_root_done(1, {})
-            self.page._on_scan_idle()
-            self.assertTrue(self.page.model.rows is rows)
+            for scanned in (page.scanner.changed.emit, lambda: page._on_root_done(1, {}), page._on_scan_idle):
+                timer.stop()
+                scanned()
+                self.assertTrue(page.model.rows is rows)
+                self.assertTrue(timer.isActive())
+                self.assertEqual(timer.interval(), 220)
+            now[0] = 150
             self.mouse('MouseButtonDblClick', self.kim)
-            with mock.patch.object(QApplication, 'mouseButtons', lambda: Qt.MouseButton.LeftButton):
-                self.pump(0.4)                                              # held down for long
-                self.assertTrue(self.page.model.rows is rows)
+            now[0] = 60000                                                  # held down for long
+            for what, there in ('mouseButtons', Qt.MouseButton.LeftButton), ('activePopupWidget', page):   # (a menu)
+                with mock.patch.object(QApplication, what, lambda: there):
+                    for _ in range(3):
+                        timer.stop()
+                        timer.timeout.emit()
+                        self.assertTrue(page.model.rows is rows)
+                        self.assertTrue(timer.isActive())
             self.mouse('MouseButtonRelease', self.kim)
             self.assertEqual(len(self.opened), 1)
-            self.pump_until(lambda: self.page.model.rows is not rows, 2)
-        # What the user does shows at once, and so does a scan while nothing is pressed.
-        for renew in (self.page.reload, self.page.scanner.changed.emit):
-            rows = self.page.model.rows
-            renew()
-            self.assertTrue(self.page.model.rows is not rows)
+            self.pump_until(lambda: page.model.rows is not rows)
+            # What the user does shows at once, and so does a scan while nothing is pressed.
+            for renew in (page.reload, page.scanner.changed.emit):
+                rows = page.model.rows
+                renew()
+                self.assertTrue(page.model.rows is not rows)
 
     def test_a_study_in_two_places_gets_its_thumbnails_after_the_scan(self):
         """There may be another patient's among its files; mostly there is not,

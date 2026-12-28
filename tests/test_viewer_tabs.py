@@ -19,7 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    from PyQt6.QtCore import Qt
+    from PyQt6.QtCore import QEvent, QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QMessageBox
     import dicom_viewer as dv
@@ -264,6 +265,41 @@ class ViewerTabTests(Waits, unittest.TestCase):
         self.assertEqual(len(self.titles()), 2)
 
     # ── with the library ──────────────────────────────────────
+    def test_a_double_click_shows_the_patient_that_was_clicked(self):
+        """With an arrow key before the button goes up, the next one was opened."""
+        page = self.win.library_page
+        page.add_folders([self.data])
+        self.wait_idle()
+        table, left, none = page.table, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+        for keys, name in (((Qt.Key.Key_Down,), None), ((Qt.Key.Key_Up,), None), ((), 'B2'),
+                           ((Qt.Key.Key_Down, Qt.Key.Key_Up), 'B2')):
+            self.win._close_all_sessions()
+            self.win._show_library(True)
+            self.pump(0.05)
+            before = self.win._session
+            row = page.proxy.mapFromSource(page.model.index(page.model.row_of(self.uid_b), 0)).row()
+            self.assertEqual(row, 1)                        # with another patient above and below
+            at = QPointF(table.visualRect(page.proxy.index(row, 3)).center())
+            for kind, button in (('Press', left), ('Release', none), ('DblClick', left), (keys, None), ('Release', none)):
+                if button is None:
+                    for key in keys:
+                        QTest.keyClick(table, key)
+                    continue
+                QApplication.sendEvent(table.viewport(), QMouseEvent(
+                    getattr(QEvent.Type, 'MouseButton' + kind), at, QPointF(table.viewport().mapToGlobal(at.toPoint())),
+                    left, button, Qt.KeyboardModifier.NoModifier))
+            self.pump(0.1)
+            if name is None:
+                self.assertTrue(self.on_library())
+                self.assertTrue(self.win._session is before)
+                self.assertIsNone(self.win._session.source)
+                continue
+            self.assertFalse(self.on_library())
+            self.assertEqual(self.win._session.source.split('@')[0], f'study:{self.uid_b}')
+            shown = self.win.viewer_grid.panels[0].series[0][1]
+            self.assertEqual((shown.PatientID, shown.StudyInstanceUID), (name, self.uid_b))
+            self.assertIn('이철수', self.current_title())
+
     def test_library_studies_open_in_tabs_and_w_switches(self):
         win, page = self.win, self.win.library_page
         win._show_library(True)
@@ -402,9 +438,9 @@ class ViewerTabTests(Waits, unittest.TestCase):
         def overlay(session):
             """What the panels of a tab write over the images."""
             out = []
-            real = dv.build_overlay
-            with mock.patch.object(dv, 'build_overlay',
-                                   side_effect=lambda *a: out.append(real(*a)) or out[-1]):
+            real = dv.DicomPanel._corner_text                                       # (made before, or now)
+            with mock.patch.object(dv.DicomPanel, '_corner_text',
+                                   lambda *a: out.append(real(*a)) or out[-1]):
                 for p in session.grid.panels:
                     p.grab()
             self.assertGreaterEqual(len(out), sum(bool(p.series) for p in session.grid.panels))

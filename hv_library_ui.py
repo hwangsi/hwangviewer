@@ -2275,7 +2275,8 @@ class _StudyTable(QTableView):
 
     # A double click opens the study when the button goes up again.  Qt would do it
     # when it goes down, but that may also be the beginning of a drag: a click to
-    # choose the study, and at once another press to take it to a collection.
+    # choose the study, and at once another press to take it to a collection.  Until
+    # then another study can be chosen (an arrow key): in that case nothing is opened.
     def mousePressEvent(self, ev):
         self._twice = False
         self._pressed = QPersistentModelIndex(self.indexAt(ev.position().toPoint()))
@@ -2296,14 +2297,19 @@ class _StudyTable(QTableView):
     def mouseReleaseEvent(self, ev):
         super().mouseReleaseEvent(ev)
         twice, self._twice = self._twice, False
-        if twice and self._pressed.isValid():
+        row = self._pressed.row()                      # (-1 if it is not in the list any more)
+        if twice and row >= 0 and [i.row() for i in self.chosen()] == [row]:
             self.doubleClicked.emit(QModelIndex(self._pressed))
+
+    def focusOutEvent(self, ev):
+        self._twice = False
+        super().focusOutEvent(ev)
 
     def busy_for(self):
         """For how many ms the rows should still be left alone: between the presses
-        of a double click, and while a button is down.  On rows that have been
-        renewed, the second press is a first one again."""
-        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+        of a double click, and while a button is down or a menu is open.  On rows that
+        have been renewed, the second press is a first one again."""
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton or QApplication.activePopupWidget() is not None:
             return 50
         since = self._since.elapsed() if self._since.isValid() else math.inf
         return max(0, QApplication.doubleClickInterval() + 20 - since)
@@ -3514,7 +3520,7 @@ class LibraryPage(QWidget):
         self.table.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._study_menu)
-        self.table.doubleClicked.connect(lambda _i: self.open_current())
+        self.table.doubleClicked.connect(lambda i: self.open_study(self._row_at(i)['study_uid']))
         self.table.installEventFilter(self)
         self._ime_tail = ''          # text being composed on the list, shown at the end of the search box
         self._selection_connection = self.table.selectionModel().selectionChanged.connect(
@@ -3570,7 +3576,7 @@ class LibraryPage(QWidget):
         self.series.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.series.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.series.itemDoubleClicked.connect(
-            lambda it: self.open_current(it.data(Qt.ItemDataRole.UserRole) or ''))
+            lambda it: self.open_study(self._series_sig[0], it.data(Qt.ItemDataRole.UserRole) or ''))
         self.series.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.series.customContextMenuRequested.connect(self._series_menu)
         self._blank = QPixmap(THUMB_PX, THUMB_PX)
@@ -4779,10 +4785,16 @@ class LibraryPage(QWidget):
             self.message.emit(self._tr('lib_msg_open_many').format(n=_OPEN_MANY_MAX))
 
     def open_current(self, series_uid=''):
+        uid = self._current_uid()
+        if uid is not None:
+            self.open_study(uid, series_uid)
+
+    def open_study(self, study_uid, series_uid=''):
+        """This one, whatever is chosen in the list by now."""
         self._flush_edits()
-        row = self._current_row()
-        if row is not None:
-            self._open_row(row, series_uid)
+        n = self.model.row_of(study_uid)
+        if n >= 0:
+            self._open_row(self.model.rows[n], series_uid)
 
     def _open_row(self, row, series_uid=''):
         """-> False if the user has to wait before any study can be opened."""
@@ -5005,7 +5017,7 @@ class LibraryPage(QWidget):
         a_export = menu.addAction(self._tr('lib_ex_series'))
         chosen = menu.exec(self.series.viewport().mapToGlobal(pos))
         if chosen is a_open:
-            self.open_current(series)
+            self.open_study(study, series)
         elif chosen is a_export:
             self.export_studies_dialog([study], rid, series)
 

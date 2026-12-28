@@ -153,6 +153,9 @@ class Layers:
         self._all = []                      # [(host, layer)]
         self._held = None                   # (host, layer, panel, image) that has the mouse
 
+    def __len__(self):
+        return len(self._all)
+
     def add(self, host, layer):
         self._all.append((host, layer))
 

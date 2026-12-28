@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
     from PyQt6.QtCore import QEvent, QPoint, QRect, Qt
-    from PyQt6.QtGui import QColor, QImage, QPixmap
+    from PyQt6.QtGui import QColor, QImage, QPixmap, QResizeEvent
     from PyQt6.QtWidgets import QApplication
     import dicom_viewer as dv
     HAVE_QT = True
@@ -72,14 +72,15 @@ class ScreenTests(Waits, unittest.TestCase):
         """The panel believes that it is on a screen with this scale, and is told so by Qt."""
         panel.devicePixelRatioF = lambda: ratio
         self.app.sendEvent(panel, QEvent(QEvent.Type.DevicePixelRatioChange))
+        self.assertEqual(panel._disp_pix.devicePixelRatio(), ratio)
 
-    def on_screen(self, panel, ratio):
+    def on_screen(self, panel, ratio, grey=True):
         """-> grey values of the panel as such a screen shows it"""
         pix = QPixmap(round(panel.width() * ratio), round(panel.height() * ratio))
         pix.setDevicePixelRatio(ratio)
         pix.fill(QColor(0, 0, 0))
         panel.render(pix, QPoint())
-        return self.grey(pix)
+        return self.grey(pix) if grey else pix
 
     @staticmethod
     def grey(pix):
@@ -150,6 +151,52 @@ class ScreenTests(Waits, unittest.TestCase):
                     self.assertGreater(min(edges), 100, (width, height, edges))
                 else:                                       # enlarged: what is seen of it
                     self.assertEqual(max(edges), 0)
+        # Made smaller or moved it does not fill the letterbox, which only counts for what is in the
+        # corners of that.  What is black in the image itself stays.
+        self.win.resize(1400, 900)
+        for zoom, pan in ((0.5, (0, 0)), (0.3, (0, 0)), (0.5, (40, -30)), (1.0, (120, 0)), (1.0, (-90, 60)),
+                          (0.5, (9000, 0))):                    # (the last: out of sight altogether)
+            panel.zoom, panel._pan_offset_x, panel._pan_offset_y = zoom, *pan
+            panel._make_display()
+            self.pump(0.02)
+            size, box = panel._disp_size, panel.letterbox()
+            for scale in (1.0, 1.25, 1.5, 1.75, 2.0):
+                self.at_scale(panel, scale)
+                for tags in (True, False):
+                    panel.set_overlay_visibility(tags, True)
+                    shot = self.on_screen(panel, scale, grey=False)
+                    with mock.patch.object(panel, 'grab', lambda: shot):
+                        self.win.copy_active()
+                    got = self.grey(QApplication.clipboard().pixmap())
+                    if tags or pan[0] > 1000:
+                        wanted = box.width(), box.height()
+                    elif zoom < 1:
+                        wanted = size.width(), size.height()
+                    else:
+                        wanted = size.width() - abs(pan[0]), size.height() - abs(pan[1])
+                    self.assertTrue(all(abs(n - w * scale) <= 1 for n, w in zip(got.shape[::-1], wanted)),
+                                    (zoom, pan, scale, tags, got.shape, wanted))
+                    if not tags and zoom < 1 and pan[0] < 1000:         # the frame, thinner than a pixel now
+                        self.assertGreater(min(e.min() for e in (got[0], got[-1], got[:, 0], got[:, -1])), 25)
+                        self.assertEqual(got[got.shape[0] // 2, got.shape[1] // 2], 0)
+        self.at_scale(panel, ratio)
+        panel._pan_offset_x = panel._pan_offset_y = 0
+        panel.zoom = 0.5
+        panel._make_display()
+        self.win.marks.put([panel._new_mark('text', [[20.0, 370.0]], text='beside the image')])
+        self.win.copy_active()
+        self.assertEqual(QApplication.clipboard().pixmap().width(), round(panel.letterbox().width() * ratio))
+        panel.set_overlay_visibility(True, True)
+        # the same at a scale of 150 %
+        panel.zoom = 1.0
+        self.pump(0.05)
+        box = panel.letterbox()
+        shot = self.on_screen(panel, 1.5, grey=False)
+        with mock.patch.object(panel, 'grab', lambda: shot):
+            self.win.copy_active()
+        got = self.grey(QApplication.clipboard().pixmap())
+        self.assertEqual(got.shape, (round(box.height() * 1.5), round(box.width() * 1.5)))
+        self.assertGreater(min(got[1].min(), got[-2].min(), got[:, 1].min(), got[:, -2].min()), 60)
         # beside another panel and moved together, and where there is no image
         folder = os.path.join(self.tmp, 'ct')
         write_study(folder, series=[(1, 'A', 1), (2, 'B', 1)], modality='CT')
@@ -200,6 +247,43 @@ class ScreenTests(Waits, unittest.TestCase):
         self.assertFalse(badge.isVisible())
         panel.toggle_tags(True)
         self.assertTrue(badge.isVisible())
+        # An image with fewer lines, and one that is too low for them.
+        four, path = self.win._series_list[0][1], os.path.join(self.tmp, 'other', 'a.dcm')
+        write_file(path, study_uid=generate_uid(), series_uid=generate_uid(), study_description='')
+        self.win._load_path(os.path.dirname(path))
+        panel = self.win.viewer_grid.panels[0]
+        badge, line = panel._sync_badge, panel._overlay_font(panel.letterbox().width())[1]
+        text = badge.y() - panel.letterbox().y()
+        panel.load_series(four)
+        self.assertEqual(badge.y() - panel.letterbox().y(), text + line)
+        panel = self.lines(60, 900)
+        panel.toggle_tags(True)
+        badge, box = panel._sync_badge, panel.letterbox()
+        self.assertLess(box.height(), 100)
+        self.assertTrue(box.contains(badge.geometry()), (box, badge.geometry()))
+
+    def test_the_text_is_made_once_for_an_image(self):
+        """Reading the tags takes as long as drawing, which is felt with panels that move together."""
+        folder = os.path.join(self.tmp, 'ct')
+        write_study(folder, series=[(1, 'Axial', 5), (2, 'Coronal', 5)])
+        self.win._load_path(folder)
+        panel = self.win.viewer_grid.panels[0]
+        for (_label, pairs), name in zip(self.win._series_list, ('Axial', 'Coronal')):      # image 1 of 5 in both
+            panel.load_series(pairs)
+            panel.grab()
+            self.assertIn(name, str(panel._corner_text(panel._get_ds())))
+        with mock.patch.object(dv, 'build_overlay', wraps=dv.build_overlay) as made:
+            for n in range(1, 5):
+                panel.idx = 0 if panel.idx else 3
+                panel._render()
+                panel.grab()
+                panel.grab()
+                self.assertEqual(made.call_count, n)
+            for change in (lambda: setattr(panel, 'hiding', True), lambda: panel._starts.pop()):
+                change()                            # what the text says is another thing now
+                before = made.call_count
+                panel.grab()
+                self.assertEqual(made.call_count, before + 1)
 
     def test_nor_is_it_in_pictures_that_are_copied(self):
         folder = os.path.join(self.tmp, 'ct')
@@ -224,12 +308,47 @@ class ScreenTests(Waits, unittest.TestCase):
         self.win._select_area_pixmap(taken.append)
         selector = self.win.viewer_grid.findChild(dv._AreaSelector)
         area = QRect(11, 13, 301, 203)
-        told = selector.picture_size(area)
+        told = selector.in_picture(area)
         selector._start, selector._cur = area.topLeft(), area.topLeft() + QPoint(area.width(), area.height())
         selector._finish(cancel=False)
-        self.assertEqual((taken[0].width(), taken[0].height()), told)
-        with mock.patch.object(selector.target, 'devicePixelRatioF', lambda: 1.5, create=True):
-            self.assertEqual(selector.picture_size(QRect(0, 0, 450, 250)), (675, 375))
+        self.assertEqual(taken[0].size(), told.size())
+        # Between two pixels at these scales: one more or one less than it said.
+        for scale, size, area, wanted in (
+                (1.5, (1052, 747), (11, 13, 301, 203), None), (1.75, (1052, 746), (1, 1, 1049, 743), None),
+                (1.5, (1200, 700), (10, 20, 450, 250), (675, 375)), (1.25, (1200, 700), (0, 0, 1200, 700), (1500, 875))):
+            shot = QPixmap(round(size[0] * scale), round(size[1] * scale))
+            shot.setDevicePixelRatio(scale)
+            self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)         # the one before
+            self.win._select_area_pixmap(taken.append)
+            selector, area = self.win.viewer_grid.findChild(dv._AreaSelector), QRect(*area)
+            with mock.patch.object(self.win.viewer_grid, 'devicePixelRatioF', lambda: scale, create=True), \
+                    mock.patch.object(self.win.viewer_grid, 'grab', lambda: shot):
+                told = selector.in_picture(area).size()
+                selector._start, selector._cur = area.topLeft(), area.topLeft() + QPoint(area.width(), area.height())
+                selector._finish(cancel=False)
+            got = taken.pop().size()
+            self.assertEqual((got.width(), got.height()), (told.width(), told.height()))
+            self.assertEqual((told.width(), told.height()), wanted or (told.width(), told.height()))
+            self.assertLessEqual(abs(told.width() - area.width() * scale), 1)
+            self.assertLessEqual(abs(told.height() - area.height() * scale), 1)
+
+    def test_choosing_an_area_ends_when_the_window_changes(self):
+        """Moved to another monitor meanwhile, the panels were left dark in part."""
+        folder = os.path.join(self.tmp, 'ct')
+        write_study(folder, series=[(1, 'Axial', 2)])
+        self.win._load_path(folder)
+        grid, taken = self.win.viewer_grid, []
+        for begun in (False, True):
+            self.win._select_area_pixmap(taken.append)
+            selector = grid.findChild(dv._AreaSelector)
+            if begun:
+                selector._start, selector._cur = QPoint(10, 10), QPoint(90, 90)
+            self.win.resize(self.win.width() - 200, 800)
+            self.pump(0.1)
+            self.assertIsNone(grid.findChild(dv._AreaSelector))
+            self.assertEqual(taken, [])
+            self.assertTrue(grid.active_panel._active)
+        self.assertEqual(self.win.statusBar().currentMessage(), dv.tr('status_area_cancel'))
 
     # ── the window ──
     def test_the_layout_goes_by_the_shape_of_the_window(self):
@@ -247,6 +366,12 @@ class ScreenTests(Waits, unittest.TestCase):
                 self.assertEqual(sum(bool(p.series) for p in self.win.viewer_grid.panels), n)
             for session in list(self.win._sessions):
                 self.win._close_session(session)
+        # What counts is the room beside the sidebar.
+        stack, high = self.win._stack, 1000 - self.win.sidebar.width()
+        with mock.patch.object(stack, 'width', lambda: 1000):
+            for height, two in ((high - 1, '1x2'), (high + 1, '2x1')):
+                with mock.patch.object(stack, 'height', lambda: height):
+                    self.assertEqual(self.win._auto_pick_layout(2), two)
 
     def test_the_names_in_the_tabs_are_never_cut(self):
         tabs, day = self.win._tabs, lambda n: f'202612{n + 10}'
@@ -257,32 +382,51 @@ class ScreenTests(Waits, unittest.TestCase):
             self.win._load_path(folder)
         names = [name.replace('^', ' ') for name in names]
 
-        def look(width):
-            self.win.resize(width, 700)
-            self.pump(0.05)
-            texts = [tabs.tabText(i) for i in range(tabs.count())]
+        def look(titles, spare=0):
+            """-> the titles on a row of tabs that has just enough room for these.  (The row is only told so:
+            how wide they are depends on the font, and no window is larger than the screen.)"""
+            measure = tabs.fontMetrics().horizontalAdvance
+            around = sum(tabs.tabSizeHint(i).width() - measure(tabs.tabText(i)) for i in range(tabs.count()))
+            width = around + sum(map(measure, (library, *titles))) + spare
+            with mock.patch.object(tabs, 'width', lambda: width):
+                self.app.sendEvent(tabs, QResizeEvent(tabs.size(), tabs.size()))
             for i in range(tabs.count()):
                 self.assertGreaterEqual(tabs.tabRect(i).width(), tabs.tabSizeHint(i).width())        # nothing made narrower
-            self.assertEqual(texts[0], '📚 라이브러리')
-            return texts[1:], sum(tabs.tabRect(i).width() for i in range(tabs.count())) <= tabs.width()
+            self.assertEqual(tabs.tabText(0), library)
+            return [tabs.tabText(i) for i in range(1, tabs.count())]
+        library = '📚 라이브러리'
         full = [f'{name} · CT · 2026-12-{n + 10}' for n, name in enumerate(names)]
-        self.assertEqual(look(2600), (full, True))
-        self.assertEqual(look(1300), ([f'{name} · CT' for name in names], True))
-        texts, _all_in_view = look(800)
-        self.assertEqual(texts, names)
-        self.assertEqual(look(2600), (full, True))
+        some = [f'{name} · CT' for name in names]
+        for titles in (full, some, names):
+            self.assertEqual(look(titles, 20), titles)
+        self.assertEqual(look(names, -300), names)
+        self.assertEqual(look(full, -20), some)
+        self.assertEqual(look(some, -20), names)
+        self.assertEqual(look(full, 20), full)
         # the study before and the one now of a patient are told apart by the date
         folder = os.path.join(self.tmp, 'before')
         write_study(folder, series=[(1, 'Axial', 1)], patient_name='홍길동', patient_id='P0', study_date='20250301')
         self.win._load_path(folder)
-        texts, _all_in_view = look(1500)
-        self.assertEqual((texts[0], texts[-1]), ('홍길동 · CT · 2026-12-10', '홍길동 · CT · 2025-03-01'))
-        self.assertEqual(texts[1:-1], [f'{name} · CT' for name in names[1:]])
-        # with one closed there is room again
-        for session in list(self.win._sessions)[:5]:
+        before = '홍길동 · CT · 2025-03-01'
+        for others in (full, some, names):
+            self.assertEqual(look([full[0], *others[1:], before], 20), [full[0], *others[1:], before])
+        # with some closed there is room again
+        for session in list(self.win._sessions)[2:]:
             self.win._close_session(session)
-        self.pump(0.05)
-        self.assertEqual([tabs.tabText(i) for i in range(1, tabs.count())], [*full[5:], '홍길동 · CT · 2025-03-01'])
+        self.assertEqual(look(full[:2], 20), full[:2])
+
+    def test_with_a_tab_closed_there_is_room_again(self):
+        tabs = self.win._tabs
+        for n in range(3):
+            folder = os.path.join(self.tmp, f's{n}')
+            write_study(folder, series=[(1, 'Axial', 1)], patient_name=f'김영희{n}', patient_id=f'P{n}')
+            self.win._load_path(folder)
+        three = sum(tabs.tabSizeHint(i).width() for i in range(4))
+        with mock.patch.object(tabs, 'width', lambda: three - 5):
+            tabs.fit()
+            self.assertEqual(tabs.tabText(2), '김영희1 · CT')
+            self.win._close_session(self.win._sessions[0])
+            self.assertEqual(tabs.tabText(2), '김영희2 · CT · 2026-12-01')
 
     def test_a_very_long_title_is_shortened_at_its_end(self):
         folder = os.path.join(self.tmp, 'long')
@@ -302,6 +446,16 @@ class ScreenTests(Waits, unittest.TestCase):
         self.assertGreater(lw.verticalScrollBar().maximum(), 0)
         self.assertEqual(lw.horizontalScrollBar().maximum(), 0)
         self.assertFalse(lw.horizontalScrollBar().isVisible())
+        wrapped = []
+        for n in range(16, 80):
+            for _label, pairs in self.win._series_list:
+                pairs[0][1].SeriesDescription = 'M' * (n // 4) + 'i' * (n % 4)
+            self.win.sidebar.populate(self.win._series_list, [QPixmap(144, 144)] * 11)
+            self.app.processEvents()
+            wanted = max(lw.sizeHintForIndex(lw.model().index(row, 0)).width() for row in range(lw.count()))
+            wrapped.append(lw.wordWrap())               # with a description that is too long at any size
+            self.assertTrue(lw.wordWrap() or wanted <= lw.viewport().width(), (n, wanted, lw.viewport().width()))
+        self.assertEqual((wrapped[0], wrapped[-1], wrapped), (False, True, sorted(wrapped)))
 
     def test_the_first_size_is_large_enough_to_be_maximised(self):
         """Made larger than its first size by the buttons, the window would not fill the screen."""
@@ -315,7 +469,7 @@ class ScreenTests(Waits, unittest.TestCase):
             win.showNormal()
             win.resize(width, height)
             self.pump(0.05)
-            self.assertEqual(bool(win._toolbar2.actions()), width < 2000)                # a second row of them
+            self.assertEqual(bool(win._toolbar2.actions()), win.width() < 2000)          # a second row of them
             self.assertGreaterEqual(sizes[0].height(), win.minimumSizeHint().height())
             self.assertGreaterEqual(sizes[0].height(), int(height * 0.8))
             self.assertLessEqual(sizes[0].height(), height)
