@@ -78,15 +78,16 @@ class ScreenTests(Waits, unittest.TestCase):
             self.app.sendEvent(panel, QEvent(dv._RATIO_CHANGE))
         self.assertEqual(panel._disp_pix.devicePixelRatio(), ratio)
 
-    def copied(self):
-        """-> the picture that Copy Img puts on the clipboard, in place of what is there"""
+    def copied(self, copy=None):
+        """-> the picture that Copy Img, or this, puts on the clipboard, in place of what is there"""
         board, before = QApplication.clipboard(), QPixmap(3, 3)
         before.fill(QColor(255, 0, 0))
         for _ in range(20 if QApplication.platformName() == 'windows' else 1):   # another program can have it open
             board.setPixmap(before)
-            self.win.copy_active()
-            if board.pixmap().size() != before.size():
-                return board.pixmap()
+            (copy or self.win.copy_active)()
+            got = board.pixmap()                     # empty while Windows itself looks at it
+            if not got.isNull() and got.size() != before.size():
+                return got
             self.pump(0.05)
         self.fail('nothing was copied')
 
@@ -331,13 +332,12 @@ class ScreenTests(Waits, unittest.TestCase):
         self.win._load_path(folder)
         panel = self.win.viewer_grid.panels[0]
         for copy in (self.win.copy_active, self.win.copy_all):
-            copy()
-            got = QApplication.clipboard().pixmap().toImage()
+            got = self.copied(copy).toImage()
             self.assertTrue(panel._sync_badge.isVisible())
             with mock.patch.object(panel, '_update_sync_badge', panel._sync_badge.hide):
                 panel._place_overlays()
-                copy()
-            self.assertEqual(QApplication.clipboard().pixmap().toImage(), got)
+                without = self.copied(copy).toImage()
+            self.assertEqual(without, got)
             panel._place_overlays()
 
     def test_the_size_shown_for_an_area_is_that_of_the_picture(self):
