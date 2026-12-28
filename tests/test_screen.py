@@ -230,7 +230,7 @@ class ScreenTests(Waits, unittest.TestCase):
         panel.clear()
         self.win.copy_active()
         got = QApplication.clipboard().pixmap()
-        self.assertEqual((got.width(), got.height()), (round(panel.width() * ratio), round(panel.height() * ratio)))
+        self.assertEqual(got.size(), (QSizeF(panel.size()) * ratio).toSize())        # (as Qt rounds, not Python)
 
     def test_the_cross_is_at_the_same_place_of_the_image(self):
         panel = self.lines()
