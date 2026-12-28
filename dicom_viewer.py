@@ -308,11 +308,26 @@ def _install_crash_logging():
         pass
 
 
-# {folder path or 'study:<uid>@<root>': ([Path, ...] as asked for, [(Path, ds), ...])}, most recent last.
+# {folder path or 'study:<uid>@<root>': (_as_they_are() of the files asked for, [(Path, ds), ...])}, most recent last.
 # Bounded: with the library a session opens many studies, and each entry
 # holds every header of one of them.
 _header_cache: OrderedDict = OrderedDict()
 _HEADER_CACHE_MAX = 6
+
+
+def _as_they_are(paths):
+    """-> [(path, (size, time) or None)].  Equal to that of before: the same files, and nothing
+    was written over them.  The names alone do not tell: with those of another patient in their
+    place, the headers that were read before would put the wrong name over the images."""
+    def now(path):
+        try:
+            there = os.stat(path)
+            return path, (there.st_size, there.st_mtime_ns)
+        except OSError:
+            return path, None
+    with ThreadPoolExecutor(8) as pool:                 # several at a time: they can be on a slow drive
+        return list(pool.map(now, paths))
+
 
 try:
     from PyQt6.QtWidgets import (
@@ -5363,7 +5378,7 @@ class _ViewerSession:
 
     def __init__(self):
         self.source      = None     # what is loaded: a path or the library's key; None = empty tab
-        self.files       = []
+        self.files       = []       # _as_they_are() when they were read
         self.title       = ''
         self.short_titles = ()          # for when the tabs do not fit, the shortest last
         self.tip         = ''
@@ -6531,8 +6546,9 @@ class DicomViewer(QMainWindow):
 
     def _load_into_tab(self, candidates, cache_key, source):
         total = len(candidates)
+        files = _as_they_are(candidates)                    # before their headers are read
         open_tab = self._session_by_source(source)
-        if open_tab is not None and open_tab.files == candidates:
+        if open_tab is not None and open_tab.files == files:
             # Already open and unchanged: show its tab as the user left it.
             self._activate_session(open_tab)
             self._show_library(False)
@@ -6552,17 +6568,17 @@ class DicomViewer(QMainWindow):
 
         if cache_key and cache_key in _header_cache:
             cached_files, cached_headers = _header_cache[cache_key]
-            if cached_files == candidates:
+            if cached_files == files:
                 file_headers = list(cached_headers)
                 cache_hit    = True
                 _header_cache.move_to_end(cache_key)
             else:
-                del _header_cache[cache_key]   # other files, or they were moved
+                del _header_cache[cache_key]   # other files, moved or written over
 
         if not file_headers:
             file_headers = self._scan_headers(candidates)
             if cache_key and file_headers:
-                _header_cache[cache_key] = (candidates, list(file_headers))
+                _header_cache[cache_key] = (files, list(file_headers))
                 while len(_header_cache) > _HEADER_CACHE_MAX:
                     _header_cache.popitem(last=False)
 
@@ -6583,7 +6599,7 @@ class DicomViewer(QMainWindow):
         if session is None:
             self._progress_hide()
             return False
-        session.source, session.files, session.study = source, candidates, None
+        session.source, session.files, session.study = source, files, None
         session.grid.hide_diagnosis(self._hides_diagnosis(source))
         self._activate_session(session)
         self._show_library(False)

@@ -1066,6 +1066,114 @@ class Shared(Case):
         self.assertEqual([m['type'] for m in panel.annotations()], ['measure'])
 
 
+class Replaced(Case):
+    """Other files under the same names, while the program runs: the name and the annotations
+    over the images are those of the files now there, not of the ones that were there before."""
+    def setUp(self):
+        super().setUp()
+        dv._header_cache.clear()
+        self.addCleanup(dv._header_cache.clear)
+        self.files = sorted(Path(self.data, 'a').rglob('*.dcm'))
+        self.times = 0
+        page = self.win.library_page
+        page.add_folders([self.data])
+        self.pump_until(lambda: not page.scanner.busy())
+
+    def again(self, way):
+        """Opened from the folder, or from the library, which has not looked at the folder since."""
+        if way == 'folder':
+            self.open()
+        else:
+            self.win.library_page.open_study(self.uid)
+            self.pump(0.05)
+
+    def shown(self):
+        """The name on the tab, in the corner of each panel and over the series, and what is drawn on the first image."""
+        win = self.win
+        panels = [p for p in win.viewer_grid.panels if p.series]
+        self.assertEqual(len(panels), 2)
+        names = {win._session.title.split(' · ')[0], win.sidebar.study_info.text().split('\n')[0]}
+        for p in panels:
+            names |= {p._corner_text(ds)[0][0] for _path, ds in p.series}
+        return {n.replace('^', ' ') for n in names}, [m['type'] for m in panels[0].annotations()]
+
+    def replace(self, name, other=True, same='size'):
+        """other: another patient's, else the same images with the name put right.
+        same: the size of each file or its time is what it was"""
+        self.times += 1
+        for path in self.files:
+            before, ds = path.stat(), pydicom.dcmread(path)
+            ds.PatientName = name
+            if other:
+                for tag in ('StudyInstanceUID', 'SeriesInstanceUID', 'SOPInstanceUID'):
+                    setattr(ds, tag, f'{ds.get(tag)[:-4]}{1000 + self.times}')
+                ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
+            ds.save_as(path)
+            later = before.st_mtime_ns + (0 if same == 'time' else 2 * 10**9)
+            os.utime(path, ns=(later, later))
+            self.assertEqual((path.stat().st_size == before.st_size, path.stat().st_mtime_ns == before.st_mtime_ns),
+                             (same == 'size', same == 'time'))
+
+    def test_the_name_is_that_of_the_files_now_there(self):
+        for way in ('folder', 'library'):
+            for left_open in (True, False):
+                for n, (other, same) in enumerate(((True, 'size'), (True, 'time'), (False, 'size'), (False, 'time'))):
+                    with self.subTest(way, left_open=left_open, other=other, same=same):
+                        self.again(way)
+                        panel = self.win.viewer_grid.panels[0]
+                        self.tool('measure')
+                        self.drag(panel, (10, 10), (20, 20), (30, 30))
+                        self.tool('none')
+                        drawn = self.shown()[1]
+                        self.assertIn('measure', drawn)
+                        old = str(pydicom.dcmread(self.files[0]).PatientName)
+                        name = 'ABCDEFGH'[n] * (len(old) if same == 'size' else len(old) + 2)
+                        self.assertNotEqual(name, old)
+                        tabs = len(self.win._sessions)
+                        if not left_open:
+                            self.win._close_session(self.win._session)
+                        self.replace(name, other, same)
+                        self.again(way)
+                        self.assertEqual(self.shown(), ({name}, [] if other else drawn))
+                        self.assertEqual(len(self.win._sessions), tabs)
+
+    def test_replaced_while_they_are_being_read(self):
+        """What was read is of the files before: it is not kept for those that came after."""
+        real = dv.DicomViewer._scan_headers
+
+        def meanwhile(win, files):
+            headers = real(win, files)
+            self.replace('SOMEONE^ELSE')
+            return headers
+        with mock.patch.object(dv.DicomViewer, '_scan_headers', meanwhile):
+            self.again('folder')
+        self.again('folder')
+        self.assertEqual(self.shown()[0], {'SOMEONE ELSE'})
+
+    def test_what_did_not_change_is_not_read_again(self):
+        for way in ('folder', 'library'):
+            with self.subTest(way):
+                self.again(way)
+                tab = self.win._session
+                tab.grid.panels[0].zoom = 3.0
+                with mock.patch.object(dv.DicomViewer, '_scan_headers', autospec=True,
+                                       side_effect=dv.DicomViewer._scan_headers) as read:
+                    self.again(way)
+                    self.assertEqual((self.win._session, tab.grid.panels[0].zoom), (tab, 3.0))
+                    self.win._close_session(tab)
+                    self.again(way)                         # from the headers that were kept
+                    self.assertEqual(self.shown()[0], {'HONG GILDONG'})
+                read.assert_not_called()
+        # Some are gone, and the library does not know it yet: those that are left.
+        self.files[0].unlink()
+        self.files[-1].unlink()
+        for _ in range(2):
+            self.again('library')
+            self.assertEqual([len(p.series) for p in self.win.viewer_grid.panels], [3, 2])
+            self.assertEqual(self.win._session.source.split('@')[0], f'study:{self.uid}')
+            self.win._close_session(self.win._session)
+
+
 class KeyImages(Case):
     def test_marked_and_paged_through(self):
         first, second = self.open()[:2]
