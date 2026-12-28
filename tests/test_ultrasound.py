@@ -423,6 +423,29 @@ class Distances(unittest.TestCase):
             self.assertEqual(self.scale(*ends, tissue, zoomed, more=others), self.NONE)
         self.assertNotEqual(self.scale(*ends, self.B_MODE(), more=others), self.NONE)
 
+    def test_regions_on_the_way(self):
+        """The ends are in the same region, and what is between them is not."""
+        ends, box = ((60, 110), (400, 480)), ((60, 480), (400, 110))
+        inset = lambda *place, **k: region(*place, 0.01, 0.01, **k)                     # noqa: E731
+        for low in (False, True):
+            tissue = self.B_MODE(low_priority=low)
+            for place, line, whole in (((250, 200, 350, 300), True, True),       # crossed
+                                       ((250, 60, 290, 90), False, True),        # beside the line, in the box
+                                       ((499, 50, 600, 449), False, False),      # beside the box
+                                       ((290, 0, 292, 449), True, True)):        # a narrow one
+                with self.subTest(low=low, place=place):
+                    self.assertEqual(self.scale(*ends, tissue, inset(*place)) == self.NONE, line)
+                    self.assertEqual(self.scale(*ends, tissue, inset(*place), more=box) == self.NONE, whole)
+            # The same scale, or one whose pixels are not those that are seen: nothing changes.
+            self.assertNotEqual(self.scale(*ends, tissue, region(250, 200, 350, 300, 0.05, 0.04), more=box), self.NONE)
+            # Also straight down and across, and where it only gets a corner of it.
+            for a, b, place in (((60, 300), (400, 300), (250, 100, 350, 140)), ((250, 110), (250, 480), (150, 200, 200, 300)),
+                                ((180, 240), (220, 260), (250, 200, 350, 300))):
+                self.assertEqual(self.scale(a, b, tissue, inset(*place)), self.NONE)
+        self.assertNotEqual(self.scale(*ends, self.B_MODE(), inset(250, 200, 350, 300, low_priority=True), more=box),
+                            self.NONE)
+        self.assertNotEqual(self.scale((60, 110), (60, 110), self.B_MODE()), self.NONE)
+
     def test_a_region_without_its_borders(self):
         broken = self.B_MODE()
         del broken.RegionLocationMaxX1

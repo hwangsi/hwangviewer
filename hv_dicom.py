@@ -6,6 +6,7 @@ imports Qt starts faster and uses less memory) and inside the prefetch and
 indexing threads.
 """
 
+import itertools
 import math
 import multiprocessing
 import os
@@ -433,8 +434,9 @@ def _thumbnail(path_str: str, *of_frame):
 #  Distances
 # ─────────────────────────────────────────────────────────────
 def scale_between(ds, *points):
-    """(mm per row, mm per column) that hold between two points (row, column)
-    of an image, or more, or (None, None) if that is not certain."""
+    """(mm per row, mm per column) that hold all the way between two points
+    (row, column) of an image, or in the whole box with these four corners, or
+    (None, None) if that is not certain."""
     regions = ds.get('SequenceOfUltrasoundRegions')
     if regions:
         return _ultrasound_scale(regions, points, _number(ds.get('Rows')), _number(ds.get('Columns')))
@@ -452,10 +454,10 @@ def _ultrasound_scale(regions, points, rows, columns):
     second picture or a spectrum, each in a region with a scale of its own.
     There is a distance only between points of one two-dimensional region
     in centimetres.  Where regions overlap, the pixels are those of the regions
-    with priority; these have to agree.  Regions that reach out of the image are
-    those of a larger one: it was made smaller or cut when it was sent on, and
-    nobody changed them."""
-    touched = {False: [], True: []}                # by "low priority"
+    with priority; these have to agree, also with those that are passed or
+    enclosed.  Regions that reach out of the image are those of a larger one: it
+    was made smaller or cut when it was sent on, and nobody changed them."""
+    areas = []                                     # (low priority, top, left, bottom, right, scale)
     for r in regions:
         box = [_number(r.get(f'RegionLocation{k}')) for k in ('MinX0', 'MinY0', 'MaxX1', 'MaxY1')]
         if None in box:
@@ -463,9 +465,6 @@ def _ultrasound_scale(regions, points, rows, columns):
         x0, y0, x1, y1 = box
         if not (rows and columns and x1 <= columns and y1 <= rows):
             return None, None
-        inside = [y0 <= row <= y1 + 1 and x0 <= col <= x1 + 1 for row, col in points]
-        if not any(inside):
-            continue
         scale = None
         if (_number(r.get('RegionSpatialFormat')) == 1                    # 2D, not M-mode or a spectrum
                 and _number(r.get('PhysicalUnitsXDirection')) == 3
@@ -473,15 +472,42 @@ def _ultrasound_scale(regions, points, rows, columns):
             dy, dx = _number(r.get('PhysicalDeltaY')), _number(r.get('PhysicalDeltaX'))
             if dy and dx:
                 scale = abs(dy) * 10, abs(dx) * 10
-        touched[bool(int(_number(r.get('RegionFlags')) or 0) & 1)].append((all(inside), scale))
-    for found in (touched[False], touched[True]):
-        if found:
-            scales = [scale for _both, scale in found]
-            if (any(both for both, _scale in found) and None not in scales
-                    and np.allclose(scales, scales[0], rtol=1e-3, atol=0)):
-                return scales[0]
-            break
-    return None, None
+        areas.append((bool(int(_number(r.get('RegionFlags')) or 0) & 1), y0, x0, y1 + 1, x1 + 1, scale))
+
+    def holds(area, point):
+        _low, top, left, bottom, right, _scale = area
+        return top <= point[0] <= bottom and left <= point[1] <= right
+
+    def shown(*at):
+        """The regions whose pixels are at any of these points."""
+        here = [a for a in areas if any(holds(a, p) for p in at)]
+        return [a for a in here if not a[0]] or here
+
+    found = shown(*points)
+    if not any(all(holds(a, p) for p in points) for a in found):
+        return None, None
+    scales = list(dict.fromkeys(a[-1] for a in found + [a for p in _pieces(points, areas) for a in shown(p)]))
+    if None in scales or not np.allclose(scales, scales[0], rtol=1e-3, atol=0):
+        return None, None
+    return scales[0]
+
+
+def _pieces(points, areas):
+    """A point in each piece into which the edges of the regions cut the line
+    between two points, or the box with these corners."""
+    def middles(cuts):
+        cuts = sorted(set(cuts))
+        return [(a + b) / 2 for a, b in zip(cuts, cuts[1:])]
+    rows, columns = [a[k] for a in areas for k in (1, 3)], [a[k] for a in areas for k in (2, 4)]
+    if len(points) == 2:
+        (r, c), (r2, c2) = points
+        cuts = [(y - r) / (r2 - r) for y in rows if r2 != r] + [(x - c) / (c2 - c) for x in columns if c2 != c]
+        return [(r + t * (r2 - r), c + t * (c2 - c)) for t in middles([0, 1, *(t for t in cuts if 0 < t < 1)])]
+    sides = []
+    for values, edges in zip(zip(*points), (rows, columns)):
+        low, high = min(values), max(values)
+        sides.append(middles([low, high, *(e for e in edges if low < e < high)]))
+    return list(itertools.product(*sides))
 
 
 # Files that are never DICOM.  Skipping them up front matters on PACS CDs/USB
