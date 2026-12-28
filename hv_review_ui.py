@@ -92,6 +92,7 @@ class Item:
 
 class _Canvas(QWidget):
     """The picture, as large as it fits.  Dragging over it blackens a part."""
+    painted = pyqtSignal()              # the picture, as part of a paintEvent
     dragged = pyqtSignal(tuple)         # (left, top, right, bottom) in pixels of the image
     turned = pyqtSignal(int)            # wheel: steps
 
@@ -189,6 +190,7 @@ class _Canvas(QWidget):
             box = self._box()
             p.drawLine(box.topLeft(), box.bottomRight())
             p.drawLine(box.topRight(), box.bottomLeft())
+        self.painted.emit()
 
 
 class ReviewDialog(QDialog):
@@ -208,6 +210,7 @@ class ReviewDialog(QDialog):
         self._asking = False                           # from before a question until its answer is dealt with
         self._pictures = {}                            # (item, frame) -> (QImage, hva._digest), oldest first
         self._frame = 0
+        self._picture = None                           # (item, frame, digest) of what the canvas paints
         self._playing = False
         self.setWindowTitle(tr('lib_rv_title'))
         self.setWindowModality(Qt.WindowModality.WindowModal)
@@ -299,6 +302,7 @@ class ReviewDialog(QDialog):
         # Queued always: a result that is there at once would come in the middle of _refresh.
         self._loaded.connect(self._on_loaded, Qt.ConnectionType.QueuedConnection)
         self.list.currentRowChanged.connect(self._on_row)
+        self.canvas.painted.connect(self._on_painted)
         self.canvas.dragged.connect(self._blacken)
         self.canvas.turned.connect(self._turn)
         self.play.clicked.connect(self._toggle_play)
@@ -383,11 +387,9 @@ class ReviewDialog(QDialog):
         """Show the current frame if it is there, and ask for what comes next."""
         item = self.item
         picture, digest = self._pictures.get((id(item), self._frame), (None, None))
-        if picture is not None:
-            if not self._covered():
-                item.shown[self._frame] = digest
-            if self.bright.isChecked():
-                picture = _brighter(picture)
+        self._picture = None if picture is None else (item, self._frame, digest)
+        if picture is not None and self.bright.isChecked():
+            picture = _brighter(picture)
         self._want()
         self.canvas.show_picture(picture, item, '' if picture is not None else self._tr(
             'lib_rv_broken' if item.broken else 'lib_rv_loading'))
@@ -401,7 +403,6 @@ class ReviewDialog(QDialog):
         self.slider.setValue(self._frame)
         self.slider.blockSignals(False)
         self.where.setText(f"{self._frame + 1} / {item.frames}")
-        self.rest.setText(self._tr('lib_rv_rest').format(n=item.unseen) if item.unseen and not item.broken else '')
         self.play.setText('❚❚' if self._playing else '▶')
         if self._playing and not self._timer.isActive() and picture is not None:
             self._timer.start(max(10, round(1000 / (item.rate or _DEFAULT_RATE))))
@@ -414,7 +415,19 @@ class ReviewDialog(QDialog):
             i is not item and self._same_size(i, item) for i in self.items))
         self._count()
 
+    def _on_painted(self):
+        """Only what was painted has been looked at: frames that were passed faster
+        than that (a key that is held down, the slider) have not."""
+        if self._over or self._picture is None or self._covered():
+            return
+        item, frame, digest = self._picture
+        if item.shown.get(frame) != digest:
+            item.shown[frame] = digest
+            QTimer.singleShot(0, self._count)          # not while it is being painted
+
     def _count(self):
+        item = self.item
+        self.rest.setText(self._tr('lib_rv_rest').format(n=item.unseen) if item.unseen and not item.broken else '')
         for r, item in enumerate(self._rows):
             if item is not None:
                 mark = ('✕' if item.refused or item.broken else '•' if not item.seen else
@@ -515,13 +528,16 @@ class ReviewDialog(QDialog):
 
     def _covered(self):
         """Whether something is in front of the picture: a question of this window,
-        or what the program says when another job has ended; or whether it is not on
-        the screen, because this window or the main one is minimised.  What gets
-        there meanwhile has not been looked at, and a clip does not go on."""
-        window = self.windowHandle()
+        what the program says when another job has ended, or perhaps another program
+        that is in use; or whether it is not on the screen, because this window or
+        the main one is minimised, or it was moved out of it.  What gets there
+        meanwhile has not been looked at, and a clip does not go on."""
+        window, canvas = self.windowHandle(), self.canvas
         return (self._asking or QApplication.activeModalWidget() not in (None, self)
+                or not self.isVisible() or not self.isActiveWindow()
                 or window is not None and not window.isExposed() or self.isMinimized()
-                or self.parentWidget() is not None and self.parentWidget().window().isMinimized())
+                or self.parentWidget() is not None and self.parentWidget().window().isMinimized()
+                or QApplication.screenAt(canvas.mapToGlobal(canvas.rect().center())) is None)
 
     def event(self, ev):
         out = super().event(ev)
@@ -529,6 +545,8 @@ class ReviewDialog(QDialog):
             self._now_seen()
         elif ev.type() == QEvent.Type.WindowActivate:
             QTimer.singleShot(0, self._now_seen)        # (comes before it is back on the screen)
+        elif ev.type() == QEvent.Type.Move and self._picture and self._frame not in self.item.shown:
+            QTimer.singleShot(0, self._now_seen)        # (back from where there is no screen)
         elif ev.type() == QEvent.Type.Show:
             self.windowHandle().installEventFilter(self)
         return out
@@ -546,6 +564,9 @@ class ReviewDialog(QDialog):
         if self._covered():
             return
         item = self.item
+        if self._picture and self._frame not in item.shown:
+            self.canvas.update()                 # not painted yet: none is left out
+            return
         after = (self._frame + 1) % item.frames
         if (id(item), after) in self._pictures:
             self._show_frame(after)

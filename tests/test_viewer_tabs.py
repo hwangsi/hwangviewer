@@ -29,6 +29,7 @@ try:
 except ImportError:
     HAVE_QT = False
 
+from hv_library import Library                      # noqa: E402
 from make_dicom import write_study                  # noqa: E402
 from qt_cleanup import close_viewer                 # noqa: E402
 from qt_wait import Waits, until_idle               # noqa: E402
@@ -973,13 +974,14 @@ class ViewerTabTests(Waits, unittest.TestCase):
         win._series_list, win._series_page = series, 0
 
     # ── what a study is not shown without ─────────────────────
-    def case(self, purpose='teaching'):
+    def case(self, purpose='teaching', name='Cases'):
         """The study a in a collection as well, which is shown -> (folder, collection)"""
         page = self.win.library_page
         page.add_folders([self.data])
         self.wait_idle()
         folder = next(iter(page._roots))
-        rid, _ = page.new_collection('Cases', os.path.join(self.tmp, 'home'), purpose=purpose)
+        rid, problem = page.new_collection(name, os.path.join(self.tmp, 'home'), purpose=purpose)
+        self.assertEqual(problem, '')
         page.add_to_collection([self.uid_a], rid)
         self.pump_until(lambda: not page.copier.busy())
         self.wait_idle()
@@ -998,10 +1000,9 @@ class ViewerTabTests(Waits, unittest.TestCase):
         self.assertEqual((hidden(), case.source), ((True, False), f'study:{self.uid_a}@{rid}'))
         page.remove_folder(rid)
         self.assertEqual(hidden(), (True, False))
-        self.assertIsNone(told.in_library)
-        # Its number goes to the next one, in which nothing is hidden.
-        other, _ = page.new_collection('Another', os.path.join(self.tmp, 'home'))
-        self.assertEqual(other, rid)
+        self.assertEqual(told.in_library, (self.uid_a, rid))
+        # The next one, in which nothing is hidden, is not taken for it.
+        page.new_collection('Another', os.path.join(self.tmp, 'home'))
         page.hiding_changed.emit()
         self.assertEqual(hidden(), (True, False))
         # The original is another tab, in which it is not hidden, as before.
@@ -1016,6 +1017,53 @@ class ViewerTabTests(Waits, unittest.TestCase):
         self.assertEqual(hidden(), (True, False))
         page.hide_diagnoses(False)
         self.assertEqual(hidden(), (False, True))
+
+    def test_its_collection_is_taken_off_the_list_in_another_window(self):
+        """And another folder or collection with the same study is added there, before this
+        window knows of it."""
+        page = self.win.library_page
+        for kind in ('folder', 'teaching'):
+            with self.subTest(kind):
+                _folder, rid = self.case(name=f'Cases of {kind}')
+                page.hide_diagnoses(True)
+                self.open_study(self.uid_a)
+                case = self.win._session
+                window = Library(page._library.db_path)
+                self.addCleanup(window.close)
+                window.remove_root(rid)
+                where = tempfile.mkdtemp(dir=self.tmp)
+                if kind == 'folder':
+                    shutil.copytree(self.a, os.path.join(where, 'a'))
+                    other = window.add_root(where)[0]
+                    window.scan_root(other)
+                else:
+                    other = window.create_collection('Another', where, purpose='teaching')
+                self.assertNotEqual(other, rid)
+                self.win._show_library(True)
+                self.assertEqual(page._only_root(), rid)            # (it does not know yet)
+                self.assertEqual(page._library.study_files(self.uid_a, rid), [])
+                said = []
+                page.message.connect(said.append)
+                with mock.patch.object(hv_library_ui, '_ExportDialog') as window_, \
+                        mock.patch.object(QMessageBox, 'exec'):
+                    page.export_studies_dialog([self.uid_a], rid)
+                    page.reload()
+                    page.export_studies_dialog([self.uid_a], rid)   # (from a menu that was open)
+                window_.assert_not_called()                         # nothing of the other one
+                self.assertEqual((case.grid.hiding, 'Test study' in case.tip), (True, False))
+                self.win._close_all_sessions()
+                page.hide_diagnoses(False)
+
+    def test_shown_again_without_any_teaching_collection_on_the_list(self):
+        page = self.win.library_page
+        _folder, rid = self.case()
+        page.hide_diagnoses(True)
+        self.open_study(self.uid_a)
+        case = self.win._session
+        page.remove_folder(rid)
+        self.assertTrue(case.grid.hiding)
+        page.hide_diagnoses(False)
+        self.assertFalse(case.grid.hiding)
 
     def test_what_is_hidden_no_longer_when_the_collection_is_for_something_else(self):
         page = self.win.library_page
@@ -1046,6 +1094,9 @@ class ViewerTabTests(Waits, unittest.TestCase):
         some = page._library.study_files(self.uid_b, folder)
         for path in some[:-1]:                              # one is left: that one is opened
             os.remove(path)
+        for left in (some[-1:], some):
+            self.assertTrue(hv_library_ui._any_there(left))
+        self.assertFalse(hv_library_ui._any_there(some[:-1]))
         self.open_study(self.uid_b)
         self.assertEqual((tabs(), gone in said), ([f'study:{self.uid_b}@{folder}'], False))
         self.win._close_all_sessions()
@@ -1067,6 +1118,25 @@ class ViewerTabTests(Waits, unittest.TestCase):
         self.wait_idle()
         self.assertEqual((page.model.row_of(self.uid_a), said), (-1, [gone]))
 
+    def test_copied_after_a_scan_has_seen_that_the_files_are_gone(self):
+        """The list does not know it yet: the user is told."""
+        page, said = self.win.library_page, []
+        _folder, rid = self.case('general')
+        target, _ = page.new_collection('Another', os.path.join(self.tmp, 'home'))
+        page._show_view(('root', rid))
+        self.pump(0.1)
+        for path in page._library.study_files(self.uid_a, rid):
+            os.remove(path)
+        window = Library(page._library.db_path)
+        self.addCleanup(window.close)
+        window.scan_root(rid)
+        page.message.connect(said.append)
+        self.assertIn(rid, dict(page.model.rows[page.model.row_of(self.uid_a)]['locations']))
+        page.add_to_collection([self.uid_a], target)
+        self.assertEqual(said, [dv.tr('lib_msg_gone')])
+        self.assertFalse(page.copier.busy())
+        self.assertNotIn(rid, dict(page.model.rows[page.model.row_of(self.uid_a)]['locations']))
+
     def test_the_collection_is_not_connected_and_the_folder_is(self):
         """Nobody has seen yet that its drive is away: the first double click is enough."""
         page, said = self.win.library_page, []
@@ -1079,8 +1149,18 @@ class ViewerTabTests(Waits, unittest.TestCase):
         self.assertEqual([s.source for s in self.win._sessions], [f'study:{self.uid_a}@{folder}'])
         self.assertFalse(set(said) & set(offline))
         self.assertFalse(page._roots[rid]['online'])                                # the list knows it now
-        # Both away: both are named.  One away, and the files of the other gone: the one.
+        # So it is in the Explorer: only what is away is named, if there is nothing else.
         self.win._close_all_sessions()
+        self.win._show_library(True)
+        page.table.selectRow(page.proxy.mapFromSource(page.model.index(page.model.row_of(self.uid_a), 0)).row())
+        self.pump(0.1)
+        with mock.patch.object(hv_library_ui.QDesktopServices, 'openUrl') as shown:
+            page._library.check_root(folder)
+            page.reveal_btn.setEnabled(True)
+            page.reveal_btn.click()
+            self.assertTrue(shown.call_args.args[0].toLocalFile().startswith(self.a.replace(os.sep, '/')))
+            self.assertFalse(set(said) & set(offline))
+        # Both away: both are named.  One away, and the files of the other gone: the one.
         os.rename(self.data, self.data + '-away')
         self.open_study(self.uid_a)
         self.assertIn(said[-1], offline[2:])
@@ -1100,9 +1180,12 @@ class ViewerTabTests(Waits, unittest.TestCase):
         error = '\r\n=== 2026-12-28 10:00:00  Hwang Viewer v4.9.5 ===\r\nValueError: 가\r\n'.encode()
         crash = noise.replace(b'code 0x8001010d', b'access violation')
         fatal = b'Fatal Python error: Aborted\n\n' + noise.split(b'\n\n', 1)[1]
+        trace = b'Traceback (most recent call last):\n  File "x.py", line 1, in f\n    g()\nValueError: 1\n'
         for before, after in ((b'', []), (error, [error]), (crash, [crash]), (fatal, [fatal]),
                               (noise, [1]), (noise * 3, [3]), (error + noise + error, [error, 1, error[2:]]),
                               (noise + crash + noise * 2 + fatal, [1, crash, 2, fatal]),
+                              (noise + trace, [1, trace]), (noise.rstrip() + b'\n' + trace + noise, [1, trace, 1]),
+                              (noise.replace(b'\n', b'\r\n') + trace, [1, trace]),
                               (noise.replace(b'8001010d', b'80010108'), [noise.replace(b'8001010d', b'80010108')])):
             with self.subTest(before=before):
                 path.write_bytes(before)
@@ -1116,6 +1199,16 @@ class ViewerTabTests(Waits, unittest.TestCase):
             dv._tidy_crash_log(path)
         self.assertEqual((path.read_bytes(), [p.name for p in Path(self.tmp).glob('crash_log*')]),
                          (noise, ['crash_log.txt']))
+        real = Path.write_bytes                             # and has just written an error there
+
+        def written(tmp, data):
+            with open(path, 'ab') as f:
+                f.write(error)
+            return real(tmp, data)
+        with mock.patch.object(Path, 'write_bytes', written):
+            dv._tidy_crash_log(path)
+        self.assertEqual((path.read_bytes(), [p.name for p in Path(self.tmp).glob('crash_log*')]),
+                         (noise + error, ['crash_log.txt']))
         path.unlink()
         dv._tidy_crash_log(path)
         self.assertFalse(path.exists())

@@ -446,6 +446,18 @@ class Distances(unittest.TestCase):
                             self.NONE)
         self.assertNotEqual(self.scale((60, 110), (60, 110), self.B_MODE()), self.NONE)
 
+    def test_boxes_as_thin_as_a_line(self):
+        inset = region(250, 200, 350, 300, 0.01, 0.01)
+        for low in (False, True):
+            regions = self.B_MODE(low_priority=low), inset
+            for a, b, same in (((250, 110), (250, 480), False), ((250, 480), (250, 110), False), ((60, 300), (400, 300), False),
+                               ((60, 110), (60, 480), True), ((60, 110), (400, 110), True), ((60, 110), (60, 110), True)):
+                for near in (0, 0.01):
+                    c = (b[0] + near, b[1] + near)
+                    corners = [(r, k) for r in (a[0], c[0]) for k in (a[1], c[1])]
+                    with self.subTest(low=low, a=a, b=c):
+                        self.assertEqual(self.scale(*corners[:2], *regions, more=corners[2:]) != self.NONE, same)
+
     def test_a_region_without_its_borders(self):
         broken = self.B_MODE()
         del broken.RegionLocationMaxX1

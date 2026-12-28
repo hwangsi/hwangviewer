@@ -878,6 +878,7 @@ class Library:
             self._init_schema()
         try:
             self._follow_moved_roots()
+            self.tidy()
         except (sqlite3.Error, OSError):
             pass
 
@@ -1026,6 +1027,14 @@ class Library:
                         'online': self._online.get(rid, True)})
         return out
 
+    @staticmethod
+    def _note_roots(conn):
+        """Remember the highest number a folder has had.  None is given again: tabs, and other
+        windows with this file, still know the folder that had it."""
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) SELECT 'last_root', "
+                     "MAX(IFNULL(MAX(id), 0), IFNULL((SELECT CAST(value AS INTEGER) FROM meta "
+                     "WHERE key='last_root'), 0)) FROM root")
+
     def add_root(self, path, kind='folder', name=None, ctype=None):
         """Register a folder -> (root id, outcome, detail).
 
@@ -1048,10 +1057,12 @@ class Library:
         if not name:
             name = os.path.basename(path) or path
         with conn:
+            self._note_roots(conn)
             new_id = conn.execute(
-                "INSERT INTO root(kind, path, name, ctype, added_at, rel) "
-                "VALUES(?, ?, ?, ?, ?, ?)",
+                "INSERT INTO root(id, kind, path, name, ctype, added_at, rel) "
+                "SELECT 1 + CAST(value AS INTEGER), ?, ?, ?, ?, ?, ? FROM meta WHERE key='last_root'",
                 (kind, path, name, ctype, time.time(), _rel_to(path, self._home))).lastrowid
+            self._note_roots(conn)
             for rid, rpath in inner:
                 prefix = os.path.relpath(rpath, path).replace(os.sep, '/')
                 conn.execute("UPDATE OR REPLACE file SET root_id=?, relpath=? || '/' || relpath "
@@ -1075,9 +1086,11 @@ class Library:
         """Forget a folder.  Only index rows are deleted, never files."""
         conn = self._conn()
         with conn:
+            self._note_roots(conn)
+            self._to_shrink(conn)
             conn.execute("DELETE FROM file WHERE root_id=?", (root_id,))
             conn.execute("DELETE FROM study_root WHERE root_id=?", (root_id,))
-            conn.execute("DELETE FROM study_fields WHERE root_id=?", (root_id,))   # ids are used again
+            conn.execute("DELETE FROM study_fields WHERE root_id=?", (root_id,))
             conn.execute("DELETE FROM root WHERE id=?", (root_id,))
             conn.executemany("DELETE FROM meta WHERE key=?", [
                 (f"{what}:{root_id}",) for what in ('manifest', 'entries', 'parts', 'marks', 'counted')])
@@ -1105,7 +1118,7 @@ class Library:
     # ── scanning ──────────────────────────────────────────────
     def _root_now(self, root_id):
         """Where a folder is and since when it is on the list, or None.  Both,
-        because its number is given to another one when it is gone."""
+        because versions before 4.9.5 give its number to another one when it is gone."""
         return self._conn().execute("SELECT path, added_at FROM root WHERE id=?", (root_id,)).fetchone()
 
     @contextlib.contextmanager
@@ -1772,9 +1785,9 @@ class Library:
 
     # ── saved filters ─────────────────────────────────────────
     # In meta, as a list of {'name', 'quick' or 'path', 'text', 'days', 'mods'}.
-    # A folder is kept by its path: ids are used again, and a folder that is
-    # taken off the list and added again, or absorbed by one above it, is still
-    # the one the filter was made for.
+    # A folder is kept by its path, not its id: one that is taken off the list
+    # and added again, or absorbed by one above it, is still the one the filter
+    # was made for.
     def _stored_filters(self, conn=None):
         """conn: of another library."""
         row = (conn or self._conn()).execute(
@@ -2572,12 +2585,15 @@ class Library:
                 with dst:
                     dst.executemany("UPDATE root SET rel=? WHERE id=?",
                                     [(_rel_to(path, home), rid) for rid, path in rows])
+                    dst.execute("DELETE FROM meta WHERE key='shrink'")
                 dst.execute("VACUUM")                          # see _shrink
                 dst.execute("PRAGMA journal_mode=DELETE")      # one file, no -wal beside it
             finally:
                 dst.close()
-            for suffix in sides[1:]:
-                if os.path.exists(dest + suffix):
+            if os.path.exists(dest) and any(os.path.exists(dest + suffix) for suffix in sides[1:]):
+                self._settle(dest)
+            for suffix in sides[1:]:                           # they would be taken for those of the new one
+                with contextlib.suppress(FileNotFoundError):
                     os.remove(dest + suffix)
             os.replace(tmp, dest)
         except BaseException:
@@ -2588,6 +2604,19 @@ class Library:
                     pass
             raise
         return dest
+
+    @staticmethod
+    def _settle(path):
+        """Move what was entered last from the files beside a library into it, so that it is
+        whole should nothing take its place.  sqlite3.OperationalError if it is in use."""
+        with contextlib.closing(sqlite3.connect(path, timeout=1)) as conn:
+            try:
+                if conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != 'delete':
+                    raise sqlite3.OperationalError('database is locked')
+            except sqlite3.OperationalError:
+                raise
+            except sqlite3.DatabaseError:
+                pass                                           # nothing in it can be read
 
     def import_from(self, src_path):
         """Merge another library file into this one: its folders (found
@@ -2796,21 +2825,35 @@ class Library:
         running.  DICOM files are not touched."""
         conn = self._conn()
         with conn:
+            self._note_roots(conn)
             for t in _INDEX_TABLES + ('root', 'study_user', 'study_fields',
                                       'anon_set', 'anon_study', 'mark', 'anon_mark'):
                 conn.execute(f"DELETE FROM {t}")
-            conn.execute("DELETE FROM meta WHERE key<>'schema_version'")
+            conn.execute("DELETE FROM meta WHERE key NOT IN ('schema_version', 'last_root')")
+            self._to_shrink(conn)
         self._online.clear()
         self._shrink()
 
+    @staticmethod
+    def _to_shrink(conn):
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('shrink', '1')")
+
     def _shrink(self):
         """Write the file anew without what was deleted, also by earlier versions, which left
-        it in there.  Not now if it is in use (another window): the next time."""
+        it in there.  While it is in use (another window, a long read) that cannot be done:
+        then after the next scan, or when it is opened again (tidy)."""
         conn = self._conn()
         with contextlib.suppress(sqlite3.Error):
             conn.execute("PRAGMA busy_timeout=1000")            # the window waits for this
             try:
                 conn.execute("VACUUM")
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                if not conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:      # (else it is in use)
+                    with conn:
+                        conn.execute("DELETE FROM meta WHERE key='shrink'")
             finally:
                 conn.execute(f"PRAGMA busy_timeout={_BUSY_WAIT * 1000}")
+
+    def tidy(self):
+        """Do what could not be done when something was deleted."""
+        if self.setting('shrink'):
+            self._shrink()

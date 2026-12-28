@@ -79,6 +79,7 @@ _MEMO_HEIGHT = 64           # at least; and always the other in a research or te
 _MEMO_HEIGHT_TYPED = 72
 _READ_NOW = 2000            # files that are read again on the spot; see LibraryPage._certain
 _READ_QUIETLY = 0.4         # s; what takes longer is shown, and can be stopped
+_MEMO_WAIT, _MEMO_AGAIN = 700, 10_000       # ms; a memo is saved after the last key, and again if that failed
 _LATE_WAIT = 3.0            # s, for files that are still being read again after that was stopped
 # Width that the values of the other columns take.  Wider where the title is.
 _WIDTHS = {C_STATUS: 58, C_PATIENT: 166, C_ID: 112, C_SEXAGE: 78, C_DATE: 102, C_MOD: 72,
@@ -2062,6 +2063,9 @@ class LibraryScanner(QObject):
                 if self._thread is me:
                     self._thread = None
                 running = self._thread is not None
+            if not running and not cancel.is_set():
+                with contextlib.suppress(Exception):
+                    self._library.tidy()
             self._library.close()          # this thread's connection
             if not running:
                 self.idle.emit()
@@ -2189,8 +2193,18 @@ def _all_text(row):
 
 
 def _any_there(paths):
-    """Whether files that the index knows are still there: a few of them are looked for."""
-    return any(os.path.exists(p) for p in paths[::max(1, len(paths) // 8)])
+    """Whether any of the files that the index knows is still there."""
+    if os.path.exists(paths[0]):
+        return True
+    folders = {}                            # a list of each is quicker than to ask for every file
+    for path in paths:
+        folder, name = os.path.split(path)
+        folders.setdefault(folder, set()).add(os.path.normcase(name))
+    for folder, names in folders.items():
+        with contextlib.suppress(OSError):
+            if not names.isdisjoint(map(os.path.normcase, os.listdir(folder))):
+                return True
+    return False
 
 
 class _Header(QHeaderView):
@@ -3634,7 +3648,6 @@ class LibraryPage(QWidget):
         self.memo.textChanged.connect(self._on_memo_changed)
         self._memo_timer = QTimer(self)
         self._memo_timer.setSingleShot(True)
-        self._memo_timer.setInterval(700)
         self._memo_timer.timeout.connect(self._save_memo)
         self.l_loc = QLabel()
         self.l_loc.setObjectName('section')
@@ -4040,6 +4053,8 @@ class LibraryPage(QWidget):
         """[(folder, number of files)] where a study is, as far as it may be shown or taken from
         there.  root_id: the folder or collection it is chosen in, if not the one shown."""
         root_id = self._viewed_root() if root_id is None else root_id
+        if root_id is not None and root_id not in self._roots:
+            return []                        # taken off the list meanwhile, in another window
         return [x for x in row['locations'] if root_id not in self._hiding or x[0] == root_id]
 
     def _arrange(self):
@@ -4116,17 +4131,18 @@ class LibraryPage(QWidget):
 
     def left_hidden(self, key):
         """Whether a study that was opened with its diagnosis hidden stays so: its collection was
-        taken off the list since.  Until diagnoses are shown again.
-        key: 'was:...' if the viewer has asked before, as the number is given to another folder."""
+        taken off the list since.  Until diagnoses are shown again."""
         rid = key.rpartition('@')[2]
-        gone = key.startswith('was:') or not (rid.isdecimal() and int(rid) in self._roots)
-        return gone and bool(self._library.setting('hide_diagnoses'))
+        return not (rid.isdecimal() and int(rid) in self._roots) and bool(self._library.setting('hide_diagnoses'))
 
     def hide_diagnoses(self, on):
         """In every teaching collection, until it is switched off again."""
         self._flush_edits()
         self._library.set_setting('hide_diagnoses', '1' if on else '')
+        before = self._hiding
         self.reload()
+        if self._hiding == before:
+            self.hiding_changed.emit()       # there may be tabs of a collection that is not on the list any more
 
     def _show_answer(self):
         """Show what is hidden, for the selected study and as long as it is."""
@@ -4641,19 +4657,20 @@ class LibraryPage(QWidget):
 
     def _on_memo_changed(self):
         if not self._filling and self._detail_uid is not None:
-            self._memo_timer.start()
+            self._memo_timer.start(_MEMO_WAIT)      # it runs until the memo is in the library
 
     def _save_memo(self):
         self._memo_timer.stop()
         uid = self._detail_uid
-        if uid is None:
-            return
-        i = self.model.row_of(uid)
+        i = -1 if uid is None else self.model.row_of(uid)
         text = self.memo.toPlainText()
-        if i < 0 or self.model.rows[i]['comment'] == text:
-            return
-        self._library.set_comment(uid, text)
-        self._apply([uid], comment=text)
+        if i >= 0 and self.model.rows[i]['comment'] != text:
+            try:
+                self._library.set_comment(uid, text)
+            except sqlite3.Error:
+                self._memo_timer.start(_MEMO_AGAIN)      # and when the study is left
+                raise
+            self._apply([uid], comment=text)
 
     # the fields of a research or teaching collection
     def _show_fields(self, rows):
@@ -4835,35 +4852,23 @@ class LibraryPage(QWidget):
 
     def _open_row(self, row, series_uid='', root_id=None):
         """-> False if the user has to wait before any study can be opened."""
-        places = [x for x in row['locations'] if root_id in (None, x[0])]
-        prefer, uid, paths, read_again = self._viewed_root(), row['study_uid'], [], False
-        offline, moved = [], []
-        while not paths and places:           # on, if the files there are gone or were not its own
-            rid = self._library.pick_root(places, prefer)
-            if rid is None:
-                offline += places
-                break
-            if self._library.check_root(rid):
-                rows = self.model.rows
-                if not self._certain([uid], rid, whole=False):
-                    return False
-                read_again = read_again or self.model.rows is not rows
-                paths = self._library.study_files(uid, rid)
-                if paths and not _any_there(paths):
-                    paths = []
-                    moved.append(rid)
-            else:                             # unplugged since the last scan
-                offline += [x for x in places if x[0] == rid]
-            places = [x for x in places if x[0] != rid]
-        self._after_copy.update(moved)        # the user is told here
-        self.rescan(moved)
-        if offline or moved or not paths:
-            self.reload()                     # the list may not know it yet: see refresh()
+        uid, rows, read_again = row['study_uid'], self.model.rows, []
+
+        def ready(rid):
+            nonlocal rows
+            if not self._certain([uid], rid, whole=False):
+                return False
+            read_again.append(self.model.rows is not rows)
+            rows = self.model.rows
+            return True
+        found = self._find_files(uid, [x for x in row['locations'] if root_id in (None, x[0])], ready)
+        if found is None:
+            return False
+        rid, paths, offline = found
         if not paths:
             if offline:
-                self.message.emit(self._tr('lib_msg_offline').format(
-                    name=', '.join(self._root_name(r) for r, _n in offline)))
-            elif not read_again or moved or self._still_here([uid], root_id):
+                self.message.emit(self._tr('lib_msg_offline').format(name=offline))
+            elif rid is not None or not any(read_again) or self._still_here([uid], root_id):
                 self.message.emit(self._tr('lib_msg_gone'))
             return
         self._library.mark_opened(uid)
@@ -4872,6 +4877,32 @@ class LibraryPage(QWidget):
             if uid == self._detail_uid:
                 self._check_status(STATUS_ACTIVE)
         self.open_files.emit(paths, f"study:{uid}@{rid}", series_uid)
+
+    def _find_files(self, uid, places, ready=lambda rid: True):
+        """The files of a study in the first of these places where there are any: the drive may
+        have been unplugged since the last scan, or the files deleted.
+        -> (folder, files, ''), or (a folder that has lost them or None, [], names of the folders
+        that are not connected).  None: ready(folder) said that the user has to wait."""
+        paths, offline, gone = [], [], []
+        while not paths and places:
+            rid = self._library.pick_root(places, self._viewed_root())
+            if rid is None:
+                offline += [r for r, _n in places]
+                break
+            if not self._library.check_root(rid):
+                offline.append(rid)
+            elif not ready(rid):
+                return None
+            elif (paths := self._library.study_files(uid, rid)) and not _any_there(paths):
+                paths = []
+                gone.append(rid)
+            places = [x for x in places if x[0] != rid]
+        names = ', '.join(map(self._root_name, offline))
+        self._after_copy.update(gone)         # the user is told by the caller
+        self.rescan(gone)
+        if offline or gone or not paths:
+            self.reload()                     # the list may not know it yet: see refresh()
+        return (rid, paths, '') if paths else (gone[-1] if gone else None, [], names)
 
     def _certain(self, uids, rid=None, whole=True):
         """Whether these studies can be used, in one folder or in all.  After a
@@ -4951,20 +4982,9 @@ class LibraryPage(QWidget):
 
     def _study_folder(self, row):
         """The folder with the files of a study; None if they are not there, and the user is told."""
-        places = self._places(row)
-        rid = self._library.pick_root(places, self._viewed_root())
-        if places and (rid is None or not self._library.check_root(rid)):
-            self.reload()
-            self.message.emit(self._tr('lib_msg_offline').format(
-                name=', '.join(self._root_name(r) for r, _n in places)))
-            return None
-        paths = self._library.study_files(row['study_uid'], rid) if places else []
-        if not _any_there(paths):
-            if paths:
-                self._after_copy.add(rid)
-                self.rescan([rid])
-            self.reload()
-            self.message.emit(self._tr('lib_msg_gone'))
+        _rid, paths, offline = self._find_files(row['study_uid'], self._places(row))
+        if not paths:
+            self.message.emit(self._tr('lib_msg_offline' if offline else 'lib_msg_gone').format(name=offline))
             return None
         try:
             return os.path.commonpath([os.path.dirname(p) for p in paths])
@@ -5209,9 +5229,11 @@ class LibraryPage(QWidget):
             except NoLinkingKey:
                 self._warn(tr('lib_an_nokey').format(name=self._root_name(rid)))
                 return
-            if plan is not None:
-                plan['from'] = uid, source, prefer        # to make it again: _add_reviewed
-                plans.append(plan)
+            if plan is None:                              # a scan has just seen that its files are gone
+                gone = True
+                continue
+            plan['from'] = uid, source, prefer            # to make it again: _add_reviewed
+            plans.append(plan)
         if offline:
             self.message.emit(tr('lib_msg_offline').format(name=', '.join(dict.fromkeys(offline))))
         elif gone:
@@ -5636,7 +5658,7 @@ class LibraryPage(QWidget):
         source = str(source or '')
         uid, _at, rid = source.removeprefix('study:').rpartition('@') if source.startswith('study:') else ('',) * 3
         rid = int(rid) if rid.isdecimal() and int(rid) in self._roots else None
-        i = self.model.row_of(uid)          # Ids are used again: is it still that collection?
+        i = self.model.row_of(uid)
         if i < 0 or rid not in dict(self.model.rows[i]['locations']):
             rid = None
         rows = []
@@ -6161,7 +6183,6 @@ class LibraryPage(QWidget):
         """Erase everything the library stored on this PC: folder list, index,
         user entries, thumbnails.  DICOM files are not touched."""
         self._flush_edits()                    # collections keep theirs
-        self._memo_timer.stop()
         self._detail_uid = None
         self._stop_reading()
         self.copier.stop(wait=True)
@@ -6226,10 +6247,10 @@ class LibraryPage(QWidget):
             self.message.emit(self._tr('lib_msg_scan_done').format(
                 name=name, added=f"{res['added']:,}", removed=f"{res['removed']:,}")
                 + '   ' + self._tr('lib_msg_unopened').format(n=f"{res['unopened']:,}"))
-        elif reported:
-            pass
         elif res.get('offline'):
             self.message.emit(self._tr('lib_msg_root_offline').format(name=name))
+        elif reported:
+            pass
         elif res.get('added') or res.get('removed'):
             self.message.emit(self._tr('lib_msg_scan_done').format(
                 name=name, added=f"{res['added']:,}", removed=f"{res['removed']:,}"))

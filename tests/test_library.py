@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hv_library                                   # noqa: E402
 from hv_library import Library                      # noqa: E402
-from make_dicom import write_file, write_study, write_twins      # noqa: E402
+from make_dicom import numbers_again, write_file, write_study, write_twins      # noqa: E402
 from pydicom import dcmread                         # noqa: E402
 from pydicom.uid import generate_uid                # noqa: E402
 
@@ -200,8 +200,8 @@ class ScanTests(LibraryCase):
         write_study(os.path.join(self.data, 'b'), series=((1, 'Axial', 2),))
 
         def left():
-            return [self.lib._conn().execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-                    for t in ('root', 'study', 'series', 'file', 'study_root', 'meta')]
+            return [self.lib._conn().execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in (
+                'root', 'study', 'series', 'file', 'study_root', "meta WHERE key<>'last_root'")]
         inner = self.add(os.path.join(self.data, 'in'))
         self.lib.scan_root(inner)
         rid = self.add()                                                # takes over what is inside
@@ -213,6 +213,31 @@ class ScanTests(LibraryCase):
         self.assertEqual(left(), [1, 1, 1, 2, 1, 2])
         self.lib.remove_root(rid)
         self.assertEqual(left(), [0, 0, 0, 0, 0, 1])                    # the version
+
+    def test_a_number_is_not_given_to_another_folder(self):
+        """A tab, or another window, may still know the one that had it."""
+        folders = [os.path.join(self.tmp, name) for name in 'abcde']
+        for f in folders:
+            os.makedirs(os.path.join(f, 'in'))
+        window = Library(self.lib.db_path)
+        self.addCleanup(window.close)
+        seen = [self.add(folders[0]), window.add_root(folders[1])[0]]
+        self.lib.remove_root(seen[1])
+        seen.append(window.add_root(folders[2])[0])
+        window.remove_root(seen[2])
+        window.remove_root(seen[0])
+        seen.append(self.add(os.path.join(folders[3], 'in')))
+        seen.append(self.add(folders[3]))                               # takes over what is inside
+        self.lib.clear_index()
+        self.lib.remove_root(seen[4])
+        seen.append(window.create_collection('Cases', self.tmp))
+        self.lib.wipe()
+        seen.append(self.add(folders[4]))
+        self.assertEqual(seen, sorted(set(seen)))
+        # A library of an earlier version, which does not know how far it has got.
+        numbers_again(self.lib)
+        self.lib.remove_root(seen[-1])
+        self.assertGreater(window.add_root(folders[0])[0], seen[-1])
 
     def test_a_file_that_could_not_be_opened_is_not_taken_for_another_kind(self):
         write_study(os.path.join(self.data, 'a'), series=((1, 'Axial', 10),), study_description='A')
@@ -682,6 +707,49 @@ class UserDataTests(LibraryCase):
         self.assertLess(time.monotonic() - start, 5)
         self.assertEqual((self.lib.studies(), self.lib.roots()), ([], []))
         self.assertEqual(self.lib._conn().execute("PRAGMA busy_timeout").fetchone(), (15000,))
+        self.assertGreater(self.names(), 0)                  # what the other one reads
+        self.lib.tidy()
+        self.assertGreater(self.names(), 0)
+        other.execute("COMMIT")
+        self.lib.tidy()                                              # after the next scan
+        self.assertEqual((self.names(), self.lib.setting('shrink')), (0, ''))
+        with mock.patch.object(self.lib, '_shrink') as again:
+            self.lib.tidy()
+        again.assert_not_called()
+
+    def names(self, path=None):
+        """How often the study is in the file, or in what was entered last."""
+        path = path or self.lib.db_path
+        return sum(Path(path + end).read_bytes().count(self.uid.encode())
+                   for end in ('', '-wal') if os.path.exists(path + end))
+
+    def test_the_file_was_in_use_until_the_program_ended(self):
+        """Then it is written anew when it is opened.  So it is if it could not be at all."""
+        path = self.lib.db_path
+        for how in ('read', 'refused'):
+            with self.subTest(how):
+                other = sqlite3.connect(path)
+                if how == 'read':
+                    other.execute("BEGIN")
+                    other.execute("SELECT COUNT(*) FROM file").fetchone()
+                    self.lib.remove_root(self.rid)
+                else:
+                    with mock.patch.object(Library, '_shrink'):
+                        self.lib.wipe()
+                out = os.path.join(self.tmp, 'out', 'library.db')
+                self.lib.export_to(out)
+                self.assertEqual(self.names(out), 0)
+                with contextlib.closing(sqlite3.connect(out)) as conn:
+                    self.assertEqual(conn.execute("SELECT * FROM meta WHERE key='shrink'").fetchall(), [])
+                self.lib.close()
+                self.assertEqual(self.names() > 0, how == 'read')
+                other.close()
+                self.lib = Library(path)
+                self.addCleanup(self.lib.close)
+                self.assertEqual((self.names(), self.lib.setting('shrink')), (0, ''))
+                self.rid = self.add()
+                self.lib.scan_root(self.rid)
+                self.assertGreater(self.names(), 0)
 
     def test_writes_from_another_thread(self):
         seen = []
@@ -740,7 +808,7 @@ class FilterTests(LibraryCase):
         self.assertEqual(self.views(), {'f': None})
         other = os.path.join(self.tmp, 'other')
         os.makedirs(other)
-        self.assertEqual(self.add(other), self.rid)              # ids are used again
+        self.assertNotEqual(self.add(other), self.rid)
         self.assertEqual(self.views(), {'f': None})
         rid = self.add()
         self.assertEqual(self.views(), {'f': ('dir', rid, 'a')})
@@ -997,7 +1065,8 @@ class StorageTests(LibraryCase):
 
         def another(lib):
             lib.remove_root(rid)
-            self.assertEqual(lib.add_root(other)[0], rid)            # the number is used again
+            numbers_again(lib)
+            self.assertEqual(lib.add_root(other)[0], rid)
             lib.scan_root(rid)
             with lib._conn() as conn:                               # and they have to be read again as well
                 conn.execute("UPDATE file SET mtime_ns=NULL")
@@ -1005,6 +1074,7 @@ class StorageTests(LibraryCase):
 
         def again(lib):
             lib.wipe()
+            numbers_again(lib)
             time.sleep(0.02)                    # (the clock of Windows moves on every 16 ms)
             self.assertEqual(lib.add_root(self.data)[0], rid)
             return self.rows(lib)
@@ -1049,11 +1119,13 @@ class StorageTests(LibraryCase):
 
         def another(lib):
             lib.remove_root(1)
-            self.assertEqual(lib.add_root(other)[0], 1)             # the number is used again
+            numbers_again(lib)
+            self.assertEqual(lib.add_root(other)[0], 1)
             lib.scan_root(1)
 
         def again(lib):
             lib.wipe()
+            numbers_again(lib)
             time.sleep(0.02)                    # (the clock of Windows moves on every 16 ms)
             self.assertEqual(lib.add_root(self.data)[0], 1)
         walk = hv_library._walk_candidates
@@ -1289,6 +1361,55 @@ class PortableTests(LibraryCase):
         self.assertEqual({r['path'] for r in lib.roots()}, {self.inner, self.beside})
         with self.assertRaises(ValueError):
             lib.export_to(self.exported)                   # onto itself
+
+    def left_behind(self):
+        """The program that had it open was killed: what was entered last is in the file beside it."""
+        there = self.open(self.exported)
+        there._conn().execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        there.set_comment(self.uid_in, 'entered last')
+        with there._conn() as conn:
+            conn.execute("INSERT OR REPLACE INTO anon_study(set_id, study_uid, new_uid, code) VALUES('s', '1.2', '2.25.1', 'US-001')")
+        copies = {end: Path(self.exported + end).read_bytes() for end in ('', '-wal')}
+        there.close()
+        for end, data in copies.items():
+            Path(self.exported + end).write_bytes(data)
+
+    def test_what_cannot_be_replaced_stays_whole(self):
+        self.left_behind()
+        real = os.replace
+
+        def refused(src, dst):
+            if dst == self.exported:
+                raise PermissionError(13, 'in use')
+            real(src, dst)
+        with mock.patch.object(hv_library.os, 'replace', refused), self.assertRaises(PermissionError):
+            self.lib.export_to(self.exported)
+        there = self.open(self.exported)
+        self.assertEqual({s['comment'] for s in there.studies()}, {'entered last', ''})
+        self.assertEqual(there._conn().execute("SELECT code FROM anon_study").fetchall(), [('US-001',)])
+        # And one that another window has open is not replaced.
+        there.set_comment(self.uid_in, 'still being entered')
+        with self.assertRaises(sqlite3.OperationalError):
+            self.lib.export_to(self.exported)
+        self.assertEqual({s['comment'] for s in there.studies()}, {'still being entered', ''})
+        there.close()
+        self.assertEqual({s['comment'] for s in self.open(self.exported).studies()}, {'still being entered', ''})
+        self.assertFalse(os.path.exists(self.exported + '.tmp'))
+
+    def test_what_is_replaced_leaves_nothing(self):
+        for what in ('a library', 'no library', 'only what is beside one'):
+            with self.subTest(what):
+                self.left_behind()
+                if what == 'no library':
+                    Path(self.exported).write_bytes(b'something else' * 1000)
+                elif what != 'a library':
+                    os.remove(self.exported)
+                self.assertEqual(self.lib.export_to(self.exported), self.exported)
+                self.assertEqual(sorted(os.listdir(os.path.dirname(self.exported))),
+                                 sorted(['cases', hv_library.PORTABLE_NAME]))
+                there = self.open(self.exported)
+                self.assertEqual({s['comment'] for s in there.studies()}, {'S6 lesion', ''})
+                there.close()
 
     def test_moved_drive_is_followed(self):
         moved = os.path.join(self.tmp, 'other-drive')

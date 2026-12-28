@@ -103,7 +103,9 @@ class ReviewTests(Waits, unittest.TestCase):
                      if isinstance(w, ReviewDialog) and w.isVisible()), None)
 
     def shown(self, dlg):
-        self.pump_until(lambda: dlg.canvas.image is not None)
+        """Wait until the picture is there and was painted, and what is said about it is up to date."""
+        self.pump_until(lambda: dlg.canvas.image is not None and dlg._frame in dlg.item.shown)
+        self.app.processEvents()
 
     def down(self, dlg):
         QTest.keyClick(dlg.list, Qt.Key.Key_Down)
@@ -187,8 +189,14 @@ class ReviewTests(Waits, unittest.TestCase):
             (press or dlg.ok.click)()
         finally:
             timer.stop()
+        self.in_front(dlg)
         self.assertLess(len(asked), 2)
         return asked[0] if asked else None
+
+    def in_front(self, dlg):
+        """Windows does that when a question closes; Qt's offscreen platform does not."""
+        if dlg.isVisible():
+            dlg.activateWindow()
 
     def mark(self, dlg, item):
         return dlg.list.item(dlg._rows.index(item)).text()[0]
@@ -455,7 +463,7 @@ class ReviewTests(Waits, unittest.TestCase):
             self.assertFalse(dlg._playing)
             for k in frames:
                 dlg.slider.setValue(k)
-                self.pump_until(lambda: k in item.shown)
+                self.shown(dlg)
         self.down(dlg)
         look_at(first, 1, 2, 6)
         self.assertEqual((self.mark(dlg, first), first.unseen, first.start()), ('◐', 5, 3))
@@ -489,6 +497,7 @@ class ReviewTests(Waits, unittest.TestCase):
         first.rate = 100
         dlg._timer.stop()
         self.pump_until(lambda: not first.unseen)
+        self.app.processEvents()
         self.assertEqual((self.mark(dlg, first), dlg.rest.text()), ('✓', ''))
         dlg.list.setCurrentRow(dlg._rows.index(second))     # goes on by itself, too
         self.assertEqual(dlg._frame, 8)
@@ -496,6 +505,7 @@ class ReviewTests(Waits, unittest.TestCase):
         self.assertEqual(dlg._frame, 0)                     # this one was looked at: from the start
         dlg.list.setCurrentRow(dlg._rows.index(second))
         self.pump_until(lambda: not second.unseen)
+        self.app.processEvents()
         self.assertNotIn('watched', dlg.count.text())
         self.assertIsNone(self.ask(dlg, None))
         self.wait()
@@ -673,8 +683,7 @@ class ReviewTests(Waits, unittest.TestCase):
         self.assertEqual(self.ask(dlg, Qt.Key.Key_Escape, meanwhile, dlg.reject), self.text('lib_rv_really').format(n=2))
         self.assertEqual(behind, [({}, 0)])
         self.assertTrue(dlg.isVisible())
-        self.assertIn(0, clip.shown)                        # now it is there to be seen, and goes on
-        self.pump_until(lambda: not clip.unseen)
+        self.pump_until(lambda: not clip.unseen)            # now it is there to be seen, and goes on
 
     def test_what_comes_behind_a_message_does_not_count(self):
         """Another copy or an export may end meanwhile, and says so."""
@@ -694,6 +703,7 @@ class ReviewTests(Waits, unittest.TestCase):
                     self.pump(0.2)
                 self.assertEqual([set(i.shown) for i in dlg.items], before)
                 box.done(0)
+                self.in_front(dlg)
                 self.pump_until(lambda: not dlg.item.unseen)        # by itself
                 dlg.done(0)
                 self.left_out()
@@ -721,6 +731,94 @@ class ReviewTests(Waits, unittest.TestCase):
                 self.pump_until(lambda: not dlg.item.unseen)        # by itself
                 dlg.done(0)
                 self.left_out()
+
+    def test_frames_that_were_passed_too_fast_do_not_count(self):
+        """Those that nobody painted: keys, the slider and the wheel can be faster than that."""
+        for how in ('keys', 'slider', 'wheel'):
+            with self.subTest(how):
+                dlg = self.add(self.study(how, dict(frames=6, tags={'CineRate': 100})), name=how)
+                clip = dlg.items[0]
+                self.shown(dlg)
+                QTest.keyClick(dlg.list, Qt.Key.Key_S)
+                dlg._show_frame(0)
+                self.pump(0.1)
+                self.pump_until(lambda: (id(clip), 1) in dlg._pictures)
+                for k in range(6):                          # (so that they are all there)
+                    clip.shown.pop(k, None)
+                    dlg._pictures[id(clip), k] = dlg._pictures[id(clip), 1]
+                for k in range(1, 6):
+                    if how == 'keys':
+                        QTest.keyClick(dlg.list, Qt.Key.Key_Right)
+                    elif how == 'slider':
+                        dlg.slider.setValue(k)
+                    else:
+                        self.wheel(dlg, -120)
+                self.assertEqual((dlg._frame, set(clip.shown)), (5, set()))
+                self.pump_until(lambda: clip.shown)
+                self.pump(0.1)
+                self.assertEqual(set(clip.shown), {5})
+                self.assertEqual((self.mark(dlg, clip), dlg.rest.text()), ('◐', self.text('lib_rv_rest').format(n=5)))
+                self.assertEqual(self.ask(dlg, self.text('lib_rv_part_look')),
+                                 self.text('lib_rv_part').format(n=1, frames=5))
+                dlg.done(0)
+                self.left_out()
+
+    def test_a_clip_leaves_no_frame_out(self):
+        """Also where painting takes longer than a frame is to be shown."""
+        painted, real = [], ReviewDialog._on_painted
+
+        def slow(dlg):
+            time.sleep(0.03)
+            real(dlg)
+            painted.append(dlg._frame)
+        with mock.patch.object(ReviewDialog, '_on_painted', slow):
+            dlg = self.add(self.study('us', dict(frames=9, tags={'CineRate': 100})))
+            self.pump_until(lambda: not dlg.items[0].unseen)
+            self.assertEqual(painted[:9], list(range(9)))
+            dlg.canvas.setUpdatesEnabled(False)                 # nothing is painted for a while
+            dlg.items[0].shown.clear()
+            at = dlg._frame
+            self.pump(0.2)
+            self.assertEqual((dlg._playing, dlg._frame), (True, at))
+            dlg.canvas.setUpdatesEnabled(True)
+            self.pump_until(lambda: not dlg.items[0].unseen)
+        self.assertIsNone(self.ask(dlg, None))
+        self.wait()
+        self.assertEqual(self.copies()[1].DeidentificationMethod[-1], 'Screen around the image erased, result looked at')
+
+    def test_what_comes_while_another_program_is_used_does_not_count(self):
+        """It may cover the picture: nobody tells us.  Nor when there is no screen where
+        the window is, or it is hidden."""
+        for images in ([{}, {}], [dict(frames=9, tags={'CineRate': 100})]):
+            for what in ('another window', 'no screen', 'hidden'):
+                with self.subTest(what, images=len(images)):
+                    dlg, reads = self.held_back(*images)
+                    dlg.activateWindow()
+                    dlg.list.setCurrentRow(dlg._rows.index(dlg.items[-1]))
+                    if len(images) == 1:
+                        dlg._toggle_play()
+                    before, at, other = [set(i.shown) for i in dlg.items], dlg.pos(), QLabel('another program')
+                    if what == 'another window':
+                        other.show()
+                        other.activateWindow()
+                        self.pump_until(other.isActiveWindow)
+                    elif what == 'no screen':
+                        dlg.move(20000, 20000)
+                    else:
+                        dlg.hide()
+                    reads()
+                    if len(images) == 1:
+                        self.pump_until(lambda: (id(dlg.item), 1) in dlg._pictures)
+                    self.pump(0.2)
+                    self.assertEqual([set(i.shown) for i in dlg.items], before)
+                    if what != 'hidden':
+                        dlg.windowHandle().removeEventFilter(dlg)       # (Windows does not draw it again)
+                        dlg.move(at)
+                        other.close()
+                        dlg.activateWindow()
+                        self.pump_until(lambda: not dlg.item.unseen)    # by itself
+                    dlg.done(0)
+                    self.left_out()
 
     def test_what_comes_while_the_window_is_not_drawn_does_not_count(self):
         """Windows hides this window together with the one behind it, and tells nobody else."""

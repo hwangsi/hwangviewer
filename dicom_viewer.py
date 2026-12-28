@@ -241,24 +241,26 @@ def _log(msg):
 
 # Written when a program that reads the screen asks at a bad moment.  Windows says no to it and
 # all goes on; faulthandler takes it for a crash, with a stack for every thread.
-_NO_CRASH = re.compile(rb'(?:^Windows fatal exception: code 0x8001010d.*?'
-                       rb'(?=^=== |^Windows fatal exception|^Fatal Python error|\Z))+', re.M | re.S)
+_NO_CRASH = re.compile(rb'(?:^Windows fatal exception: code 0x8001010d[^\r\n]*'
+                       rb'(?:\r?\n(?:(?:(?:Current t|T)hread 0x|  [^ \r\n])[^\r\n]*)?)*)+', re.M)
 
 
 def _tidy_crash_log(path):
     """Leave one line of what was no crash, so that somebody who looks finds the real ones.
     Not while another window has the file open: Windows does not replace it then."""
-    tmp = Path(f"{path}.tmp")
+    tmp = Path(f"{path}.{os.getpid()}.tmp")
     try:
         old = path.read_bytes()
         new = _NO_CRASH.sub(lambda m: b"(0x8001010d from Windows, %d times: not an error)\n\n"
                             % m[0].count(b'0x8001010d'), old)
         if new != old:
             tmp.write_bytes(new)
-            os.replace(tmp, path)
+            if path.stat().st_size == len(old):         # else one has just written an error there
+                os.replace(tmp, path)
     except OSError:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
+        pass
+    with contextlib.suppress(OSError):
+        tmp.unlink()
 
 
 _crash_file = None          # kept open for faulthandler
@@ -1904,10 +1906,16 @@ class _Marks(QObject):
         super().__init__(parent)
         self._library, self._study_of = library, study_of
         self._on = {}            # (image UID, frame) -> {id: mark}
-        self._ids = {}           # path of a file without a UID of its own -> what stands for it
+        self._ids = {}           # path of a file without a UID of its own -> _stand_in() of it
         self._shared = set()     # (UID, study UID) that different images have
         self._unsaved = {}       # id -> mark
         self._done = []          # for undo: [[(mark before or None, mark after)]]
+
+    @staticmethod
+    def _stand_in(path):
+        """-> (what stands for its UID, what tells when another file is in its place)"""
+        there = os.stat(path)
+        return hvm.content_id(path), (there.st_size, there.st_mtime_ns)
 
     @staticmethod
     def _study_in(ds):
@@ -1921,22 +1929,20 @@ class _Marks(QObject):
         if not uid or (uid, study) in self._shared:
             path = str(image[0])
             if make and path not in self._ids:
-                try:
-                    self._ids[path] = hvm.content_id(path)
-                except OSError:
-                    pass
-            uid = self._ids.get(path)
+                with contextlib.suppress(OSError):
+                    self._ids[path] = self._stand_in(path)
+            uid = self._ids.get(path, (None,))[0]
         return (uid, frame, study) if uid else None
 
     def _read_ids(self, images):
         """key(make=True) of many: several at a time, as they may be on a slow drive."""
         def read(path):
             with contextlib.suppress(OSError):
-                return hvm.content_id(path)
+                return self._stand_in(path)
         paths = list(dict.fromkeys(str(image[0]) for image in images if self.key(image) is None))
         if paths:
             with ThreadPoolExecutor(min(8, len(paths))) as pool:
-                self._ids.update((path, uid) for path, uid in zip(paths, pool.map(read, paths)) if uid)
+                self._ids.update((path, found) for path, found in zip(paths, pool.map(read, paths)) if found)
 
     def on(self, key):
         """What is on an image, the oldest first."""
@@ -1951,6 +1957,13 @@ class _Marks(QObject):
             ((hvm.image_of(image)[0], self._study_in(image[1])),
              image[1].get('SeriesInstanceUID'), image[1].get('InstanceNumber'))
             for image in dict(images).items() if image[1].get('SOPInstanceUID'))    # one frame of a file will do
+        for path in {str(image[0]) for image in images} & self._ids.keys():
+            try:
+                there = os.stat(path)
+                if self._ids[path][1] != (there.st_size, there.st_mtime_ns):
+                    del self._ids[path]                 # another file by now
+            except OSError:
+                pass
         library = self._library()
         if library is None:
             return
@@ -2103,6 +2116,7 @@ class DicomPanel(QWidget):
         self.show_tags    = True
         self.show_annotations = True
         self.hiding       = False      # see ViewerGrid.hide_diagnosis()
+        self.covered      = None       # (ditto) or the ids of what was drawn here since: only that is shown
         self.cross_link   = False      # cross-reference ?쒖꽦 ?щ?
         self._crosshair   = None       # (row_f, col_f) ?대?吏 醫뚰몴, None=?놁쓬
         self.dwi_info            = None   # DWI position/b-value tables, or None
@@ -2514,7 +2528,7 @@ class DicomPanel(QWidget):
         box = self.letterbox()
         if box is None:
             return None
-        if self.show_tags or self.annotations() or (self.show_annotations and self._layers):
+        if self.show_tags or self.annotations() or (self._layers and self._shows_all()):
             return pixels(box)
         w, h = self._disp_size.width(), self._disp_size.height()
         image = pixels(QRect((self.width() - w) // 2 + self._paint_offset_x + self._pan_offset_x,
@@ -2643,7 +2657,7 @@ class DicomPanel(QWidget):
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform,
                             self._disp_pix.devicePixelRatio() != p.device().devicePixelRatioF())
             p.drawPixmap(self._in_pixels(p, QRect(QPoint(x, y), self._disp_size)).topLeft(), self._disp_pix)
-            if self.show_annotations and self._layers is not None:
+            if self._layers is not None and self._shows_all():
                 self._layers.paint(self, p)
 
             # ?? clip ?댁젣 ??letterbox ?곸뿭 ?꾩뿉 ?띿뒪???뚮몢由??ㅻ쾭?덉씠 ??
@@ -2767,6 +2781,7 @@ class DicomPanel(QWidget):
 
         if self.show_annotations:
             self._paint_annotations(painter)
+        if self._shows_all():
             self._paint_key_badge(painter, cx, cy, cw)
 
     def _image_to_screen(self, row_f, col_f):
@@ -2806,7 +2821,12 @@ class DicomPanel(QWidget):
             return []
         moving = self._drawing['mark'] if self._drawing and self._drawing['what'] in ('move', 'box') else None
         return [moving if moving is not None and m['id'] == moving['id'] else m
-                for m in self._store.on(key) if m['type'] != 'key']
+                for m in self._store.on(key) if m['type'] != 'key'
+                and (self.covered is None or m['id'] in self.covered)]
+
+    def _shows_all(self):
+        """Whether what others put on the image is shown, too."""
+        return self.show_annotations and self.covered is None
 
     def key_mark(self):
         """The mark that makes the image on screen a key image, or None."""
@@ -2823,7 +2843,10 @@ class DicomPanel(QWidget):
         """A mark on an image of the series, measured -> it, or None if there is
         nothing to measure or the image has nothing to be recognised by."""
         idx = self.idx if idx is None else idx
-        return self._store.draw(kind, self.series[idx], points, lambda: self._get_pixel(idx), **rest)
+        mark = self._store.draw(kind, self.series[idx], points, lambda: self._get_pixel(idx), **rest)
+        if mark is not None and self.covered is not None:
+            self.covered.add(mark['id'])
+        return mark
 
     def _with_copies(self, mark):
         """A region that was drawn, and the same one on the other b-values of a
@@ -3042,7 +3065,7 @@ class DicomPanel(QWidget):
         """A press of the left button at pos in the panel `real`, which is seen
         there -> whether it was for a layer."""
         win, layers = self.window(), self._layers
-        if (layers is None or not real.show_annotations or real._raw_pix is None
+        if (layers is None or not real._shows_all() or real._raw_pix is None
                 or self._annotation_tool() != 'none' or win._pan_mode or not layers.press(real, pos)):
             return False
         real.player.stop()
@@ -4190,6 +4213,7 @@ class ViewerGrid(QWidget):
         old_keys     = [p.keys for p in self.panels]
         old_tags     = self.panels[0].show_tags if self.panels else True
         old_ann_vis  = self.panels[0].show_annotations if self.panels else True
+        old_covered  = self.panels[0].covered if self.panels else None
         old_crosslnk = self.panels[0].cross_link if self.panels else False
         for p in self.panels:
             if self.sync_manager is not None:
@@ -4210,6 +4234,7 @@ class ViewerGrid(QWidget):
             p = DicomPanel(panel_id=i, parent=self)
             p.show_tags  = old_tags
             p.show_annotations = old_ann_vis
+            p.covered    = old_covered
             p.hiding     = self.hiding
             p.cross_link = old_crosslnk
             p.clicked.connect(self._on_clicked)
@@ -4529,18 +4554,23 @@ class ViewerGrid(QWidget):
         else:
             new_state = (True, True)
         for p in self.panels:
+            if new_state[1]:
+                p.covered = None                 # somebody asks for it
             p.set_overlay_visibility(*new_state)
 
     def hide_diagnosis(self, on):
         """A teaching case whose diagnosis is hidden in the library: do not show
         what the examination was called either, nor what was drawn on the images
-        until somebody asks for it (T)."""
+        until somebody asks for it (T).  Drawing on them does not ask for it: until
+        then only what was drawn since is shown."""
         if on != self.hiding:
-            self.hiding = on
+            self.hiding, covered = on, set() if on else None
             for p in self.panels:
-                p.hiding = on
+                p.hiding, p.covered = on, covered
                 p.show_annotations = not on
                 p._refresh_overlay_visibility()
+            # Those that Space brings back, too.
+            self._saved_multi = [(*saved[:9], not on, *saved[10:]) for saved in self._saved_multi]
 
     def tag_state(self):
         return self.panels[0].show_tags if self.panels else True
@@ -4548,7 +4578,7 @@ class ViewerGrid(QWidget):
     def overlay_state(self):
         if not self.panels:
             return True, True
-        return self.panels[0].show_tags, self.panels[0].show_annotations
+        return self.panels[0].show_tags, self.panels[0]._shows_all()
 
     # ?? Cross-reference ??????????????????????????????????????
     def set_cross_link(self, active):
@@ -6917,11 +6947,7 @@ class DicomViewer(QMainWindow):
     def _on_hiding_changed(self):
         for session in self._sessions:
             source, hides = session.source, self._hides_diagnosis(session.source)
-            if not hides and session.grid.hiding and self.library_page.left_hidden(source):
-                session.source, hides = source.replace('study:', 'was:', 1), True
-                if session.study is not None:
-                    session.study.source = session.source
-            session.grid.hide_diagnosis(hides)
+            session.grid.hide_diagnosis(hides or session.grid.hiding and self.library_page.left_hidden(source))
             self._name_session(session)
 
     def _close_sources(self, sources, reading):
@@ -7303,7 +7329,9 @@ class DicomViewer(QMainWindow):
     def _clear_annotations(self, images):
         """Those on these images, key images stay what they are."""
         keys = dict.fromkeys(self.marks.key(image) for image in images)
-        found = [m for key in keys if key for m in self.marks.on(key) if m['type'] != 'key']
+        covered = self.viewer_grid.panels[0].covered
+        found = [m for key in keys if key for m in self.marks.on(key) if m['type'] != 'key'
+                 and (covered is None or m['id'] in covered)]          # not what a hidden diagnosis hides
         if len(found) > 1 and QMessageBox.question(
                 self, tr('mark_clear_title'), tr('mark_clear_ask').format(n=len(found)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,

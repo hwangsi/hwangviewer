@@ -8,6 +8,7 @@ import hashlib
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -1374,6 +1375,82 @@ class LibraryPageTests(Waits, unittest.TestCase):
         self.page.search.setText('follow-up')             # memo and tags are searchable
         self.pump(0.1)
         self.assertEqual(self.shown(), [self.lee])
+
+    def test_a_memo_that_could_not_be_saved(self):
+        """Another window writes for too long: it is saved when the study is left, or later."""
+        page = self.page
+        self.lib._conn().execute("PRAGMA busy_timeout=20")
+        other = sqlite3.connect(self.lib.db_path, isolation_level=None)
+        self.addCleanup(other.close)
+        for k, leave in enumerate((lambda: self.select(self.lee), page._memo_timer.timeout.emit, page._flush_edits)):
+            with self.subTest(k):
+                self.select(self.kim)
+                page.memo.setPlainText(f'finding {k}')
+                other.execute("BEGIN IMMEDIATE")
+                with self.assertRaises(sqlite3.OperationalError):
+                    page._save_memo()
+                self.assertTrue(page._memo_timer.isActive())            # it tries again by itself
+                page.reload()                                           # a scan has ended meanwhile
+                self.select(self.kim)
+                self.assertEqual(page.memo.toPlainText(), f'finding {k}')
+                other.execute("ROLLBACK")
+                leave()
+                self.assertEqual(self.stored(self.kim)['comment'], f'finding {k}')
+                self.select(self.lee)
+                self.select(self.kim)
+                self.assertEqual(page.memo.toPlainText(), f'finding {k}')
+                self.assertFalse(page._memo_timer.isActive())
+
+    def test_any_file_that_is_left_is_enough(self):
+        """Of a study with many, before a scan has seen that the others are gone."""
+        uid, _ = write_study(os.path.join(self.data, 'many'), series=[(1, 'Ax', 9), (2, 'Cor', 7)])
+        self.page.rescan()
+        self.wait()
+        rid = next(iter(self.page._roots))
+        paths = self.lib.study_files(uid, rid)
+        self.assertEqual(len(paths), 16)
+        self.messages.clear()
+        for left in (paths[1::2], paths[-1:]):
+            for p in paths:
+                if p not in left and os.path.exists(p):
+                    os.remove(p)
+            self.page.open_study(uid)
+            self.assertEqual((len(self.opened), self.messages), (1, []))
+            self.opened.clear()
+        os.remove(paths[-1])
+        self.page.open_study(uid)
+        self.assertEqual((self.opened, self.messages), ([], [hv_library_ui.STRINGS['en']['lib_msg_gone']]))
+        self.wait()
+
+    def test_names_that_had_to_stay_are_gone_after_the_next_scan(self):
+        """Something was reading in the file when the folder was taken off the list."""
+        write_study(os.path.join(self.tmp, 'other'), patient_name='SECRET')
+        self.page.add_folders([os.path.join(self.tmp, 'other')])
+        self.wait()
+        reader = sqlite3.connect(self.lib.db_path)
+        self.addCleanup(reader.close)
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM file").fetchone()
+
+        def names():
+            count = 0
+            for end in ('', '-wal'):
+                if os.path.exists(self.lib.db_path + end):
+                    with open(self.lib.db_path + end, 'rb') as f:
+                        count += f.read().count(b'SECRET')
+            return count
+        self.page.remove_folder(max(self.page._roots))
+        self.assertGreater(names(), 0)
+        reader.execute("COMMIT")
+        self.page.rescan()
+        self.wait()
+        self.assertEqual((names(), self.lib.setting('shrink')), (0, ''))
+
+    def test_a_folder_that_went_away_while_the_user_was_told_something_else(self):
+        self.page._after_copy.add(1)
+        name = self.page._root_name(1)
+        self.page._on_root_done(1, {'root_id': 1, 'offline': True})
+        self.assertIn(hv_library_ui.STRINGS['en']['lib_msg_root_offline'].format(name=name), self.messages)
 
     def test_status_applies_to_every_selected_study(self):
         self.page.table.selectAll()

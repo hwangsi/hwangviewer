@@ -274,6 +274,29 @@ class Layers(Added):
         self.pump(0.05)
         self.assertEqual((seen[0], True in seen, seen[-1]), (False, True, False))
 
+    def test_not_on_a_case_whose_diagnosis_is_hidden(self):
+        """What a model has found is an answer, too.  Nor when somebody draws on it, until T."""
+        panel, grid = self.open()[0], self.win.viewer_grid
+        seen, asked = [], []
+        self.add().host.add_layer(types.SimpleNamespace(
+            paint=lambda view, painter: seen.append(1), press=lambda *_: asked.append(1)))
+
+        def shown():
+            seen.clear()
+            asked.clear()
+            panel.grab()
+            self.mouse('Click', panel, 50, 50)
+            return bool(seen), bool(asked)
+        self.assertEqual(shown(), (True, True))
+        grid.hide_diagnosis(True)
+        self.assertEqual(shown(), (False, False))
+        self.tool('measure')
+        self.tool('none')
+        self.assertTrue(panel.show_annotations)
+        self.assertEqual(shown(), (False, False))
+        self.win._toggle_tags()
+        self.assertEqual(shown(), (True, True))
+
     def test_a_painter_that_is_not_left_as_it_was(self):
         panel = self.open()[0]
         host = self.add().host

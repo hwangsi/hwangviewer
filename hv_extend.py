@@ -63,9 +63,7 @@ class Study:
 
     def __init__(self, session):
         self._session = session
-        # A path, or study:<UID>@<folder id>.  With was: in front if that was a teaching
-        # collection with its diagnoses hidden, which was taken off the list since.
-        self.source = session.source
+        self.source = session.source                # a path, or study:<UID>@<folder id>
         self.series = tuple(session.series_list)    # ((name, [(path, header), ...]), ...)
 
     @property

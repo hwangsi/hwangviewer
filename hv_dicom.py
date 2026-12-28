@@ -497,7 +497,7 @@ def _pieces(points, areas):
     between two points, or the box with these corners."""
     def middles(cuts):
         cuts = sorted(set(cuts))
-        return [(a + b) / 2 for a, b in zip(cuts, cuts[1:])]
+        return [(a + b) / 2 for a, b in zip(cuts, cuts[1:])] or cuts      # (as wide as a point)
     rows, columns = [a[k] for a in areas for k in (1, 3)], [a[k] for a in areas for k in (2, 4)]
     if len(points) == 2:
         (r, c), (r2, c2) = points

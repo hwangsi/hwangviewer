@@ -31,7 +31,7 @@ except ImportError:
     HAVE_QT = False
 import hv_collection as hvc                         # noqa: E402
 from hv_library import Library                      # noqa: E402
-from make_dicom import write_file, write_study      # noqa: E402
+from make_dicom import numbers_again, write_file, write_study      # noqa: E402
 from qt_cleanup import close_page                   # noqa: E402
 from qt_wait import Waits, at_once, show_now        # noqa: E402
 
@@ -187,8 +187,9 @@ class LibraryFieldsTests(unittest.TestCase):
     def test_gone_with_the_collection(self):
         self.lib.set_fields(self.rid, [self.kim], {'title': 'A'})
         self.lib.remove_root(self.rid)
+        numbers_again(self.lib)
         again = self.lib.create_collection('Other', self.home)
-        self.assertEqual(again, self.rid)                                        # the id is used again
+        self.assertEqual(again, self.rid)
         self.fill(self.lib, again)
         self.assertEqual(self.fields(self.lib, again, self.kim), {})
         self.lib.set_fields(again, [self.kim], {'title': 'A'})
