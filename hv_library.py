@@ -276,16 +276,19 @@ def _age_text(age, birth, study_date):
 
 
 UNOPENED = False                    # in place of a record, like None
+_BUSY_WAIT = 15                     # s, for another thread or window that writes to the library
 
 
 def read_index_record(path_str):
     """The handful of tags the study list needs from one file; None if it is
     not a DICOM image; UNOPENED if that cannot be told, because the file could
-    not be opened or read (in use, a drive that is gone, no permission)."""
+    not be opened or read (in use, a drive that is gone, no permission, no memory)."""
     try:
         ds = pydicom.dcmread(path_str, stop_before_pixels=True, force=True,
                              specific_tags=_INDEX_TAGS)
         return index_record(ds) if _is_image_header(ds) else None
+    except MemoryError:
+        return UNOPENED
     except OSError as exc:
         return None if exc.errno is None else UNOPENED      # (pydicom raises some of its own)
     except Exception:
@@ -882,10 +885,11 @@ class Library:
     def _conn(self):
         c = getattr(self._local, 'conn', None)
         if c is None:
-            c = sqlite3.connect(self.db_path, timeout=15.0)
+            c = sqlite3.connect(self.db_path, timeout=_BUSY_WAIT)
             try:
                 c.execute("PRAGMA journal_mode=WAL")
                 c.execute("PRAGMA synchronous=NORMAL")
+                c.execute("PRAGMA secure_delete=ON")       # names of patients are not left in the file
             except sqlite3.Error:
                 c.close()      # or the file stays locked on Windows
                 raise
@@ -1079,6 +1083,7 @@ class Library:
                 (f"{what}:{root_id}",) for what in ('manifest', 'entries', 'parts', 'marks', 'counted')])
             self._prune(conn)
         self._online.pop(root_id, None)
+        self._shrink()
 
     def refresh_online(self):
         """Check which folders are reachable.  Can block on a dead network
@@ -2567,6 +2572,7 @@ class Library:
                 with dst:
                     dst.executemany("UPDATE root SET rel=? WHERE id=?",
                                     [(_rel_to(path, home), rid) for rid, path in rows])
+                dst.execute("VACUUM")                          # see _shrink
                 dst.execute("PRAGMA journal_mode=DELETE")      # one file, no -wal beside it
             finally:
                 dst.close()
@@ -2795,8 +2801,16 @@ class Library:
                 conn.execute(f"DELETE FROM {t}")
             conn.execute("DELETE FROM meta WHERE key<>'schema_version'")
         self._online.clear()
-        try:
-            conn.execute("VACUUM")
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except sqlite3.Error:
-            pass
+        self._shrink()
+
+    def _shrink(self):
+        """Write the file anew without what was deleted, also by earlier versions, which left
+        it in there.  Not now if it is in use (another window): the next time."""
+        conn = self._conn()
+        with contextlib.suppress(sqlite3.Error):
+            conn.execute("PRAGMA busy_timeout=1000")            # the window waits for this
+            try:
+                conn.execute("VACUUM")
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                conn.execute(f"PRAGMA busy_timeout={_BUSY_WAIT * 1000}")

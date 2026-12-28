@@ -15,6 +15,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -232,6 +233,10 @@ class ScanTests(LibraryCase):
         with mock.patch.object(hv_library.pydicom, 'dcmread', side_effect=OSError("No tag to read")):    # pydicom's own
             self.assertEqual(self.lib.scan_root(rid)['unopened'], 0)
         self.assertEqual(self.scan(rid)[0], (0, 0, 0, 0))
+        os.utime(images[0], (2, 2))
+        with mock.patch.object(hv_library.pydicom, 'dcmread', side_effect=MemoryError):
+            self.assertEqual(self.lib.scan_root(rid)['unopened'], 1)
+        self.assertEqual(self.scan(rid), ((1, 1, 0, 0), {'A': 10}))
         self.assertIs(pickle.loads(pickle.dumps(hv_library.UNOPENED)), hv_library.UNOPENED)      # from a worker
 
     def test_a_folder_that_could_not_be_listed_is_not_taken_for_an_empty_one(self):
@@ -635,6 +640,48 @@ class UserDataTests(LibraryCase):
         with open(self.lib.db_path, 'rb') as f:
             self.assertNotIn(b'keep me', f.read())
         self.assertTrue(os.path.exists(os.path.join(self.data, 'a', 'S001', 'IM0001.dcm')))
+
+    def test_nothing_of_a_folder_that_was_taken_off_is_left_in_the_file(self):
+        """SQLite only marks the place as free.  What is in it goes along into an exported file."""
+        there = os.path.join(self.tmp, 'other')
+        for n in range(30):
+            write_study(os.path.join(there, f'SECRET{n:03d}'), series=((1, 'Axial', 3),), patient_name=f'SECRET^{n:03d}')
+
+        def names(path):
+            return sum(Path(path + end).read_bytes().count(b'SECRET')
+                       for end in ('', '-wal') if os.path.exists(path + end))
+        out = os.path.join(self.tmp, 'out', 'library.db')
+        for was_before in (False, True):                        # deleted by a version that left it there
+            other = self.lib.add_root(there)[0]
+            self.lib.scan_root(other)
+            self.assertGreater(names(self.lib.db_path), 100)
+            if was_before:
+                conn = self.lib._conn()
+                conn.execute("PRAGMA secure_delete=OFF")
+                with mock.patch.object(self.lib, '_shrink'):
+                    self.lib.remove_root(other)
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                self.assertGreater(names(self.lib.db_path), 100)
+                self.lib.export_to(out)
+                self.assertEqual(names(out), 0)
+                conn.execute("PRAGMA secure_delete=ON")
+                other = self.lib.add_root(os.path.join(self.tmp, 'none'))[0]
+            self.lib.remove_root(other)
+            self.assertEqual(names(self.lib.db_path), 0)
+            self.assertEqual(len(self.lib.studies()), 1)
+        self.lib.close()                                        # on every thread, not only on the first
+        self.assertEqual(self.lib._conn().execute("PRAGMA secure_delete").fetchone(), (1,))
+
+    def test_the_file_is_in_use_when_a_folder_is_taken_off(self):
+        other = sqlite3.connect(self.lib.db_path)
+        self.addCleanup(other.close)
+        other.execute("BEGIN")
+        other.execute("SELECT COUNT(*) FROM file").fetchone()        # another window reads
+        start = time.monotonic()
+        self.lib.remove_root(self.rid)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual((self.lib.studies(), self.lib.roots()), ([], []))
+        self.assertEqual(self.lib._conn().execute("PRAGMA busy_timeout").fetchone(), (15000,))
 
     def test_writes_from_another_thread(self):
         seen = []
