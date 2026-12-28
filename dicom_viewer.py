@@ -6600,6 +6600,7 @@ class DicomViewer(QMainWindow):
             self._progress_hide()
             return False
         session.source, session.files, session.study = source, files, None
+        session.grid._saved_multi = []      # Space would bring back what the tab had before, with those headers
         session.grid.hide_diagnosis(self._hides_diagnosis(source))
         self._activate_session(session)
         self._show_library(False)

@@ -6,7 +6,7 @@ v4.9.5 (개발 중) — 같은 이름의 다른 환자 파일로 바뀐 폴더�
 버전과 개발 순서의 기준은 `docs/ROADMAP.md`다. `main` 계열 브랜치는 그 문서 8절의 **흐름 A(임상)** 를 맡는다: 모델 호출, 네트워크, 연구 모드 화면을 코어에 만들지 않고, 새 패키지를 넣지 않는다. 버전을 마치면 그 문서의 1절 표와 7절도 고친다
 
 ## 파일
-- `dicom_viewer.py` : 메인 창과 뷰어 (7673 lines). `__main__`으로 실행되므로 다른 모듈이 여기서 import할 수 없음
+- `dicom_viewer.py` : 메인 창과 뷰어 (7674 lines). `__main__`으로 실행되므로 다른 모듈이 여기서 import할 수 없음
 - `hv_dicom.py` : Qt 없는 DICOM 헬퍼 (헤더·픽셀·프레임 읽기, W/L 적용, 썸네일, 두 점 사이의 축척, 후보 파일 수집, 태그 텍스트). 워커 프로세스가 import하는 모듈
 - `hv_jpeg.py` : 8비트 JPEG를 Qt로 푸는 pydicom 해독기 (Qt 사용, 뷰어 프로세스 전용. 워커는 pylibjpeg를 그대로 쓴다)
 - `hv_library.py` : 스터디 라이브러리 색인 (SQLite, Qt 없음)
@@ -257,18 +257,18 @@ v4.9.5 (개발 중) — 같은 이름의 다른 환자 파일로 바뀐 폴더�
 | `DicomViewer._scan_headers()` | 5975 | 1단계 헤더 스캔 |
 | `DicomViewer._make_thumbnails()` | 6011 | 3단계 144×144 썸네일 (병렬) |
 | `DicomViewer._load_path()` / `_load_candidates()` / `_load_into_tab()` | 6507 / 6527 / 6547 | 경로 열기(0단계) / 재진입 방지 / 1~4단계 + 탭 선택 |
-| `DicomViewer.toggle_library()` / `_show_library()` | 6687 / 6691 | 라이브러리 ↔ 현재 뷰어 탭 전환 (`W`) |
-| `DicomViewer._new_session()` / `_tab_for_load()` / `_activate_session()` / `_close_session()` | 6720 / 6815 / 6849 / 6928 | 탭 만들기 / 로드가 들어갈 탭 고르기 / 현재 탭 바꾸기 / 탭 닫기 |
-| `DicomViewer._ask_close_tabs()` | 6905 | `C`: 이 환자만 / 모든 환자 닫기 선택 팝업 |
-| `DicomViewer._name_session()` / `_make_room_for_tab()` | 6781 / 6830 | 탭 제목·툴팁 / 탭 수 상한에서 오래된 탭 닫기 제안 |
-| `DicomViewer._open_from_library()` / `start_library()` | 7014 / 7041 | 라이브러리에서 스터디 열기 / 시작 시 화면 선택 + 백그라운드 재스캔 |
-| `DicomViewer._toggle_key_image()` / `_show_key_images()` / `_save_measurements()` | 7360 / 7368 / 7395 | `K` / `Shift+K` / 이 탭의 측정값 표 |
-| `DicomViewer._open_dropped()` | 7599 | 드롭: 폴더 여러 개면 탭 하나씩, 아니면 첫 항목 |
+| `DicomViewer.toggle_library()` / `_show_library()` | 6688 / 6692 | 라이브러리 ↔ 현재 뷰어 탭 전환 (`W`) |
+| `DicomViewer._new_session()` / `_tab_for_load()` / `_activate_session()` / `_close_session()` | 6721 / 6816 / 6850 / 6929 | 탭 만들기 / 로드가 들어갈 탭 고르기 / 현재 탭 바꾸기 / 탭 닫기 |
+| `DicomViewer._ask_close_tabs()` | 6906 | `C`: 이 환자만 / 모든 환자 닫기 선택 팝업 |
+| `DicomViewer._name_session()` / `_make_room_for_tab()` | 6782 / 6831 | 탭 제목·툴팁 / 탭 수 상한에서 오래된 탭 닫기 제안 |
+| `DicomViewer._open_from_library()` / `start_library()` | 7015 / 7042 | 라이브러리에서 스터디 열기 / 시작 시 화면 선택 + 백그라운드 재스캔 |
+| `DicomViewer._toggle_key_image()` / `_show_key_images()` / `_save_measurements()` | 7361 / 7369 / 7396 | `K` / `Shift+K` / 이 탭의 측정값 표 |
+| `DicomViewer._open_dropped()` | 7600 | 드롭: 폴더 여러 개면 탭 하나씩, 아니면 첫 항목 |
 | `read_index_record()` | hv_library.py:282 | 워커용 색인 레코드 읽기 (필요한 태그만) |
 | `_common_dir()` | hv_library.py:619 | 정렬상 첫·끝 경로로 스터디의 공통 폴더 계산 |
 | `Library.add_root()` / `scan_root()` | hv_library.py:1038 / 1137 | 폴더 등록 (겹침 처리) / 증분 스캔 |
 | `Library.studies()` / `study_files()` | hv_library.py:1400 / 1496 | 목록용 스터디 행 / 열 파일 목록 (같은 영상의 사본 제거) |
-| `Library.unread()` / `read_again()` / `LibraryPage._certain()` | hv_library.py:1266 / 1294 / hv_library_ui.py:4830 | 누구의 것인지 다시 읽어야 하는 파일 / 지금 읽기 / 쓰기 전의 확인 |
+| `Library.unread()` / `read_again()` / `LibraryPage._certain()` | hv_library.py:1284 / 1312 / hv_library_ui.py:4907 | 누구의 것인지 다시 읽어야 하는 파일 / 지금 읽기 / 쓰기 전의 확인 |
 | `Library.create_collection()` / `adopt_collection()` | hv_library.py:1866 / 1913 | 새 컬렉션 / 디스크에 있는 컬렉션 등록 |
 | `Library.copy_plan()` / `register_copy()` | hv_library.py:1946 / 2377 | 복사할 파일과 자리 정하기 / 복사 전에 `collection.json`에 등록 |
 | `Library.sync_collection()` | hv_library.py:2406 | `collection.json` ↔ 색인 맞추기 (3-way) |
@@ -286,7 +286,7 @@ v4.9.5 (개발 중) — 같은 이름의 다른 환자 파일로 바뀐 폴더�
 | `anonymize_files()` / `anonymize_studies()` | hv_anonymize.py:1115 / 1134 | 워커 작업 하나 / 복사 작업 전체 |
 | `image_regions()` / `erased_frame()` / `_erase()` / `_is_black()` | hv_anonymize.py:345 / 406 / 485 / 530 | 초음파 영상의 영역 / 지운 화소(화면과 사본 공용) / 데이터셋의 화소 바꾸기 / 쓴 파일 확인 |
 | `LibraryPage._review()` / `_add_reviewed()` | hv_library_ui.py:5277 / 5299 | 확인 창 띄우기 / 확인한 영상 복사 |
-| `Library._carry_fields()` / `text_identifiers()` / `found_in_text()` | hv_library.py:2257 / hv_anonymize.py:700 / 770 | 적어 둔 내용을 익명화 사본으로 옮기기 / 글에서 찾을 이름·번호·날짜 / 글 검사 |
+| `Library._carry_fields()` / `text_identifiers()` / `found_in_text()` | hv_library.py:2275 / hv_anonymize.py:700 / 770 | 적어 둔 내용을 익명화 사본으로 옮기기 / 글에서 찾을 이름·번호·날짜 / 글 검사 |
 | `why_not()` / `anonymize()` / `_passes()` | hv_anonymize.py:365 / 961 / 1000 | 빼야 할 영상인지 / 데이터셋 익명화 / 쓴 파일 다시 검사 |
 | `LibraryPage.save_linking_table()` / `save_list()` / `_save_table()` | hv_library_ui.py:5577 / 5599 / 5547 | 연결표 / 검사 목록 저장 (`.xlsx` 또는 CSV) / 둘이 같이 쓰는 파일 쓰기 |
 | `LibraryPage.measurements_dialog()` / `measured_dialog()` / `_table_of()` | hv_library_ui.py:5642 / 5655 / 5692 | 측정값 저장: 고른 스터디 / 뷰어의 탭 / 표의 행 |
@@ -297,7 +297,7 @@ v4.9.5 (개발 중) — 같은 이름의 다른 환자 파일로 바뀐 폴더�
 | `LibraryPage._set_conditions()` / `_on_conditions()` / `save_filter()` / `_count()` | hv_library_ui.py:4383 / 4408 / 4463 / 4419 | 검색란과 단추 채우기 / 사용자가 조건을 바꿨을 때 / 필터 저장 / 필터가 찾는 검사 수 |
 | `merge_fields()` | hv_collection.py:314 | 입력 칸의 3-way 병합 |
 | `LibraryPage._arrange()` / `_show_fields()` / `_save_fields()` | hv_library_ui.py:4060 / 4676 / 4697 | 보는 컬렉션에 맞게 열·오른쪽 칸 배치 / 입력 칸 채우기 / 저장 |
-| `DicomViewer._close_sources()` | 6969 | 휴지통으로 갈 사본을 열어 둔 탭 닫기 |
+| `DicomViewer._close_sources()` | 6970 | 휴지통으로 갈 사본을 열어 둔 탭 닫기 |
 | `_dir_tree()` / `LibraryPage._attach_dirs()` | hv_library_ui.py:1821 / 3952 | 하위 폴더 트리 만들기 / 펼칠 때만 항목 생성 |
 | `LibraryPage.reload()` / `open_selected()` / `add_folders()` | hv_library_ui.py:3834 / 4821 / 5853 | 목록 새로고침 / 선택 스터디 열기(여러 개면 탭 하나씩) / 폴더 등록 + 스캔 |
 
@@ -325,7 +325,7 @@ v4.9.5 (개발 중) — 같은 이름의 다른 환자 파일로 바뀐 폴더�
 - 탭 하나 = `_ViewerSession` 하나 = 자기 사이드바·그리드·동기화 관리자. 상태를 저장/복원하지 않고 **위젯을 그대로 둔 채 페이지만 바꾼다** → 레이아웃, W/L, 줌, 팬, b-value 필터, 동기화 그룹이 탭마다 그대로 남는다 (주석은 탭이 아니라 영상에 붙는다)
 - `DicomViewer.viewer_grid` / `sidebar` / `sync_manager` / `_series_list` / `_series_page`는 **현재 탭(`self._session`)으로 가는 property**다. 기존 코드는 이름 그대로 쓰면 현재 탭에 작용한다. 다른 탭을 건드리려면 `session.grid` 등을 직접 쓴다
 - 스터디가 없을 때는 닫을 수 없는 빈 탭("뷰어") 하나가 있다(`source is None`). 첫 로드는 새 탭을 만들지 않고 이 탭을 채운다. 마지막 탭을 닫으면 빈 탭이 다시 생기고, 등록된 폴더가 있으면 라이브러리로 돌아간다
-- 같은 것을 다시 열면(`source`와 `_ViewerSession.files` 일치) 새로 읽지 않고 그 탭으로 이동. 파일이 늘거나 줄거나 옮겨졌거나 내용이 바뀌었으면(크기, 수정 시각) 같은 탭에 다시 로드
+- 같은 것을 다시 열면(`source`와 `_ViewerSession.files` 일치) 새로 읽지 않고 그 탭으로 이동. 파일이 늘거나 줄거나 옮겨졌거나 내용이 바뀌었으면(크기, 수정 시각) 같은 탭에 다시 로드. 이때 **앞의 헤더를 가진 것이 탭에 남으면 안 된다**: `Space`가 되돌릴 배치(`ViewerGrid._saved_multi`)도 비운다. 헤더나 시리즈를 따로 들고 있는 것을 만들면 `_load_into_tab`에서 같이 비울 것
 - 뒤로 간 탭은 `release_pixels()`로 픽셀 캐시를 비운다 (화면에 떠 있던 QPixmap은 유지). 헤더와 썸네일은 탭이 열려 있는 동안 메모리에 남으므로 `_MAX_STUDY_TABS = 10` 상한. 상한에서는 가장 오래 안 본 탭을 닫을지 묻는다
 - 로딩 중(`self._loading`)에는 다른 로드, 다른 뷰어 탭으로 전환, 탭 닫기를 막는다. 로딩이 `processEvents()`를 돌리기 때문에, 그 사이 `self._session`이 바뀌면 영상이 다른 환자 탭에 들어간다. **로딩 경로에 새 코드를 넣을 때 `self._session`이 중간에 바뀌지 않는다는 이 전제를 깨지 말 것**
 - 새 탭은 직전 탭의 오버레이 표시(T)와 Cross-reference 상태를 이어받는다. 레이아웃은 사용자가 직접 고른 경우(`layout_chosen`, `_change_layout`에서 설정)에만 이어받고, 아니면 시리즈 수로 자동 선택

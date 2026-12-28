@@ -1087,21 +1087,21 @@ class Replaced(Case):
             self.win.library_page.open_study(self.uid)
             self.pump(0.05)
 
-    def shown(self):
-        """The name on the tab, in the corner of each panel and over the series, and what is drawn on the first image."""
+    def shown(self, n=2):
+        """The name on the tab, in the corner of each of the n panels and over the series, and what is drawn on the first image."""
         win = self.win
         panels = [p for p in win.viewer_grid.panels if p.series]
-        self.assertEqual(len(panels), 2)
+        self.assertEqual(len(panels), n)
         names = {win._session.title.split(' · ')[0], win.sidebar.study_info.text().split('\n')[0]}
         for p in panels:
             names |= {p._corner_text(ds)[0][0] for _path, ds in p.series}
         return {n.replace('^', ' ') for n in names}, [m['type'] for m in panels[0].annotations()]
 
-    def replace(self, name, other=True, same='size'):
+    def replace(self, name, other=True, same='size', files=None):
         """other: another patient's, else the same images with the name put right.
         same: the size of each file or its time is what it was"""
         self.times += 1
-        for path in self.files:
+        for path in files or self.files:
             before, ds = path.stat(), pydicom.dcmread(path)
             ds.PatientName = name
             if other:
@@ -1109,7 +1109,7 @@ class Replaced(Case):
                     setattr(ds, tag, f'{ds.get(tag)[:-4]}{1000 + self.times}')
                 ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
             ds.save_as(path)
-            later = before.st_mtime_ns + (0 if same == 'time' else 2 * 10**9)
+            later = before.st_mtime_ns + (0 if same == 'time' else 10**6)
             os.utime(path, ns=(later, later))
             self.assertEqual((path.stat().st_size == before.st_size, path.stat().st_mtime_ns == before.st_mtime_ns),
                              (same == 'size', same == 'time'))
@@ -1136,6 +1136,54 @@ class Replaced(Case):
                         self.again(way)
                         self.assertEqual(self.shown(), ({name}, [] if other else drawn))
                         self.assertEqual(len(self.win._sessions), tabs)
+
+    def test_one_of_them_is_enough(self):
+        for way in ('folder', 'library'):
+            for left_open in (True, False):
+                with self.subTest(way, left_open=left_open):
+                    self.again(way)
+                    if not left_open:
+                        self.win._close_session(self.win._session)
+                    name = 'CORRECTED NAME ' + 'XY' * (self.times + 1)
+                    self.replace(name, False, 'time', self.files[-1:])
+                    self.again(way)
+                    self.assertEqual(self.shown()[0], {'HONG GILDONG', name})
+
+    def test_a_file_that_is_opened_by_itself(self):
+        path = self.files[0]
+        for left_open in (True, False):
+            with self.subTest(left_open=left_open):
+                self.assertTrue(self.win._load_path(str(path)))
+                if not left_open:
+                    self.win._close_session(self.win._session)
+                name = 'SOMEONE ELSE ' + 'XY' * (self.times + 1)
+                self.replace(name, same='time', files=[path])
+                self.assertTrue(self.win._load_path(str(path)))
+                self.assertEqual((self.shown(1), len(self.win._sessions)), (({name}, []), 1))
+
+    def test_space_does_not_bring_the_former_ones_back(self):
+        """It goes back to the panels as they were before 1x1: not to those of the files before."""
+        for n_series in (2, 1):
+            for times in (1, 2):                            # in; in and out again
+                with self.subTest(n_series=n_series, times=times):
+                    for path in self.files[4 if n_series == 1 else 7:]:
+                        path.unlink()
+                        self.files.remove(path)
+                    self.again('folder')
+                    self.win._change_layout('1x2')
+                    self.tool('measure')
+                    self.drag(self.win.viewer_grid.panels[0], (10, 10), (20, 20), (30, 30))
+                    self.tool('none')
+                    self.assertEqual(self.shown()[1], ['measure'])
+                    for _ in range(times):
+                        self.win._toggle_panel_zoom()
+                    name = 'SOMEONE ELSE ' + 'XY' * (self.times + 1)
+                    self.replace(name, same='time')
+                    self.again('folder')
+                    self.assertEqual(self.shown(n_series), ({name}, []))
+                    self.win._change_layout('1x1')
+                    self.win._toggle_panel_zoom()
+                    self.assertEqual(self.shown(len(self.win.viewer_grid.panels)), ({name}, []))
 
     def test_replaced_while_they_are_being_read(self):
         """What was read is of the files before: it is not kept for those that came after."""
@@ -1167,11 +1215,15 @@ class Replaced(Case):
         # Some are gone, and the library does not know it yet: those that are left.
         self.files[0].unlink()
         self.files[-1].unlink()
-        for _ in range(2):
-            self.again('library')
-            self.assertEqual([len(p.series) for p in self.win.viewer_grid.panels], [3, 2])
-            self.assertEqual(self.win._session.source.split('@')[0], f'study:{self.uid}')
-            self.win._close_session(self.win._session)
+        with mock.patch.object(dv.DicomViewer, '_scan_headers', autospec=True,
+                               side_effect=dv.DicomViewer._scan_headers) as read:
+            for close in (False, True, False):
+                self.again('library')
+                self.assertEqual([len(p.series) for p in self.win.viewer_grid.panels], [3, 2])
+                self.assertEqual(self.win._session.source.split('@')[0], f'study:{self.uid}')
+                if close:
+                    self.win._close_session(self.win._session)
+        read.assert_called_once()
 
 
 class KeyImages(Case):
