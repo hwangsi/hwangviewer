@@ -19,9 +19,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
     from PyQt6.QtCore import QPoint, QPointF, Qt, QTimer
-    from PyQt6.QtGui import QFontDatabase, QWheelEvent
+    from PyQt6.QtGui import QExposeEvent, QFontDatabase, QRegion, QWheelEvent
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox
+    from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
     import hv_library_ui
     import hv_review_ui
     from hv_library_ui import LibraryPage, _LeftOutDialog
@@ -666,6 +666,10 @@ class ReviewTests(Waits, unittest.TestCase):
             reads()
             self.pump(0.2)
             behind.append((dict(clip.shown), dlg._frame))
+            self.assertTrue(dlg._asking)                    # and not only for the box in front
+            with mock.patch.object(QApplication, 'activeModalWidget', lambda: dlg):
+                dlg._now_seen()
+                self.assertEqual(clip.shown, {})
         self.assertEqual(self.ask(dlg, Qt.Key.Key_Escape, meanwhile, dlg.reject), self.text('lib_rv_really').format(n=2))
         self.assertEqual(behind, [({}, 0)])
         self.assertTrue(dlg.isVisible())
@@ -693,6 +697,43 @@ class ReviewTests(Waits, unittest.TestCase):
                 self.pump_until(lambda: not dlg.item.unseen)        # by itself
                 dlg.done(0)
                 self.left_out()
+
+    def test_what_comes_while_the_window_is_minimised_does_not_count(self):
+        """This window, or the viewer behind it: then neither is on the screen."""
+        for images, which in (([{}, {}], 'page'), ([{}, {}], 'dialog'), ([dict(frames=9, tags={'CineRate': 100})], 'page'),
+                              ([dict(frames=9, tags={'CineRate': 100})], 'dialog')):
+            with self.subTest(images=len(images), which=which):
+                dlg, reads = self.held_back(*images)
+                dlg.list.setCurrentRow(dlg._rows.index(dlg.items[-1]))
+                if len(images) == 1:
+                    dlg._toggle_play()
+                before = [set(i.shown) for i in dlg.items]
+                window = dlg if which == 'dialog' else self.page
+                window.setWindowState(Qt.WindowState.WindowMinimized)
+                self.pump(0.05)
+                reads()
+                self.pump(0.2)
+                self.assertEqual([set(i.shown) for i in dlg.items], before)
+                self.assertFalse(dlg.items[-1].seen and len(images) > 1)
+                window.setWindowState(Qt.WindowState.WindowNoState)
+                window.activateWindow()
+                dlg.activateWindow()
+                self.pump_until(lambda: not dlg.item.unseen)        # by itself
+                dlg.done(0)
+                self.left_out()
+
+    def test_what_comes_while_the_window_is_not_drawn_does_not_count(self):
+        """Windows hides this window together with the one behind it, and tells nobody else."""
+        dlg, reads = self.held_back({}, {})
+        dlg.list.setCurrentRow(dlg._rows.index(dlg.items[1]))
+        exposed = [False]
+        with mock.patch.object(dlg, 'windowHandle', lambda: mock.Mock(isExposed=lambda: exposed[0])):
+            reads()
+            self.assertIsNotNone(dlg.canvas.image)
+            self.assertFalse(dlg.items[1].seen)
+            exposed[0] = True
+            self.app.sendEvent(QDialog.windowHandle(dlg), QExposeEvent(QRegion(dlg.rect())))
+            self.pump_until(lambda: dlg.items[1].seen)
 
     def test_images_that_cannot_be_read_do_not_go_in(self):
         uid = self.study('us', {}, dict(frames=3), {})

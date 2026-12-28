@@ -515,15 +515,32 @@ class ReviewDialog(QDialog):
 
     def _covered(self):
         """Whether something is in front of the picture: a question of this window,
-        or what the program says when another job has ended.  What gets there
-        meanwhile has not been looked at, and a clip does not go on."""
-        return self._asking or QApplication.activeModalWidget() not in (None, self)
+        or what the program says when another job has ended; or whether it is not on
+        the screen, because this window or the main one is minimised.  What gets
+        there meanwhile has not been looked at, and a clip does not go on."""
+        window = self.windowHandle()
+        return (self._asking or QApplication.activeModalWidget() not in (None, self)
+                or window is not None and not window.isExposed() or self.isMinimized()
+                or self.parentWidget() is not None and self.parentWidget().window().isMinimized())
 
     def event(self, ev):
         out = super().event(ev)
-        if ev.type() == QEvent.Type.WindowUnblocked and not self._over:
-            self._refresh()                     # now it can be seen
+        if ev.type() == QEvent.Type.WindowUnblocked:
+            self._now_seen()
+        elif ev.type() == QEvent.Type.WindowActivate:
+            QTimer.singleShot(0, self._now_seen)        # (comes before it is back on the screen)
+        elif ev.type() == QEvent.Type.Show:
+            self.windowHandle().installEventFilter(self)
         return out
+
+    def eventFilter(self, watched, ev):
+        if ev.type() == QEvent.Type.Expose:             # the window is on the screen, or no longer
+            QTimer.singleShot(0, self._now_seen)
+        return super().eventFilter(watched, ev)
+
+    def _now_seen(self):
+        if not self._over:
+            self._refresh()
 
     def _play_on(self):
         if self._covered():
