@@ -27,6 +27,9 @@ import multiprocessing
 import threading
 from bisect import bisect_right
 import traceback
+# numpy's OpenBLAS sets aside 32 MB for each core of the PC in every process, the workers too:
+# 5.9 GB in all with 20 cores.  It looks here when numpy is imported; the workers inherit it.
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 import numpy as np
 from pathlib import Path
 from datetime import datetime
@@ -40,7 +43,7 @@ except ImportError:
     PYDICOM_OK = False
 
 APP_NAME    = "HwangViewer"
-APP_VERSION = "4.9.5"
+APP_VERSION = "4.9.6"
 
 
 # ─────────────────────────────────────────────────────────────
