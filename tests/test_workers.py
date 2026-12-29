@@ -49,6 +49,27 @@ class Workers(unittest.TestCase):
                 "sys.exit(any(m.startswith('PyQt') for m in sys.modules))")
         self.assertEqual(subprocess.run([sys.executable, '-c', code], cwd=os.path.dirname(HERE)).returncode, 0)
 
+    def test_numpy_sets_aside_memory_for_one_thread_only(self):
+        """And not 32 MB for each core in every process: 5.9 GB on a PC with 20."""
+        code = ("import os, sys\n"
+                "class Look:\n"
+                "    def find_spec(self, name, *_):\n"
+                "        if name == 'numpy': print(os.environ.get('OPENBLAS_NUM_THREADS'), flush=True)\n"
+                "sys.meta_path.insert(0, Look())\n"
+                "import dicom_viewer as dv\n"
+                "print(dv._get_pool().submit(os.getenv, 'OPENBLAS_NUM_THREADS').result(60), flush=True)\n"
+                "dv._shutdown_pools()\n")
+        tmp = tempfile.mkdtemp(prefix='hvwork-')
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        env = {k: v for k, v in os.environ.items() if k != 'OPENBLAS_NUM_THREADS'}
+        env.update(LOCALAPPDATA=tmp, APPDATA=tmp, QT_QPA_PLATFORM='offscreen')
+        for given, wanted in ((None, '1'), ('3', '3')):         # (what the user has set stays)
+            if given:
+                env['OPENBLAS_NUM_THREADS'] = given
+            done = subprocess.run([sys.executable, '-c', code], cwd=os.path.dirname(HERE), env=env,
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.stdout.split(), [wanted, wanted], done.stderr)     # here, and in a worker
+
     def test_they_end_when_the_program_is_ended_by_force(self):
         """Or they stay for good, and keep the EXE from being replaced."""
         tmp = tempfile.mkdtemp(prefix='hvwork-')
