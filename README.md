@@ -2,14 +2,28 @@
 
 강의 자료(PPT) 제작에 최적화된 가볍고 빠른 Windows DICOM 뷰어.
 레이아웃 자유, 갭줄이기, 확대, 축소, cross-link 가능하고, 전체화면 캡쳐, 선택화면 캡쳐 모두 가능하고 클립보드에 붙습니다.
-`python dicom_viewer.py` 한 줄로 실행됩니다.
+Windows에서는 [EXE 파일 하나](https://github.com/hwangsi/hwangviewer/releases/latest)만 받으면 됩니다. Python도 설치 과정도 필요 없습니다.
 v4.3에서 DICOM 폴더를 등록해 스터디 목록으로 관리하는 **스터디 라이브러리**와, 여러 환자를 탭으로 동시에 여는 **스터디 탭**이 들어왔고, v4.4에서 과제별로 스터디를 모으는 **컬렉션**이, v4.5에서 환자 정보를 지운 새 파일로 복사하는 **익명화 사본**이, v4.6에서 검사마다 연구·증례 정보를 적는 **연구·교육 컬렉션**이, v4.7에서 CD용 DICOM 폴더나 NIfTI로 만드는 **검사 내보내기**가, v4.8에서 **컬러 영상과 초음파 클립**(재생, 거리 측정)이, v4.9에서 **저장되는 주석과 대표 영상**, 다각형 ROI, 측정값 표가 들어왔습니다.
 
 ![demo1](assets/pic1.gif)
 
 ---
 
-## 설치
+## 받기 (Windows)
+
+1. [최신 릴리스](https://github.com/hwangsi/hwangviewer/releases/latest)에서 `HwangViewer.exe`(약 39 MB)를 받습니다.
+2. 원하는 폴더에 두고 더블클릭합니다. 폴더나 파일을 창에 끌어다 놓거나 `📚 Library`에서 DICOM 폴더를 등록해 시작합니다.
+
+- **필요한 것** — Windows 10/11 64-bit. 실행할 때 인터넷을 쓰지 않으므로, 망이 분리된 PC에는 이 파일만 옮기면 됩니다.
+- **'Windows의 PC 보호' 화면이 나오면** — 코드 서명이 없는 파일이라 나오는 경고입니다. 명령 프롬프트에서 `certutil -hashfile HwangViewer.exe SHA256`을 실행해 나온 값이 릴리스 페이지의 SHA-256과 같으면 `추가 정보 → 실행`을 누르세요.
+- **두는 곳** — `%LOCALAPPDATA%`와 `%TEMP%` 아래는 피하세요. 보안 프로그램의 검사 때문에 켜지는 데 오래 걸릴 수 있습니다.
+- **새 버전으로 바꾸기** — 뷰어를 끄고 EXE만 새 파일로 바꿉니다. 라이브러리, 메모, 주석, 컬렉션은 그대로 이어집니다. EXE 옆에 `HwangViewer-library.db`가 있으면 그것이 라이브러리이니 지우지 마세요.
+
+탐색기에서 폴더를 `HwangViewer.exe` 아이콘 위에 끌어다 놓거나 '보내기' 메뉴로 보내도 바로 열립니다.
+
+## 소스로 실행
+
+Python 3.10 이상이 필요합니다.
 
 ```bash
 pip install -r requirements.txt
@@ -23,16 +37,12 @@ pip install pydicom pyqt6 numpy pylibjpeg pylibjpeg-libjpeg pylibjpeg-openjpeg
 
 Pillow가 없는 가상환경을 쓰세요. Pillow가 있으면 JPEG를 Pillow가 대신 풀고, 자동 테스트 일부가 실패합니다.
 
-## 실행
-
 ```bash
 python dicom_viewer.py
 python dicom_viewer.py "D:\PACS\CT_20260101"     # 폴더/파일을 바로 열기
 ```
 
-탐색기에서 폴더를 `HwangViewer.exe` 아이콘 위에 끌어다 놓거나 '보내기' 메뉴로 보내도 바로 열립니다.
-
-## EXE 빌드 (배포용)
+## EXE 직접 빌드
 
 ```
 방법 1: build.bat 더블클릭 (Windows)
@@ -47,14 +57,16 @@ python dicom_viewer.py "D:\PACS\CT_20260101"     # 폴더/파일을 바로 열�
 
 `build.bat`는 현재 폴더의 `.venv`를 자동으로 사용합니다. `.venv`가 없으면 새로 만들고, `requirements.txt`와 `pyinstaller`를 설치한 뒤 빌드합니다.
 
+**빌드하면 `dist` 폴더를 지우고 새로 만듭니다.** `dist`의 EXE를 쓰면서 그 옆에 `HwangViewer-library.db`를 두었다면 먼저 다른 곳으로 옮기세요. 메모와 익명화 연결표는 다시 만들 수 없습니다.
+
 | 빌드 | 배포 | 특징 |
 |------|------|------|
-| 단일 파일 (기본) | `HwangViewer.exe` 하나 복사 | 실행할 때마다 %TEMP%에 압축을 풀어서 시작이 조금 느림 (측정 PC에서 약 4초). EXE를 `%LOCALAPPDATA%` 아래(`%TEMP%` 포함)에 두고 켜면 보안 프로그램의 검사 때문에 더 느릴 수 있음 |
-| 폴더형 (`onedir`) | zip을 풀어서 폴더째 사용 | 압축 해제가 없어 시작이 빠름 (같은 PC에서 약 3초), **배포용으로 권장** |
+| 단일 파일 (기본) | `HwangViewer.exe` 하나 복사 | 릴리스에 올리는 형식. 실행할 때마다 %TEMP%에 압축을 풀어서 시작이 조금 느림 (측정 PC에서 약 4초). EXE를 `%LOCALAPPDATA%` 아래(`%TEMP%` 포함)에 두고 켜면 보안 프로그램의 검사 때문에 더 느릴 수 있음 |
+| 폴더형 (`onedir`) | zip을 풀어서 폴더째 사용 | 압축 해제가 없어 시작이 빠름 (같은 PC에서 약 3초). 릴리스에는 없으므로 직접 빌드 |
 
 둘 다 Python 없이 실행됩니다 (Windows 10/11 64-bit). UPX 압축은 백신 오탐과 시작 지연 때문에 끄고 빌드하며, EXE에는 파일 버전 정보(속성 → 자세히)가 들어갑니다.
 
-### 설정·로그 위치
+## 설정·로그 위치
 
 | 파일 | 위치 | 내용 |
 |------|------|------|
@@ -226,7 +238,6 @@ HwangViewer Library\
 - **확산 방향(`.bvec`)** — 방향을 환자 좌표로 기록하는 자료(DICOM 표준 태그, Siemens, Philips)에서만 만듭니다. GE와 Canon 자료는 `.bval`까지만 나옵니다.
 - **Philips MR의 값** — NIfTI의 값은 뷰어에 보이는 값과 같습니다. Philips는 시리즈마다 다른 배율로 이 값을 정하므로, 신호 강도를 다른 검사나 시리즈와 비교하려면 `series.csv`의 `philips_factor`를 곱하세요. 곱한 값은 dcm2niix가 기본 설정으로 만드는 값과 같습니다. 칸이 비어 있으면 파일에 배율이 없거나 영상마다 달라 한 수로 적을 수 없는 경우입니다.
 - 중간에 중지하면 만들던 DICOM 폴더는 지웁니다(일부만 든 폴더를 전체로 알고 보내는 일을 막기 위해서입니다). NIfTI는 그때까지 다 만든 시리즈가 남습니다. 백신 같은 다른 프로그램이 잡고 있어 지우지 못한 것이 있으면 위치를 알려 주니 직접 지우세요. 내보내는 도중에 프로그램이 꺼져 남은 것은 다음에 켤 때 알려 줍니다.
-
 - **주석은 들어가지 않습니다** — 영상에 그린 주석과 대표 표시는 DICOM에도 NIfTI에도 넣지 않습니다. 측정값은 `측정값 저장…`으로 따로 저장하세요.
 
 **환자 정보** — DICOM으로 내보낸 파일에는 이름과 등록번호가 그대로 있습니다. NIfTI 파일 안에는 이름이 없지만 폴더 이름에 대상자 번호나 환자 ID가 들어갑니다. 연구나 교육 자료로 건넬 것은 익명화 사본을 먼저 만들어 그 컬렉션을 내보내세요. 두경부 영상의 얼굴은 어느 쪽에서도 지우지 않습니다.
@@ -236,7 +247,7 @@ HwangViewer Library\
 툴바 아래 탭 줄에 `📚 라이브러리`와 열린 스터디가 탭으로 나란히 놓입니다. 스터디를 열 때마다(라이브러리, `Open Folder`, 드래그&드롭) 탭이 하나씩 생기고, 탭을 눌러 환자 사이를 오갑니다.
 
 - **탭마다 상태 유지** — 레이아웃, W/L, 줌, 패닝, b-value 필터, 동기화 그룹이 탭별로 그대로 남습니다.
-- **이미 열린 스터디** — 다시 열면 새로 읽지 않고 그 탭으로 이동합니다.
+- **이미 열린 스터디** — 다시 열면 새로 읽지 않고 그 탭으로 이동합니다. 그 사이에 파일이 늘거나 줄었거나 바뀌었으면(크기, 수정 시각) 같은 탭에 다시 읽습니다.
 - **탭 이름** — `환자명 · 종류 · 검사일`. 환자가 여럿인 폴더를 통째로 열면 `폴더명 (N명)`. 자리가 모자라면 검사일, 종류 순으로 빼고 이름을 남깁니다. 한 환자의 검사가 여럿이면 그 탭에는 검사일이 남습니다. 탭 위에 마우스를 올리면 ID, 검사명, 시리즈·영상 수가 나옵니다.
 - **닫기** — 탭의 `✕`, 가운데 클릭, `Ctrl+W`. 탭 우클릭 → 다른 탭 모두 닫기 / 모든 탭 닫기. 마지막 탭을 닫으면 라이브러리로 돌아갑니다.
 - **`C`로 닫기** — 뷰어에서 `C`를 누르면 현재 탭 아래에 선택 창이 뜹니다. `C`를 한 번 더(또는 `Enter`) 누르면 이 환자만, `A`를 누르면 열린 환자를 모두 닫습니다. `Esc`는 취소. 측정과 ROI는 저장되어 있어 다시 열면 나옵니다.
@@ -253,26 +264,26 @@ HwangViewer Library\
 
 ### 툴바 구성
 
-두 줄 툴바로 모든 기능에 마우스 한 번으로 접근 가능합니다.
+자주 쓰는 기능을 마우스 한 번으로 씁니다. 창의 폭에 맞춰 한 줄이나 여러 줄로 나뉩니다.
 
-**Row 1 — 파일 / 레이아웃 / 시리즈**
+**파일 / 레이아웃 / 시리즈**
 
 | 버튼 | 기능 |
 |------|------|
 | `📚 Library` | 스터디 라이브러리 ↔ 뷰어 전환 |
-| `📂 File` | DICOM 파일 열기 |
+| `📁 File` | DICOM 파일 열기 |
 | `📁 Folder` | DICOM 폴더 열기 |
 | `⊞ Layout ▾` | 레이아웃 드롭다운 선택 (9가지) |
 | `⊞ Fill` | 현재 레이아웃에 남은 시리즈 자동 채우기 |
 | `◀` / `▶` | 시리즈 페이지 이동 |
 
-**Row 2 — 뷰 모드 / 캡처 / 저장**
+**뷰 모드 / 캡처 / 저장 / 주석**
 
 | 버튼 | 기능 |
 |------|------|
-| `🏷️ Tags` | DICOM 태그 오버레이 ON/OFF |
+| `🏷️ Tags` | 표시 바꾸기: 태그와 주석 → 주석만 → 모두 숨김 (`T`) |
 | `↺ W/L` | 활성 패널 Window Level/Width 리셋 |
-| `↺ Pos` | 모든 패널 Gap / Zoom / Pan 리셋 |
+| `↺ Pos` | 모든 패널 Gap / Zoom / Pan / W/L 리셋 |
 | `✣ X-ref` | Cross-reference 모드 ON/OFF |
 | `✋ Pan` | Panning 모드 ON/OFF |
 | `📋 Copy Img` | 활성 패널의 영상을 클립보드에 복사 (둘레의 빈 여백은 빼고) |
@@ -280,6 +291,7 @@ HwangViewer Library\
 | `✂️ Copy Area` | 영역 선택 클립보드 복사 |
 | `💾 Save Img` | 활성 패널의 영상을 PNG/JPG로 저장 (둘레의 빈 여백은 빼고) |
 | `💾 Save Scr` | 전체 화면 PNG/JPG 저장 |
+| `💾 Save Area` | 영역 선택 PNG/JPG 저장 |
 | `Measure` `Arrow` `Text` `ROI` `Polygon` | 거리, 화살표, 글자, 타원 ROI, 다각형 ROI |
 | `Key Img` | 대표 영상으로 표시 / 해제 |
 | `CLR Ann` / `CLR All Ann` | 활성 패널의 시리즈 / 이 탭 전체의 주석 지우기 |
@@ -415,11 +427,10 @@ Multi-b-value DWI 시리즈를 열면 패널 좌상단에 **b-value 배지**가 
 
 | 위치 | 표시 |
 |------|------|
-| 상단 좌 | 환자명 / ID / 성별·나이 / 검사일 / Modality |
-| 상단 우 | Series Description / Sequence / Series # |
-| 하단 좌 | Img/Total / 클립의 프레임 번호와 재생 속도 / Loc / Thickness / Pixel / 해상도 |
-| 하단 우 | TR / TE / FA (MRI), kV / mA (CT) |
-| 항상 | WL / WW / Zoom 배율 |
+| 상단 좌 | 환자명 / ID / 성별·나이 / 검사일 / Modality / 검사명 |
+| 상단 우 | Series Description / Sequence / Protocol / Series # |
+| 하단 좌 | Img/Total / 클립의 프레임 번호와 재생 속도 / Loc / Thickness / Pixel / 해상도 / WL·WW·Zoom 배율 |
+| 하단 우 | TR / TE / TI / FA (MRI), kV / mA (CT) |
 
 ### 캡처 / 클립보드
 
@@ -456,6 +467,7 @@ HiDPI(125%/150%/200% 스케일)에서는 화면의 화소 그대로 복사하므
 | `Ctrl+C` / `Ctrl+Shift+C` / `Ctrl+Alt+C` | Copy Image / Screen / Area |
 | `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+Alt+S` | Save Image / Screen / Area |
 | `Ctrl+O` / `Ctrl+Shift+O` | Open File / Folder |
+| `Ctrl+Q` | 종료 |
 | `↑↓←→` | 슬라이스(클립에서는 프레임) 이동 |
 | `S` | 클립 재생 / 정지 |
 | `PgUp` / `PgDn` | 이전 / 다음 영상 (클립은 통째로) |
@@ -471,7 +483,7 @@ HiDPI(125%/150%/200% 스케일)에서는 화면의 화소 그대로 복사하므
 ## 파일 구성
 
 ```
-dicom_viewer.py    — 메인 창과 뷰어 (~7600줄), 실행 파일
+dicom_viewer.py    — 메인 창과 뷰어 (~7700줄), 실행 파일
 hv_dicom.py        — DICOM 읽기 헬퍼 (헤더, 픽셀, 프레임, 거리 축척, 파일 수집)
 hv_jpeg.py         — JPEG 영상을 Qt로 빠르게 풀기 (뷰어 화면용)
 hv_library.py      — 스터디 라이브러리 색인 (SQLite)
