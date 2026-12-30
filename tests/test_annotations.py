@@ -1543,7 +1543,7 @@ class Shared(Case):
         win._toggle_cross_link()
         for i in (1 - dwi, dwi):
             win._show_series(dwi, panels[0])
-            self.mouse('Click', panels[0], 20, 30)
+            self.mouse('Click', panels[0], 20 + 20 * i, 30)         # (not twice in the same place: see above)
             self.assertIsNotNone(panels[0]._crosshair)
             win._show_series(i, panels[0])
             self.assertIsNone(panels[0]._crosshair)
