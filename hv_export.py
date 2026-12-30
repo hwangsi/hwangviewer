@@ -31,6 +31,7 @@ from pydicom.uid import (
     ExplicitVRLittleEndian, ImplicitVRLittleEndian, MediaStorageDirectoryStorage, generate_uid,
 )
 
+import hv_anonymize as hva
 import hv_collection as hvc
 import hv_nifti
 import hv_xlsx
@@ -247,7 +248,7 @@ def _reencode(ds, syntax, folder, name, run):
         hvc.remove_quietly(tmp)
 
 
-def _one_file(job, src, sop, place):
+def _one_file(job, src, sop, place, is_copy):
     """-> ('new', directory entry), or (what is wrong, None).  OSError only for
     trouble on the side of the copies.
 
@@ -260,6 +261,8 @@ def _one_file(job, src, sop, place):
             return 'nouid', None
         if sop and ds.SOPInstanceUID != sop:      # another file since the library read it
             return 'failed', None
+        if is_copy and not hva.is_a_copy(ds):
+            return 'original', None
         if ds.SOPClassUID.is_private:
             return 'private', None
         syntax = getattr(getattr(ds, 'file_meta', None), 'TransferSyntaxUID', None)
@@ -290,15 +293,15 @@ def _one_file(job, src, sop, place):
 
 def copy_files(job, items):
     """One worker task.  items: (path, SOP instance UID or None, its place
-    below job['folder'] as four names).
+    below job['folder'] as four names, whether it has to be a de-identified copy).
     -> ([(outcome, directory entry or None)], None or (errno, text) of the
     trouble that ended it early).  The error's own text holds the path."""
     out = []
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')           # pydicom quotes values in its warnings
-        for path, sop, place in items:
+        for item in items:
             try:
-                out.append(_one_file(job, path, sop, place))
+                out.append(_one_file(job, *item))
             except OSError as exc:
                 return out, (exc.errno, exc.strerror or type(exc).__name__)
     return out, None
@@ -350,7 +353,7 @@ def _fill(folder, target, files, run, is_cancelled, progress, res):
     entries, left_out, seen = [], {}, 0
     progress(0, len(files))
     for offset, outcomes in _batches(run, functools.partial(copy_files, job),
-                                     [f[2:] for f in files], _BATCH, is_cancelled):
+                                     [(*f[2:], f[0].get('copies')) for f in files], _BATCH, is_cancelled):
         for (plan, series, _path, _sop, place), (what, entry) in zip(files[offset:], outcomes):
             if entry is not None:
                 res['new'] += 1
@@ -504,9 +507,9 @@ def _export_nifti(folder, plans, run, is_cancelled, stop, progress, res):
         os.makedirs(os.path.join(folder, name), exist_ok=True)
         for s, stem in zip(plan['series'], stems):
             items.append(([path for path, _size, _sop in s['files']],
-                          os.path.join(folder, name, stem)))
+                          os.path.join(folder, name, stem), plan.get('copies')))
             where.append((plan, name, s))
-    total = sum(len(paths) for paths, _base in items)
+    total = sum(len(paths) for paths, *_ in items)
     job = {'stop': stop, 'run': hvc.RUN, 'pace': pace_files(stop) if stop else ''}
     done = images = 0
     table = []

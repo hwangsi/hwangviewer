@@ -461,13 +461,13 @@ class Volumes(ExportCase):
     def test_stopping_keeps_what_is_done(self):
         real, stop = hv_nifti._one_series, threading.Event()
 
-        def then_stop(paths, base, job):
+        def then_stop(paths, base, job, *more):
             if 'Arterial' in base:
                 stop.set()
                 end = time.time() + 10
                 while not os.path.exists(job['stop']) and time.time() < end:
                     time.sleep(0.01)
-            return real(paths, base, job)
+            return real(paths, base, job, *more)
         with mock.patch.object(hv_nifti, '_one_series', then_stop):
             res = self.export(hve.NIFTI, is_cancelled=stop.is_set)
         self.assertEqual((res['cancelled'], res['new']), (True, 1))

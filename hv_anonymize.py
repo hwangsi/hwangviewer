@@ -35,6 +35,7 @@ was approved.  Copies of ultrasound images are compressed without loss.
 Top-level and Qt-free: anonymize_files() runs in the worker processes.
 """
 
+import collections
 import contextlib
 import functools
 import hashlib
@@ -51,6 +52,7 @@ from pydicom.datadict import dictionary_has_tag, dictionary_keyword
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.encaps import encapsulate
 from pydicom.multival import MultiValue
+from pydicom.pixels.utils import get_expected_length
 from pydicom.tag import Tag
 from pydicom.uid import (
     ExplicitVRBigEndian, ExplicitVRLittleEndian, ImplicitVRLittleEndian, JPEG2000Lossless)
@@ -59,12 +61,13 @@ import hv_collection as hvc
 import hv_dicom as hvd
 from hv_dicom import _dicom_text
 
-PROFILE = 'DICOM PS3.15 2026e Basic Profile'
+PROFILE = 'DICOM PS3.15 2026e Basic Profile'            # (is_a_copy goes by these words)
+_HOW_DATES = 'Dates removed', 'Dates moved, per patient'
 SHIFT, REMOVE = 'shift', 'remove'      # what happens to dates
 
 # Why an image is left out.
-(R_MARKED, R_CAPTURE, R_KIND, R_COLOUR, R_OVERLAY, R_NO_IMAGE, R_REGIONS, R_REFUSED) = SKIPPED = (
-    'marked', 'capture', 'kind', 'colour', 'overlay', 'no_image', 'regions', 'refused')
+(R_MARKED, R_CAPTURE, R_KIND, R_COLOUR, R_OVERLAY, R_NO_IMAGE, R_REGIONS, R_REFUSED, R_NUMBERED) = SKIPPED = (
+    'marked', 'capture', 'kind', 'colour', 'overlay', 'no_image', 'regions', 'refused', 'numbered')
 REVIEW = 'review'                      # an ultrasound image that somebody has to look at first
 
 
@@ -983,7 +986,7 @@ def anonymize(ds, job, series_uid, sop_uid):
     ds.SOPInstanceUID = new_uid(secret, sop_uid)
     ds.PatientIdentityRemoved = 'YES'
     ds.DeidentificationMethod = [
-        PROFILE, 'Dates removed' if days is None else 'Dates moved, per patient',
+        PROFILE, _HOW_DATES[days is not None],
         'Descriptions kept after a search for identifiers']
     codes = [('113100', 'Basic Application Confidentiality Profile'),
              ('113105', 'Clean Descriptors Option'),
@@ -995,6 +998,22 @@ def anonymize(ds, job, series_uid, sop_uid):
     ds.DeidentificationMethodCodeSequence = [_code_item(*c) for c in codes]
     ds.LongitudinalTemporalInformationModified = 'REMOVED' if days is None else 'MODIFIED'
     return pattern
+
+
+def is_a_copy(ds):
+    """Whether a header is one that anonymize() has written, in this or an earlier
+    version: a number is the whole name and the ID, there is no birth date, the UIDs
+    are made from a hash, and it says how it was done, in the words of this program."""
+    if ds.get('PatientIdentityRemoved') != 'YES':
+        return False
+    code, method = str(ds.get('PatientID') or ''), ds.get('DeidentificationMethod')
+    return (re.fullmatch(r'.+-\d{3,}', code) is not None and str(ds.get('PatientName')) == code
+            and not ds.get('PatientBirthDate')
+            and all(str(ds.get(uid) or '').startswith('2.25.')
+                    for uid in ('StudyInstanceUID', 'SeriesInstanceUID', 'SOPInstanceUID'))
+            and isinstance(method, MultiValue) and len(method) > 1
+            and re.fullmatch(r'DICOM PS3\.15 \w+ Basic Profile', method[0]) is not None
+            and method[1] in _HOW_DATES)
 
 
 def _passes(path, job, pattern):
@@ -1042,6 +1061,19 @@ def _transfer_syntax(ds):
     return ExplicitVRLittleEndian if little else ExplicitVRBigEndian
 
 
+def _is_cut_short(ds, path):
+    """Whether pixels are missing at the end of the file.  Not whether what is there
+    can be decoded: a compressed image that is damaged inside goes as it is."""
+    try:
+        pixels = next(ds[k].value for k in ('PixelData', 'FloatPixelData', 'DoubleFloatPixelData') if k in ds)
+        if not _transfer_syntax(ds).is_encapsulated and len(pixels) < get_expected_length(ds):
+            return True
+    except Exception:
+        pass                                     # not known, or none (see why_not)
+    with open(path, 'rb') as f:
+        return hvd.is_cut_short(f)
+
+
 def _one_file(path, sop_uid, series_uid, job):
     """-> 'new', 'old' (it was there), 'failed', one of SKIPPED, or what is
     needed to look at an ultrasound image first, as a dict.  OSError only for
@@ -1056,7 +1088,7 @@ def _one_file(path, sop_uid, series_uid, job):
         # patient's images must not go out under this one's number.
         uid = ''.join(_texts(ds, 0x0020000D)[:1])
         own = ''.join(_texts(ds, 0x00080018)[:1])
-        if (uid and uid != job['study_uid']) or (sop_uid and own != sop_uid):
+        if (uid and uid != job['study_uid']) or (sop_uid and own != sop_uid) or _is_cut_short(ds, path):
             return 'failed'
         if reason == REVIEW:
             if look is None:
@@ -1078,12 +1110,13 @@ def _one_file(path, sop_uid, series_uid, job):
         meta.TransferSyntaxUID = syntax
         ds.file_meta = meta
         ds.preamble = b'\0' * 128
-        folder = os.path.join(job['folder'], hvc.series_dir_name(
-            _number(ds), ds.get('SeriesDescription', '') or '', ds.SeriesInstanceUID))
+        series = hvc.series_dir_name(_number(ds), ds.get('SeriesDescription', '') or '', ds.SeriesInstanceUID)
+        folder = os.path.join(job['folder'], series)
     except _Stopped:
         raise
     except Exception:
         return 'failed'
+    hvc.keep_in(job['folder'], series)
     final = os.path.join(folder, hvc.file_name(ds.SOPInstanceUID))
     if os.path.exists(final):
         return 'old'
@@ -1132,11 +1165,12 @@ def anonymize_files(job, items):
 
 
 def anonymize_studies(root, plans, start, undo, run, is_cancelled=lambda: False, progress=None,
-                      stop_file=''):
+                      stop_file='', same=lambda path, file: True):
     """Like hv_collection.copy_studies, for an anonymised collection.
 
     start(plan) is called before a study's first file: it gives the patient a
     number and makes the study's folder, and fills in 'code', 'days' and 'dir'.
+    Or it returns one of SKIPPED, and none of the study goes in.
     undo(plan) takes that back when all of the study's files were looked at and
     none could go in.  A study that was stopped keeps its number: should the
     next patient get it as well, two people would become one.
@@ -1151,7 +1185,10 @@ def anonymize_studies(root, plans, start, undo, run, is_cancelled=lambda: False,
     stop_file: exists once is_cancelled() is true, for the workers."""
     res = hvc.new_result()
     res['skipped'], res['review'] = [], []
-    todo = hvc.missing_files(root, plans, res, is_cancelled)
+    try:
+        todo = hvc.missing_files(root, plans, res, is_cancelled, same)
+    except OSError as exc:
+        return {**res, 'error': hvc.stop_reason(exc)}
     total = sum(len(files) for _p, files in todo)
     done = 0
     if progress:
@@ -1165,7 +1202,12 @@ def anonymize_studies(root, plans, start, undo, run, is_cancelled=lambda: False,
             if is_cancelled():
                 res['cancelled'] = True
                 return res
-            start(plan)
+            why = start(plan)
+            if why:
+                left_out = collections.Counter(f['series'] for f in files)
+                res['skipped'] += [(plan, s, why, k) for s, k in left_out.items()]
+                done += len(files)
+                continue
             job = {'folder': os.path.join(root, plan['dir']), 'study_uid': plan['source_uid'],
                    'code': plan['code'], 'days': plan['days'], 'secret': plan['secret'],
                    'run': hvc.RUN, 'reviewed': plan.get('reviewed', {}), 'stop': stop_file}

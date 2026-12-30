@@ -472,6 +472,8 @@ class ScanTests(LibraryCase):
         rid = self.add()
         self.lib.scan_root(rid)
         cid = self.lib.create_collection('Mine', os.path.join(self.tmp, 'col'))
+        self.lib.copy_into(cid, [self.lib.copy_plan(cid, study, rid)])
+        self.lib.scan_root(cid)
         conn, asked = self.lib._conn(), []
         conn.set_trace_callback(asked.append)
         self.lib.study_files(study, rid)
@@ -481,7 +483,7 @@ class ScanTests(LibraryCase):
         self.lib.trash_list(cid, study)
         conn.set_trace_callback(None)
         asked = [q for q in asked if 'file f' in q]
-        self.assertEqual(len(asked), 7)
+        self.assertEqual(len(asked), 9)
         for question in asked:
             plan = ' / '.join(r[3] for r in conn.execute('EXPLAIN QUERY PLAN ' + question))
             self.assertRegex(plan, r'INDEX file_series|\(root_id=\? AND relpath>\? AND relpath<\?\)')     # or a subfolder

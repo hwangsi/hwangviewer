@@ -483,17 +483,77 @@ class LibraryPageTests(Waits, unittest.TestCase):
         self.pump(0.03)
         self.assertEqual([hh.sectionSize(c) for c in (C_DESC, C_MEMO, C_LOC)], [desc, memo + 4, loc - 4])
         # Dragged back past the width it had: it is still the user's.
-        x += 4
-        mouse(QEvent.Type.MouseMove, 0, none, none)
-        mouse(QEvent.Type.MouseButtonPress, 0, left, left)
         page.resize(page.width() + 200, page.height())
         self.pump(0.03)
+        x = hh.sectionViewportPosition(C_LOC)
+        mouse(QEvent.Type.MouseMove, 0, none, none)
+        mouse(QEvent.Type.MouseButtonPress, 0, left, left)
         for dx in range(-1, -8, -1):
             mouse(QEvent.Type.MouseMove, dx, none, left)
-            self.assertEqual(hh.sectionSize(C_MEMO), memo + 4 + dx)
+            self.assertEqual(hh.sectionSize(C_LOC), loc - 4 - dx)
         mouse(QEvent.Type.MouseButtonRelease, -7, left, none)
         self.pump(0.03)
-        self.assertEqual(hh.sectionSize(C_MEMO), memo - 3)
+        self.assertEqual(hh.sectionSize(C_LOC), loc + 3)
+
+    def test_a_column_on_the_right_gets_wider_to_the_left(self):
+        """The right edge of the list stands still.  What was taken hold of followed the
+        mouse only left of the description; on the right the column before gave way instead."""
+        page, table, hh = self.page, self.page.table, self.page.table.horizontalHeader()
+        self.choose(('quick', 'all'))
+        left, C = Qt.MouseButton.LeftButton, hv_library_ui
+        page.resize(2200, page.height())
+        self.pump(0.02)
+        order = hh.sortIndicatorSection(), hh.sortIndicatorOrder()
+
+        def pull(column, by, steps=5):
+            """Drag the left edge of a column -> how far it went at each step."""
+            x, y = hh.sectionViewportPosition(column) + 1, 15
+            QTest.mousePress(hh.viewport(), left, pos=QPoint(x, y))
+            went = []
+            for n in range(1, steps + 1):
+                to = QPointF(x + by * n // steps, y)
+                hh.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove, to, hh.viewport().mapToGlobal(to),
+                                              Qt.MouseButton.NoButton, left, Qt.KeyboardModifier.NoModifier))
+                went.append(hh.sectionViewportPosition(column) + 1 - x)
+            QTest.mouseRelease(hh.viewport(), left, pos=QPoint(x + by, y))
+            self.pump(0.02)
+            self.assertEqual(hh.sectionViewportPosition(column) + 1 - x, went[-1])
+            return went
+
+        def widths():
+            return {c: hh.sectionSize(c) for c in (C.C_DESC, C.C_COUNTS, C.C_MEMO, C.C_LOC)}
+        self.assertEqual(hh.length(), hh.viewport().width())
+        for column in (C.C_LOC, C.C_MEMO, C.C_COUNTS):
+            before = widths()
+            self.assertEqual(pull(column, -60), [-12, -24, -36, -48, -60])
+            self.assertEqual(widths(), {**before, column: before[column] + 60,
+                                        C.C_DESC: before[C.C_DESC] - 60})
+            self.assertEqual(pull(column, 30)[-1], 30)
+            self.assertEqual(hh.length(), hh.viewport().width())
+        self.assertEqual((hh.sortIndicatorSection(), hh.sortIndicatorOrder()), order)      # no click
+
+        # Farther than the others can give way: the list gets wider than the window, and
+        # stays at its right end.
+        x = hh.sectionViewportPosition(C.C_LOC)
+        self.assertEqual(pull(C.C_LOC, -(x - 100))[-1], -(x - 100))
+        self.assertGreater(hh.length(), hh.viewport().width())
+        self.assertEqual(hh.sectionSize(C.C_DESC), C._DESC_WIDTH)
+        self.assertEqual(hh.sectionViewportPosition(C.C_LOC) + hh.sectionSize(C.C_LOC), hh.viewport().width())
+        # Never narrower than a column has to be.
+        pull(C.C_LOC, hh.sectionSize(C.C_LOC) + 200)
+        self.assertEqual(hh.sectionSize(C.C_LOC), hh.minimumSectionSize())
+
+        # A column on the left still has its right edge to be taken by.
+        page.resize(2200, page.height())
+        self.pump(0.02)
+        table.horizontalScrollBar().setValue(0)
+        was, edge = hh.sectionSize(C.C_ID), hh.sectionViewportPosition(C.C_ID) + hh.sectionSize(C.C_ID)
+        QTest.mousePress(hh.viewport(), left, pos=QPoint(edge - 1, 15))
+        to = QPointF(edge + 24, 15)
+        hh.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove, to, hh.viewport().mapToGlobal(to),
+                                      Qt.MouseButton.NoButton, left, Qt.KeyboardModifier.NoModifier))
+        QTest.mouseRelease(hh.viewport(), left, pos=QPoint(edge + 24, 15))
+        self.assertEqual(hh.sectionSize(C.C_ID), was + 25)
 
     def speak(self, lang):
         strings = hv_library_ui.STRINGS[lang]

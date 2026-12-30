@@ -52,11 +52,13 @@ import tempfile
 import threading
 import time
 import warnings
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import wait
 from datetime import datetime
+from functools import partial, wraps
+from types import SimpleNamespace
 
-from hv_dicom import pydicom, _is_image_header, _NON_DICOM_EXTS, _NON_DICOM_NAMES, _tag
+from hv_dicom import pydicom, _is_image_header, _NON_DICOM_EXTS, _NON_DICOM_NAMES, _tag, is_cut_short
 import hv_anonymize as hva
 import hv_collection as hvc
 import hv_export as hve
@@ -204,23 +206,57 @@ ON CONFLICT(root_id, relpath) DO UPDATE SET
 # the patient of such a file was NULL, and it may have been one that could not be
 # opened just then: those are read once more.
 _NOT_DICOM = (None, None, None, None, '')
+# For one in a collection of de-identified copies that is not such a copy: it is noted
+# that there is one, and nothing of whose it is.
+_NOT_A_COPY = (None, None, None, None, 'not a copy')
+
+# Up to v4.9.6 every image in a collection of de-identified copies was listed as one, also
+# when another collection was in that folder by then.  Their names went into lists, and they
+# out of the program, as if they were de-identified.  So a row there counts only when this
+# version has seen that it is of such a copy (hv_anonymize.is_a_copy): one of its texts
+# begins with this then, the patient of a file, the referring physician of a study and the
+# body part of a series.  (No earlier version writes that, and each writes the whole row.
+# To JSON it is nothing, and the other two are not shown anywhere.)
+# A study is listed when all its rows count: its files alone do not say whose the name of
+# the study is, which any file with its UID may have brought in, and with some of them left
+# out it would leave the program as if it were whole.  The others are not listed, not even
+# where nothing can be read or written: the drive may be away.  The next scan reads them.
+_SEEN = ' '
+_IN_COPIES = "IN (SELECT id FROM root WHERE kind='anonymized')"
+_COUNTS = f"(f.root_id NOT {_IN_COPIES} OR f.patient LIKE '{_SEEN}%')"
+_NOT_SEEN = f"(substr(f.patient, 1, 1) IS NOT '{_SEEN}' OR substr(se.body_part, 1, 1) IS NOT '{_SEEN}')"
+_NAME_SEEN = "EXISTS (SELECT 1 FROM study WHERE study_uid = {} AND referring LIKE '%s%%')" % _SEEN
+# For a row of study_root.  (An earlier version may have written that, with others in `patients`.)
+_IS_LISTED = (f"(root_id NOT {_IN_COPIES} OR patients LIKE '{_SEEN}%' AND instr(patients, char(10) || '[') = 0 "
+              f"AND {_NAME_SEEN.format('study_root.study_uid')} "
+              "AND NOT EXISTS (SELECT 1 FROM series se CROSS JOIN file f ON f.series_id = se.id "
+              f"WHERE se.study_uid = study_root.study_uid AND f.root_id = study_root.root_id AND {_NOT_SEEN}))")
+# The studies in a folder that are not listed for one of their rows.
+_TO_READ = ("SELECT se.study_uid FROM file f JOIN series se ON se.id = f.series_id WHERE f.root_id=?1 "
+            f"AND ({_NOT_SEEN} OR NOT {_NAME_SEEN.format('se.study_uid')})")
 
 
-def _index_rows(root_id, rel, size, mtime_ns, r, now):
+def _index_rows(root_id, rel, size, mtime_ns, r, now, is_copy=False):
     """-> what _UPSERT_STUDY, _UPSERT_SERIES and _UPSERT_FILE take for a record
-    of read_index_record."""
+    of read_index_record.  is_copy: of a file in a collection of de-identified copies.
+    (The other two rows are those of every folder with that study.)"""
+    seen = _SEEN * r['is_a_copy']
     return ((r['study_uid'], r['patient_name'], r['patient_id'], r['birth_date'], r['sex'], r['age'],
              r['study_date'], r['study_time'], r['description'], r['accession'],
-             r['institution'], r['referring'], now),
-            (r['study_uid'], r['series_uid'], r['series_number'], r['series_desc'], r['modality'], r['body_part']),
+             r['institution'], seen + r['referring'], now),
+            (r['study_uid'], r['series_uid'], r['series_number'], r['series_desc'], r['modality'],
+             seen + r['body_part']),
             (root_id, rel, size, mtime_ns, r['sop_uid'], r['study_uid'], r['series_uid'], r['instance_number'],
-             json.dumps([r['patient_id'], r['patient_name'], r['birth_date']], ensure_ascii=False)))
+             _SEEN * is_copy + json.dumps([r['patient_id'], r['patient_name'], r['birth_date']], ensure_ascii=False)))
 
 
 # For (study UID, folder id).  CROSS JOIN makes SQLite begin with the study: left
 # to itself it goes through every file of the folder, for each study again.
-_FILES_OF_STUDY = ("FROM series se CROSS JOIN file f ON f.series_id = se.id "
-                   "WHERE se.study_uid=? AND f.root_id=?")
+_ROWS_OF_STUDY = ("FROM series se CROSS JOIN file f ON f.series_id = se.id "
+                  f"WHERE se.study_uid=?1 AND f.root_id=?2 AND {_COUNTS}")
+# Of one that is listed there: those to show and to take out of the program.
+_FILES_OF_STUDY = (f"{_ROWS_OF_STUDY} AND (?2 NOT {_IN_COPIES} OR EXISTS (SELECT 1 FROM study_root "
+                   f"WHERE study_uid=?1 AND root_id=?2 AND {_IS_LISTED}))")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -232,7 +268,7 @@ _INDEX_TAGS = [
     'StudyDate', 'StudyTime', 'StudyDescription', 'AccessionNumber',
     'InstitutionName', 'ReferringPhysicianName',
     'Modality', 'SeriesNumber', 'SeriesDescription', 'BodyPartExamined',
-    'InstanceNumber', 'Rows', 'Columns',
+    'InstanceNumber', 'Rows', 'Columns', 'PatientIdentityRemoved', 'DeidentificationMethod',
 ]
 
 
@@ -319,6 +355,7 @@ def index_record(ds):
         'series_desc':     _tag(ds, 'SeriesDescription'),
         'body_part':       _tag(ds, 'BodyPartExamined'),
         'instance_number': _int(_tag(ds, 'InstanceNumber')),
+        'is_a_copy':       hva.is_a_copy(ds),
     }
 
 
@@ -345,7 +382,7 @@ def read_with_stat(path_strs):
 # ─────────────────────────────────────────────────────────────
 #  Folder walk and batched reading
 # ─────────────────────────────────────────────────────────────
-def _walk_candidates(root, is_cancelled, leave_out=(), parts=None, shut=None):
+def _walk_candidates(root, is_cancelled, leave_out=(), parts=None, shut=None, others=None):
     """{relpath: (size, mtime_ns)} of the files under root worth a header read.
 
     Same rules as opening a folder in the viewer (skip dot files and the
@@ -354,32 +391,40 @@ def _walk_candidates(root, is_cancelled, leave_out=(), parts=None, shut=None):
     extension-less file names.  size and mtime come from the directory listing,
     so an unchanged tree costs no per-file system call on Windows.
     leave_out: folders (normcase'd paths) that are indexed on their own.
-    parts: a list that gets the paths of half-written copies.
+    parts: a list that gets the paths of half-written copies.  Only for a collection:
+    links in one, and other collections, are left alone, as what is there is not its own.
+    (Originals behind one would be listed as de-identified copies.)
     shut: a set that gets the relpaths of what could not be looked at ('' = root
     itself): what is in such a folder is not known, which is not the same as
-    nothing."""
-    out = {}
+    nothing.
+    others: a list that gets the relpaths of the other collections in one."""
+    out, others = {}, [] if others is None else others
     stack = [(root, '')]
     while stack:
         if is_cancelled():
             break
         folder, rel = stack.pop()
-        dcm, other = [], []
+        dcm, other, below, unfinished = [], [], [], []
         try:
             with os.scandir(folder) as it:
                 for e in it:
                     name = e.name
                     if name.startswith('.'):
                         if parts is not None and hvc.is_part(name):
-                            parts.append(e.path)
+                            unfinished.append(e.path)
                         continue
                     sub = f"{rel}/{name}" if rel else name
+                    if parts is not None and rel and name.lower() == hvc.MANIFEST:
+                        others.append(rel)
+                        break
                     try:
                         if e.is_dir(follow_symlinks=False):
+                            if parts is not None and hvc.is_link(e.stat(follow_symlinks=False)):
+                                continue                      # (a junction)
                             if not leave_out or os.path.normcase(e.path) not in leave_out:
-                                stack.append((e.path, sub))
+                                below.append((e.path, sub))
                             continue
-                        if not e.is_file():
+                        if not e.is_file(follow_symlinks=parts is None):
                             continue
                         st = e.stat()
                     except OSError:
@@ -389,15 +434,41 @@ def _walk_candidates(root, is_cancelled, leave_out=(), parts=None, shut=None):
                     ext = os.path.splitext(name)[1].lower()
                     if ext == '.dcm':
                         dcm.append((sub, st))
-                    elif ext not in _NON_DICOM_EXTS and name.lower() not in _NON_DICOM_NAMES:
+                    elif _could_be_one(name, ext):
                         other.append((sub, st))
         except OSError:
             if shut is not None:
                 shut.add(rel)
             continue
+        if others[-1:] == [rel]:
+            continue
+        stack += below
+        if parts is not None:
+            parts += unfinished
         for sub, st in (dcm or other):
             out[sub] = (st.st_size, st.st_mtime_ns)
     return out
+
+
+def _could_be_one(name, ext):
+    """Whether a file that is not called .dcm can be an image, by its name."""
+    return (ext not in _NON_DICOM_EXTS and name.lower() not in _NON_DICOM_NAMES
+            and not ext.startswith(hvc.DAMAGED))
+
+
+def _worth_reading(rels):
+    """Those of all files of some folders ('/' in their paths) that _walk_candidates lists."""
+    dcm, other = {}, {}
+    for rel in rels:
+        if rel[0] == '.' or '/.' in rel:
+            continue
+        folder, _slash, name = rel.rpartition('/')
+        ext = os.path.splitext(name)[1].lower()
+        if ext == '.dcm':
+            dcm.setdefault(folder, set()).add(rel)
+        elif _could_be_one(name, ext):
+            other.setdefault(folder, set()).add(rel)
+    return set().union(*({**other, **dcm}).values())
 
 
 def _abs(root, rel):
@@ -477,6 +548,27 @@ class _Gone(ValueError):
     """The folder that was read is not on the list any more: see Library._writing()."""
 
 
+class _NumberTaken(Exception):
+    """Another PC has just given this number to another patient."""
+
+
+class Behind(Exception):
+    """A collection is not as the index has it, because of another PC or Explorer.
+    Nothing in it is moved or taken away before it is scanned again."""
+
+
+def _when_settled(act):
+    """For what reads collection.json, changes it and writes it: once more when
+    another PC has written it in between."""
+    @wraps(act)
+    def again(*args, **kwargs):
+        for _ in range(4):
+            with contextlib.suppress(hvc.ManifestChanged):
+                return act(*args, **kwargs)
+        return act(*args, **kwargs)
+    return again
+
+
 @contextlib.contextmanager
 def _watched(is_cancelled, stop_file, meanwhile):
     """While work goes on that takes the workers minutes: somebody has to tell
@@ -508,6 +600,20 @@ def _synthetic(uid):
     return uid.startswith(('x-', 'x2-'))
 
 
+def _is_copy_of(path, file):
+    """Whether a copy which the index did not know when the copying was planned is of
+    this image (one of copy_plan's): its name only says that it has the same SOP
+    instance UID.  None when that cannot be told, because it cannot be read."""
+    if not file.get('image'):
+        return True
+    rec = read_index_record(path)
+    return (rec['series_uid'], rec['instance_number']) == tuple(file['image']) if rec else None
+
+
+class _NotNow(Exception):
+    """Which study this file is of can only be told when every folder can be looked into."""
+
+
 class _SyntheticIds:
     """Study and series IDs for files that carry none: each folder is one
     study (per patient ID) and one series.
@@ -515,21 +621,32 @@ class _SyntheticIds:
     The ID is a hash of what is in the folder, not of where the folder is, so
     status, memo and tags survive a move.  Files that join a folder later get
     the ID its indexed files have.  In a collection, where the layout is not
-    the original one, collection.json remembers the IDs."""
+    the original one, collection.json remembers the IDs ('series' of a study, by
+    the folder of the series), whose files the program has put there ('patients': the
+    name can be written in several ways, in each series in another), and of each series
+    a few images ('images', with their hv_marks.content_id), by which it is known again.
+    A file that the program has put there is known by its name (_is_ours)."""
 
-    def __init__(self, conn, root_id, root_path, found, is_collection):
+    def __init__(self, conn, root_id, root_path, found, is_collection, is_all):
         self._conn, self._root_id, self._root = conn, root_id, root_path
         self._found = found
+        self._is_all = is_all        # whether `found` is all there is: every folder told
         self._folders = None         # folder -> its files, made when first needed
         self._ids = {}               # (folder, 'study', patient ID) / (folder, 'series', study) -> ID
         self._used = {}              # ID -> folder, for the IDs made in this scan
-        self._listed_ids = None if is_collection else {}    # (study dir, series dir) -> IDs
+        # From collection.json: folder of a series -> {(where it is listed, its IDs):
+        # the images noted of it}
+        self._series = None if is_collection else {}
+        self._patients = {}          # the study of an entry there -> its patients, as copied
+        self._answers = {}           # see _asked
+        self._not_these = set()      # (folder, study): files in it are not of that study
+        self._not_new = set()        # (folder, ID): nor is this one made for them again
         self._checked = set()
         self.renamed = {}            # ID up to v4.3 -> ID now
 
     def fill_in(self, rel, rec):
         folder, _slash, _name = rel.rpartition('/')
-        listed_study, listed_series = self._listed(rel)
+        listed_study, listed_series = self._listed(rel, rec)
         if not rec['study_uid']:
             rec['study_uid'] = listed_study or self._id(
                 folder, 'study', rec['patient_id'])
@@ -541,25 +658,199 @@ class _SyntheticIds:
         if not rec['series_uid']:
             rec['series_uid'] = listed_series or self._id(folder, 'series', rec['study_uid'])
 
-    def _listed(self, rel):
-        if self._listed_ids is None:
+    def _listed(self, rel, rec):
+        """The IDs that collection.json has for the series this file is in, or none:
+        also when the file is not of the patient they were given to."""
+        if self._series is None:
             # Read now, after the folder was listed: a study is entered in
             # collection.json before its first file is there.
-            self._listed_ids = {}
+            self._series = {}
             try:
                 man, _digest = hvc.load_manifest(self._root)
             except (OSError, ValueError):
                 man = None
             for uid, e in (man or {'studies': {}})['studies'].items():
-                series = e.get('series')
-                for sdir, suid in (series.items() if isinstance(series, dict) else ()):
-                    self._listed_ids[(hvc.entry_dir(e), sdir)] = (uid, suid)
-        return self._listed_ids.get(tuple(rel.split('/')[:2]), (None, None))
+                self._patients[uid] = hvc.patients_of(e)
+                for sdir, suid in hvc.series_of(e).items():
+                    self._series.setdefault(sdir, {})[f'{hvc.entry_dir(e)}/{sdir}', (uid, suid)] = \
+                        hvc.images_of(e).get(sdir)
+        who, own = (rec['patient_id'], rec['patient_name'], rec['birth_date']), rel.rpartition('/')[0]
+        for folder in hvc.paths_above(rel):
+            if folder.rpartition('/')[2] in self._series:
+                ids, is_theirs = self._asked(self._look_up, folder)
+                if ids and rec['study_uid'] in ('', ids[0]) and is_theirs(who, rel, rec['sop_uid']):
+                    return ids
+                for path, listed in self._series[folder.rpartition('/')[2]]:
+                    self._not_new.update((own, uid) for uid in listed)      # (_id is asked about `own`)
+                    if path == folder or ids and listed[0] == ids[0]:
+                        self._not_these.add((own, listed[0]))
+        return None, None
+
+    def _asked(self, ask, about):
+        """ask(about), once; _NotNow is an answer as well."""
+        if (ask, about) not in self._answers:
+            try:
+                self._answers[ask, about] = ask(about)
+            except (_NotNow, OSError):
+                self._answers[ask, about] = _NotNow
+        if self._answers[ask, about] is _NotNow:
+            raise _NotNow
+        return self._answers[ask, about]
+
+    # Which study a folder has is not told by its name: another patient's files can have
+    # come to where these were, or be in a folder with the same name.  It is told by the
+    # images that were noted, or that the program has put there, and of the other files in
+    # it by whose they are.  Where that says no, what was entered stays in collection.json
+    # (_may_be_there), and the files are another study.
+    def _look_up(self, folder):
+        """-> (the IDs collection.json has for what is in this folder, what tells whether
+        a file in it is of that study: see _one_of), or (None, None)."""
+        same_name = self._series[folder.rpartition('/')[2]]
+        listed, found = {path for path, _ids in same_name}, []
+        for path, ids in same_name:
+            if path == folder and not found:
+                if is_theirs := self._asked(self._in_its_place, (path, ids)):
+                    found.append((ids, is_theirs))
+        # Or it has moved: the program ended while it did, or it was Explorer, or v4.9.6
+        # has written another place there.
+        for place, images in same_name.items() if folder not in listed else ():
+            if images and not self._asked(self._in_its_place, place) and (
+                    is_theirs := self._all_there(folder, images)):
+                found.append((place[1], is_theirs))
+                for other in self._filled() - listed - {folder}:
+                    if other.rpartition('/')[2] == folder.rpartition('/')[2]:
+                        with contextlib.suppress(_NotNow, OSError):
+                            found += [None] if self._all_there(other, images) else []
+        if len(found) != 1:
+            return None, None
+        # It came piece by piece, and what was there first has got other IDs: one study.
+        if any(is_same and study != found[0][0][0] and _synthetic(study) and found[0][1](*file)
+               for study, file, is_same in self._rows_in(folder)):
+            return None, None
+        return found[0]
+
+    def _in_its_place(self, place):
+        """place: (path, IDs).  Whether those files are still there: None, or _one_of."""
+        path, ids = place
+        if path not in self._filled():
+            return None
+        images = self._series[path.rpartition('/')[2]][place]
+
+        # (Without a name and a number the blank slices of two patients can be the same.)
+        def is_known(patients):
+            return any(any(_known(*who)[:2]) for who in patients)
+        rows = [(who, is_same) for study, (who, *_file), is_same in self._rows_in(path) if study == ids[0]]
+        listed, same = {who for who, _is_same in rows}, [who for who, is_same in rows if is_same]
+        listed.update(self._patients[ids[0]])
+        if same and (not images or is_known(same)):
+            return self._one_of(listed)
+        if not images:               # they were just copied (register_copy); or up to v4.9.6
+            whose = self._asked(self._as_copied, ids[0])
+            return self._one_of({*whose, *listed}) if whose else None
+        same = [rel for rel, what in self._noted(path, images).items()
+                if rel in self._found and hvm.content_id(_abs(self._root, rel)) == what]
+        whose = [self._patient(rel) for rel in same]
+        return self._one_of({*whose, *listed}) if len(same) == len(images) or is_known(whose) else None
+
+    def _as_copied(self, study):
+        """Its patients, if a file that the program has put there is still there, in any series,
+        that is of one of them.  Up to v4.9.6 they were not entered: then it is the patient in
+        the name of the study's folder."""
+        patients, is_told = self._patients[study], True
+        is_theirs = self._one_of(patients)
+        for path in [path for places in self._series.values() for path, ids in places if ids[0] == study]:
+            for rel in self._folders.get(path, ()):
+                try:
+                    rec = self._read(rel)
+                    who = rec and (rec['patient_id'], rec['patient_name'], rec['birth_date'])
+                    if who and self._is_ours(rel, rec['sop_uid']) and (
+                            is_theirs(who, rel, rec['sop_uid']) if patients else
+                            hvc.is_dir_of(path.split('/')[-2], who[1], who[0], study)):
+                        return patients or [who]
+                except _NotNow:
+                    is_told = False
+        if not is_told:
+            raise _NotNow
+        return None
+
+    def _all_there(self, folder, images):
+        """Whether the files that were noted are all in a folder: None, or _one_of."""
+        rels = self._noted(folder, images)
+        if not rels.keys() <= self._found.keys():
+            if not self._is_all:                     # one may be where nothing can be looked at
+                raise _NotNow
+            return None
+        if any(hvm.content_id(_abs(self._root, rel)) != what for rel, what in rels.items()):
+            return None
+        return self._one_of([self._patient(rel) for rel in rels])
+
+    def _one_of(self, patients):
+        """-> what tells whether a file (its patient, its path, its SOP UID) is of one of
+        these patients: with the same number, or none as well, and nothing that says
+        otherwise.  Another name says so only of a file that somebody else has put there:
+        in the study that was copied it can be written in several ways.  Where one series
+        of it says nothing at all, that is no reason to take in somebody who is named."""
+        known = {_known(*who) for who in patients}
+        named = {one for one in known if any(one)} or known
+
+        def is_theirs(who, rel, sop):
+            who, can_be = _known(*who), False
+            for one in named if any(who) else known:
+                if who[0] == one[0]:
+                    born_apart = who[2] and one[2] and who[2] != one[2]
+                    if not _are_two(who, one) and (who[0] or not born_apart):
+                        return True
+                    can_be = can_be or not born_apart or who[1] == one[1]
+            return can_be and self._is_ours(rel, sop)
+        return is_theirs
+
+    def _is_ours(self, rel, sop):
+        """Whether a file has the name that the program gives a copy: by its SOP UID, or
+        by its content (hv_collection.copy_file).  All versions did."""
+        name = rel.rpartition('/')[2]
+        if sop and name == hvc.file_name(sop):
+            return True
+        try:
+            return bool(re.fullmatch(r'[0-9a-f]{20}\.dcm', name)) and name == hvc.name_by_content(_abs(self._root, rel))
+        except OSError:
+            raise _NotNow from None
+
+    @staticmethod
+    def _noted(folder, images):
+        return {f'{folder}/{image}': what for image, what in images.items()}
+
+    def _read(self, rel):
+        rec = read_index_record(_abs(self._root, rel))
+        if rec is UNOPENED:
+            raise _NotNow
+        return rec
+
+    def _patient(self, rel):
+        rec = self._read(rel)
+        return (rec['patient_id'], rec['patient_name'], rec['birth_date']) if rec else ('', '', '')
+
+    def _filled(self):
+        if self._folders is None:
+            self._folders = {}
+            for rel in sorted(self._found):
+                self._folders.setdefault(rel.rpartition('/')[0], []).append(rel)
+        return self._folders.keys()
+
+    def _rows_in(self, folder):
+        """[(study, (patient, path, SOP UID), whether it has not changed since)] of the
+        indexed files in a folder."""
+        return [(study, (tuple(json.loads(who)), rel, sop), self._found.get(rel) == (size, mt))
+                for rel, size, mt, sop, who, study in self._conn.execute(
+            "SELECT f.relpath, f.size, f.mtime_ns, f.sop_uid, f.patient, se.study_uid FROM file f "
+            "JOIN series se ON se.id = f.series_id WHERE f.root_id=? AND f.relpath>? AND f.relpath<? "
+            "AND f.patient IS NOT NULL", (self._root_id, folder + '/', folder + '0'))]     # ('0' follows '/')
 
     def _id(self, folder, what, within):
         key = (folder, what, within)
         if key not in self._ids:
             for series, study, patient_id in self._indexed(folder):
+                if (folder, study) in self._not_these:
+                    continue
                 if study.startswith('x2-'):
                     self._ids.setdefault((folder, 'study', patient_id or ''), study)
                 if series.startswith('x2-'):
@@ -567,6 +858,8 @@ class _SyntheticIds:
         if key not in self._ids:
             sig = self._signature(folder)
             uid = f"x2-{what}-" + hvc._hash(f"{sig}|{within}", 24)
+            if (folder, uid) in self._not_new:           # that of those they do not belong to
+                uid = f"x2-{what}-" + hvc._hash(f"{sig}|{within}|others", 24)
             if self._elsewhere(uid, what, folder):
                 # The same files twice in one registered folder: two studies,
                 # as it was, rather than one with every image double.
@@ -598,10 +891,7 @@ class _SyntheticIds:
         """Number and sizes of the folder's files, and the content of the
         first, the middle and the last one.  Not the first alone: stripped
         data sets start with blank slices that are the same in every case."""
-        if self._folders is None:
-            self._folders = {}
-            for rel in sorted(self._found):
-                self._folders.setdefault(rel.rpartition('/')[0], []).append(rel)
+        self._filled()
         rels = self._folders.get(folder, [])
         sha = hashlib.sha1(repr([self._found[r][0] for r in rels]).encode())
         for k in sorted({0, len(rels) // 2, len(rels) - 1} if rels else ()):
@@ -789,6 +1079,30 @@ def _same_patient(a, b):
     return same_name or same_birth or not (name_a and name_b or born_a and born_b)
 
 
+def _known(pid, name, born):
+    """A patient (ID, name, birth date) without what says nothing: 'anonymous', '000'."""
+    def said(x):
+        x = ' '.join(x.casefold().split())
+        return '' if x in _NOBODY or not x.strip('0') else x
+    return said(pid).lstrip('0'), said(name), born
+
+
+def _are_two(a, b):
+    """Whether two patients, as _known has them, are certainly not one."""
+    (id_a, name_a, born_a), (id_b, name_b, born_b) = a, b
+    if id_a and id_b and id_a != id_b:
+        return True
+    if not (name_a and name_b) or name_a == name_b:
+        return False
+    if not (id_a or id_b):
+        return True
+    if born_a and born_b:
+        return born_a != born_b
+    words = [name.split() for name in (name_a, name_b)]
+    return name_a.isascii() == name_b.isascii() and not set(words[0]) & set(words[1]) and not (
+        ''.join(words[0]) in ''.join(words[1]) or ''.join(words[1]) in ''.join(words[0]))
+
+
 def _people(records, listed):
     """-> [(name, ID)] of the patients whose files a study has besides those of
     the `listed` one, or [] if they may all be one patient's.  records:
@@ -796,34 +1110,16 @@ def _people(records, listed):
 
     A name that is only written in another way is not another patient: that is
     common in hospitals, and nobody would look at the mark any more."""
-    def known(x):
-        x = ' '.join(x.casefold().split())
-        return '' if x in _NOBODY or not x.strip('0') else x
-
-    def another(a, b):
-        (id_a, name_a, born_a), (id_b, name_b, born_b) = a, b
-        if id_a and id_b and id_a != id_b:
-            return True
-        if not (name_a and name_b) or name_a == name_b:
-            return False
-        if not (id_a or id_b):
-            return True
-        if born_a and born_b:
-            return born_a != born_b
-        words = [name.split() for name in (name_a, name_b)]
-        return name_a.isascii() == name_b.isascii() and not set(words[0]) & set(words[1]) and not (
-            ''.join(words[0]) in ''.join(words[1]) or ''.join(words[1]) in ''.join(words[0]))
-
-    found, first = [], (known(listed[1]).lstrip('0'), known(listed[0]), '')
+    found, first = [], _known(listed[1], listed[0], '')
     for pid, name, born in sorted(map(json.loads, records), key=lambda r: (-sum(map(bool, r)), r)):
-        who = known(pid).lstrip('0'), known(name), born
+        who = _known(pid, name, born)
         if (name, pid) == listed and not first[2]:
             first = who
-        if all(another(who, other) for other, _shown in found):
+        if all(_are_two(who, other) for other, _shown in found):
             found.append((who, (name, pid)))
     if len(found) < 2:
         return []
-    others = [shown for who, shown in found if another(who, first)]
+    others = [shown for who, shown in found if _are_two(who, first)]
     return others or [shown for _who, shown in found]          # nothing is known of the one listed
 
 
@@ -857,6 +1153,7 @@ class Library:
         self._local = threading.local()
         self._online = {}                 # root id -> bool, as last seen
         self._manifest_lock = threading.RLock()     # one writer of collection.json at a time
+        self._written = {}                # (root id, digest of a collection.json) -> that of what we made of it
         self.marks_in = 0                 # goes up when annotations came in from elsewhere
         self._home = os.path.dirname(_norm_path(self.db_path))
         folder = os.path.dirname(self.db_path)
@@ -1014,8 +1311,8 @@ class Library:
     # ── roots ─────────────────────────────────────────────────
     def roots(self):
         conn = self._conn()
-        n_studies = dict(conn.execute(
-            "SELECT root_id, COUNT(*) FROM study_root GROUP BY root_id"))
+        n_studies = {rid: (n, listed) for rid, n, listed in conn.execute(
+            f"SELECT root_id, COUNT(*), SUM({_IS_LISTED}) FROM study_root GROUP BY root_id")}
         out = []
         for rid, kind, path, name, ctype, purpose, last_scan, n_files in conn.execute(
                 "SELECT id, kind, path, name, ctype, purpose, last_scan, n_files FROM root "
@@ -1023,7 +1320,8 @@ class Library:
             out.append({'id': rid, 'kind': kind, 'path': path, 'name': name,
                         'ctype': ctype, 'purpose': purpose or 'general',
                         'last_scan': last_scan, 'n_files': n_files,
-                        'n_studies': n_studies.get(rid, 0),
+                        'n_studies': (counted := n_studies.get(rid, (0, 0)))[1],
+                        'n_waiting': counted[0] - counted[1],        # see waits_to_be_read
                         'online': self._online.get(rid, True)})
         return out
 
@@ -1063,15 +1361,19 @@ class Library:
                 "SELECT 1 + CAST(value AS INTEGER), ?, ?, ?, ?, ?, ? FROM meta WHERE key='last_root'",
                 (kind, path, name, ctype, time.time(), _rel_to(path, self._home))).lastrowid
             self._note_roots(conn)
+            made = {}
             for rid, rpath in inner:
                 prefix = os.path.relpath(rpath, path).replace(os.sep, '/')
+                made.update({f'{prefix}/{p}': name for p, name in self.folders(rid).items()})
                 conn.execute("UPDATE OR REPLACE file SET root_id=?, relpath=? || '/' || relpath "
                              "WHERE root_id=?", (new_id, prefix, rid))
                 conn.execute("DELETE FROM study_root WHERE root_id=?", (rid,))
                 conn.execute("DELETE FROM root WHERE id=?", (rid,))
-                conn.execute("DELETE FROM meta WHERE key=?", (f"counted:{rid}",))
+                conn.executemany("DELETE FROM meta WHERE key=?", [(f"counted:{rid}",), (f"folders:{rid}",)])
                 self._online.pop(rid, None)
             if inner:
+                if made:
+                    self._put_folders(new_id, made)
                 self._summarise_root(conn, new_id)
         return new_id, ('merged' if inner else 'added'), len(inner)
 
@@ -1093,7 +1395,8 @@ class Library:
             conn.execute("DELETE FROM study_fields WHERE root_id=?", (root_id,))
             conn.execute("DELETE FROM root WHERE id=?", (root_id,))
             conn.executemany("DELETE FROM meta WHERE key=?", [
-                (f"{what}:{root_id}",) for what in ('manifest', 'entries', 'parts', 'marks', 'counted')])
+                (f"{what}:{root_id}",) for what in (
+                    'manifest', 'scanned', 'whole', 'entries', 'parts', 'marks', 'counted', 'folders', 'copies')])
             self._prune(conn)
         self._online.pop(root_id, None)
         self._shrink()
@@ -1103,15 +1406,17 @@ class Library:
         drive, so call it from a background thread."""
         rows = self._conn().execute("SELECT id, path FROM root").fetchall()
         for rid, path in rows:
-            self._online[rid] = os.path.isdir(path)
+            self._online[rid] = os.path.isdir(path) and not self.why_away(rid)
 
     def root_online(self, root_id):
         return self._online.get(root_id, True)
 
     def check_root(self, root_id):
-        """Look at one folder now -> whether it is reachable."""
+        """Look at one folder now -> whether it is reachable, and a collection still the
+        one it was.  With another one in its place it counts as one that is away, and
+        as long as nothing tells which one it is."""
         path = self.root_path(root_id)
-        online = bool(path) and os.path.isdir(path)
+        online = bool(path) and os.path.isdir(path) and not self.why_away(root_id)
         self._online[root_id] = online
         return online
 
@@ -1143,12 +1448,16 @@ class Library:
         list changed.  Returns a dict of counts.
 
         A file that could not be opened ('unopened' counts them) stays as it is
-        in the index, or out of it, and the next scan tries again.
+        in the index, or out of it, and the next scan tries again.  One in a
+        collection of de-identified copies that is not such a copy ('foreign')
+        is not listed.  Nor is a study there with one that has to be read again
+        ('waiting' counts these).
 
         One that was stopped may end late, on a slow drive, when the folder has
         been taken off the list: 'missing', as if it had never been there."""
         res = {'root_id': root_id, 'missing': False, 'offline': False, 'cancelled': False,
-               'files': 0, 'read': 0, 'added': 0, 'removed': 0, 'unopened': 0, 'seconds': 0.0,
+               'files': 0, 'read': 0, 'added': 0, 'removed': 0, 'unopened': 0, 'foreign': 0, 'waiting': 0,
+               'seconds': 0.0,
                'pool_error': None}
         try:
             self._scan(root_id, res, progress, cancel, get_executor, discard_executor)
@@ -1162,12 +1471,12 @@ class Library:
         if root is None:
             raise _Gone
         root_path = root[0]
-        is_collection = conn.execute(
-            "SELECT 1 FROM root WHERE id=? AND kind<>'folder'", (root_id,)).fetchone() is not None
-        online = os.path.isdir(root_path)
-        self._online[root_id] = online
+        kind = self._kind(root_id)
+        is_collection, is_anonymous = kind != 'folder', kind == 'anonymized'
+        online = self.check_root(root_id)
         if not online:
-            # Unplugged drive: keep the rows, the list shows them as offline.
+            # Unplugged drive: keep the rows, the list shows them as offline.  Also with
+            # another collection there: its images are not to be listed as this one's.
             res['offline'] = True
             return
 
@@ -1175,6 +1484,7 @@ class Library:
         if progress:
             progress(0, 0, False)
         parts = [] if is_collection else None        # nothing is ever deleted in a folder
+        manifest = self._manifest_now(root_id) if is_collection else None
         shut = set()
         found = _walk_candidates(root_path, is_cancelled, {
             os.path.normcase(p) for (p,) in conn.execute(
@@ -1193,10 +1503,16 @@ class Library:
                 rel = rel.rpartition('/')[0]
             return rel in shut
 
-        # (-2: noted as not DICOM up to v4.9.2, see _NOT_DICOM)
+        # -2: noted as not DICOM up to v4.9.2, see _NOT_DICOM.
+        # -1: of a study that is not listed for one of its rows, see _SEEN.  All its files:
+        # any of them that can be read brings the name of the study back.
         known = {rel: (size, mt) for rel, size, mt in conn.execute(
             "SELECT relpath, size, CASE WHEN series_id IS NULL AND patient IS NULL THEN -2 ELSE mtime_ns END "
             "FROM file WHERE root_id=?", (root_id,))}
+        if is_anonymous:
+            known.update((rel, (size, -1)) for rel, size in conn.execute(
+                "SELECT f.relpath, f.size FROM file f JOIN series se ON se.id = f.series_id "
+                f"WHERE f.root_id=?1 AND se.study_uid IN ({_TO_READ})", (root_id,)).fetchall())
         gone = [(root_id, rel) for rel in known if rel not in found and not is_shut(rel)]
         # Files indexed up to v4.3 with an ID made from the folder's path are
         # read once more, for one that survives a move.
@@ -1204,14 +1520,19 @@ class Library:
             "SELECT f.relpath, se.study_uid FROM file f "
             "JOIN series se ON se.id = f.series_id WHERE f.root_id=? "
             "AND (se.series_uid LIKE 'x-series-%' OR se.study_uid LIKE 'x-study-%')", (root_id,)))
-        todo = sorted(rel for rel, sig in found.items()
-                      if known.get(rel) != sig or rel in old_ids)
-        synthetic = _SyntheticIds(conn, root_id, root_path, found, is_collection)
+        todo = sorted(rel for rel, sig in found.items() if known.get(rel) != sig or rel in old_ids)
+        synthetic = _SyntheticIds(conn, root_id, root_path, found, is_collection, not shut)
         res['files'], res['removed'] = len(found), len(gone)
-        res['unopened'] = sum(rel not in found for rel in known) - len(gone)
+        res['unopened'] = max(sum(rel not in found for rel in known) - len(gone), len(shut))
 
-        if gone:
+        def is_whole(yes):
+            """Whether the index has all there is in a collection."""
+            if is_collection:
+                conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+                             (f"whole:{root_id}", '1' if yes else ''))
+        if gone or todo and is_collection:
             with self._writing(root_id, root):
+                is_whole(False)
                 conn.executemany("DELETE FROM file WHERE root_id=? AND relpath=?", gone)
 
         total = len(todo)
@@ -1219,6 +1540,7 @@ class Library:
         now = time.time()
         first = {}                      # UID, or (study UID, series UID) -> its row, from its first file
         studies, series, files = {}, {}, []             # not written yet
+        was_listed = False              # one that is not a copy, up to now
 
         def write():
             # With all their studies and series, also those written before: the
@@ -1245,11 +1567,19 @@ class Library:
                 if r is None:
                     files.append((root_id, rel, size, mt, *_NOT_DICOM))
                     continue
+                if is_anonymous and not r['is_a_copy']:
+                    files.append((root_id, rel, size, mt, *_NOT_A_COPY))
+                    was_listed = was_listed or known.get(rel, (0, 0))[1] == -1
+                    continue
                 if not (r['study_uid'] and r['series_uid']):
-                    synthetic.fill_in(rel, r)
+                    try:
+                        synthetic.fill_in(rel, r)
+                    except _NotNow:
+                        res['unopened'] += 1
+                        continue
                 if rel in old_ids and old_ids[rel] != r['study_uid']:
                     synthetic.renamed[old_ids[rel]] = r['study_uid']
-                study, one, file = _index_rows(root_id, rel, size, mt, r, now)
+                study, one, file = _index_rows(root_id, rel, size, mt, r, now, is_anonymous)
                 studies[study[0]] = first.setdefault(study[0], study)
                 series[one[:2]] = first.setdefault(one[:2], one)
                 files.append(file)
@@ -1275,18 +1605,36 @@ class Library:
         self._recount(root_id, root)
         with self._writing(root_id, root):
             self._prune(conn)
+            if was_listed:
+                self._to_shrink(conn)
             if not res['cancelled']:
                 conn.execute("UPDATE root SET last_scan=? WHERE id=?", (time.time(), root_id))
+                is_whole(not res['unopened'])
+        res['foreign'] = conn.execute("SELECT COUNT(*) FROM file WHERE root_id=? AND series_id IS NULL AND patient=?",
+                                      (root_id, _NOT_A_COPY[-1])).fetchone()[0] if is_anonymous else 0
+        res['waiting'] = conn.execute(
+            f"SELECT COUNT(*) FROM study_root WHERE root_id=? AND NOT {_IS_LISTED}", (root_id,)).fetchone()[0]
         if is_collection and not res['cancelled']:
-            self.sync_collection(root_id)
+            self.sync_collection(root_id, manifest, self._images_to_note(root_id))
+        elif not is_collection and (made := self.folders(root_id)):
+            there = {p: name for p, name in made.items() if os.path.isdir(_abs(root_path, p))}
+            with self._writing(root_id, root):
+                self._put_folders(root_id, there)
         res['seconds'] = time.monotonic() - t0
+
+    def waits_to_be_read(self, root_id):
+        """Whether there are studies in this collection of de-identified copies that are
+        not listed before they are read again, as an earlier version has indexed some of
+        it: see _SEEN."""
+        return self._kind(root_id) == 'anonymized' and any(self._conn().execute(sql, (root_id,)).fetchone() for sql in (
+            f"SELECT 1 FROM study_root WHERE root_id=? AND NOT {_IS_LISTED} LIMIT 1", f"{_TO_READ} LIMIT 1"))
 
     def unread(self, study_uids, root_id=None, whole=False):
         """{folder id: [paths in it]} of the files that have to be read again
         before these studies are shown, copied or taken away: where an index up
         to v4.9.0 may have mixed up two patients (see _shared_series), theirs
-        and all others of a series with the same UID.  Also those of their
-        de-identified copies.  Of one folder, or of all that can be reached.
+        and all others of a series with the same UID.  Not their de-identified
+        copies: see _SEEN.  Of one folder, or of all that can be reached.
         whole: also every other such file of the folders these studies are in.
         A series that one of them lacks may be listed under another patient,
         and nothing here tells which."""
@@ -1294,8 +1642,7 @@ class Library:
         if not conn.execute("SELECT 1 FROM file WHERE mtime_ns IS NULL AND series_id>0 LIMIT 1").fetchone():
             return out
         uids = {uid for study in study_uids for (uid,) in conn.execute(
-            "SELECT series_uid FROM series WHERE study_uid=?1 OR study_uid IN "
-            "(SELECT new_uid FROM anon_study WHERE study_uid=?1)", (study,))}
+            "SELECT series_uid FROM series WHERE study_uid=?", (study,))}
         for sid, uid in conn.execute("SELECT id, series_uid FROM series").fetchall():
             for rid, rel in conn.execute("SELECT root_id, relpath FROM file WHERE series_id=? "
                                          "AND mtime_ns IS NULL", (sid,)) if uid in uids else ():
@@ -1307,7 +1654,8 @@ class Library:
             if root_id in (None, rid):
                 out.setdefault(rid, set()).update(rel for (rel,) in conn.execute(
                     "SELECT relpath FROM file WHERE root_id=? AND mtime_ns IS NULL AND series_id>0", (rid,)))
-        return {rid: sorted(rels) for rid, rels in out.items() if rels and self.check_root(rid)}
+        return {rid: sorted(rels) for rid, rels in out.items()
+                if rels and self._kind(rid) != 'anonymized' and self.check_root(rid)}
 
     def read_again(self, files, get_executor=None, discard_executor=None, is_cancelled=lambda: False,
                    progress=lambda n: None):
@@ -1370,9 +1718,10 @@ class Library:
         """-> the rows of study_root for a folder, as its files say."""
         def patients(uid, lo, hi):
             return (lo or '') if lo == hi else '\n'.join(who for (who,) in conn.execute(
-                f"SELECT DISTINCT f.patient {_FILES_OF_STUDY} AND f.patient IS NOT NULL", (uid, root_id)))
+                f"SELECT DISTINCT f.patient {_ROWS_OF_STUDY} AND f.patient IS NOT NULL", (uid, root_id)))
+        whose = f"CASE WHEN {_COUNTS} THEN f.patient END"
         rows = conn.execute(
-            "SELECT se.study_uid, COUNT(*), MIN(f.relpath), MAX(f.relpath), MIN(f.patient), MAX(f.patient) "
+            f"SELECT se.study_uid, COUNT(*), MIN(f.relpath), MAX(f.relpath), MIN({whose}), MAX({whose}) "
             "FROM file f JOIN series se ON se.id = f.series_id "
             "WHERE f.root_id=? GROUP BY se.study_uid", (root_id,)).fetchall()
         return [(uid, root_id, n, _common_dir(lo, hi), patients(uid, *who)) for uid, n, lo, hi, *who in rows]
@@ -1410,7 +1759,7 @@ class Library:
         for rid, uid, data in conn.execute("SELECT root_id, study_uid, data FROM study_fields"):
             fields.setdefault(uid, {})[rid] = json.loads(data)
         for uid, rid, n, sub, who in conn.execute(
-                "SELECT study_uid, root_id, n_files, subdir, patients FROM study_root"):
+                f"SELECT study_uid, root_id, n_files, subdir, patients FROM study_root WHERE {_IS_LISTED}"):
             locations.setdefault(uid, []).append((rid, n))
             subdirs.setdefault(uid, {})[rid] = sub or ''
             if who:
@@ -1683,7 +2032,7 @@ class Library:
         files = self._conn().execute(
             "SELECT f.sop_uid, se.id, f.instance_number, se.number, se.description, se.modality, "
             "       f.root_id, f.relpath FROM series se CROSS JOIN file f ON f.series_id = se.id "
-            "WHERE se.study_uid=?", (study_uid,)).fetchall() if marks else []
+            f"WHERE se.study_uid=? AND {_COUNTS}", (study_uid,)).fetchall() if marks else []
         shared = hvm.shared_uids(row[:3] for row in files)
         where, others = {}, []
         for sop, _series, image, number, desc, modality, *at in files:
@@ -1714,6 +2063,8 @@ class Library:
         write-protected.  The file of a study that is not in the collection (any
         more) stays as it is: nothing there is deleted but by the user."""
         conn, folder = self._conn(), root[0]
+        if hvc.leads_out(folder, hvm.FOLDER):
+            return
         known = json.loads(self.setting(f"marks:{root_id}", '{}'))
         place = os.path.join(folder, hvm.FOLDER)
 
@@ -1760,7 +2111,7 @@ class Library:
                 to_write.append((name, uid, mine))
         try:
             for path in damaged:
-                os.replace(path, f"{path}.damaged-{time.strftime('%Y%m%d-%H%M%S')}")
+                os.replace(path, f"{path}{hvc.DAMAGED}{time.strftime('%Y%m%d-%H%M%S')}")
             while to_write:
                 name, uid, mine = to_write[0]
                 hvm.save(folder, uid, mine)
@@ -1810,9 +2161,10 @@ class Library:
             for rid, root, _kind in roots:
                 if os.path.normcase(root) == os.path.normcase(path):
                     return ('root', rid)
-            for rid, root, kind in roots:
-                if kind == 'folder' and _is_inside(path, root):
-                    return ('dir', rid, os.path.relpath(path, root).replace(os.sep, '/'))
+            for rid, root, kind in sorted(roots, key=lambda r: -len(r[1])):      # a collection can be in a
+                if _is_inside(path, root):                                       # folder: the inner one first
+                    rel = os.path.relpath(path, root).replace(os.sep, '/')
+                    return ('dir', rid, rel) if kind == 'folder' or rel in self.folders(rid) else None
             return None
         return [{'name': f['name'], 'view': view(f), 'text': str(f.get('text') or ''),
                  'days': f['days'] if isinstance(f.get('days'), int) else None,
@@ -1886,6 +2238,8 @@ class Library:
         self.set_purpose(rid, purpose)
         self._online[rid] = True
         self.set_setting(f"manifest:{rid}", digest)
+        self.set_setting(f"scanned:{rid}", digest)
+        self.set_setting(f"whole:{rid}", '1')
         return rid
 
     def create_anonymous(self, name, home, prefix, dates=hva.SHIFT, purpose='general'):
@@ -1943,15 +2297,326 @@ class Library:
             raise ValueError("not a collection")
         return row[0]
 
-    def copy_plan(self, root_id, study_uid, source_id, fields_from=None):
+    # ── folders in them, and sub-collections ──────────────────
+    def folders(self, root_id):
+        """{path: name} of the sub-collections of a collection; of a registered
+        folder, the folders that were made in it here, in which there may be
+        nothing to index yet.  Paths are relative to it, with '/'."""
+        try:
+            return dict(json.loads(self.setting(f"folders:{root_id}", '{}')))
+        except (ValueError, TypeError):
+            return {}
+
+    def _put_folders(self, root_id, folders):
+        self._conn().execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", (
+            f"folders:{root_id}", json.dumps(folders, ensure_ascii=False)))
+
+    def make_folder(self, root_id, above, name):
+        """Make an empty folder in a registered one, in its folder `above` ('' = in
+        itself) -> its path.  ValueError for a name that no folder can have,
+        FileExistsError, OSError."""
+        name = str(name).strip()
+        if not hvc.can_be_a_folder(name) or above and not hvc.is_inner(above):
+            raise ValueError("name")
+        root, path = self._root_now(root_id), f'{above}/{name}' if above else name
+        os.mkdir(_abs(root[0], path))
+        with self._writing(root_id, root):
+            self._put_folders(root_id, {**self.folders(root_id), path: name})
+        return path
+
+    def make_sub(self, root_id, above, name):
+        """Make a sub-collection, in the one at `above` ('' = in the collection itself)
+        -> its path.  FileExistsError when there is one of that name, ValueError
+        ('name', 'deep') when it cannot be, OSError."""
+        name, dir_name = str(name).strip(), hvc.sub_dir_name(name)
+        if not dir_name:
+            raise ValueError("name")
+        folder, root = self._collection_path(root_id), self._root_now(root_id)
+
+        def make(folders):
+            if above and above not in folders:
+                raise FileNotFoundError(errno.ENOENT, "folder is gone")
+            if above:
+                hvc.keep_in(folder, above)
+            beside = [p for p in folders if p.rpartition('/')[0] == above]
+            if any(folders[p].casefold() == name.casefold() for p in beside):
+                raise FileExistsError(errno.EEXIST, "folder exists")
+            if made:                             # (another PC wrote collection.json just then)
+                return {**folders, made[0]: name}
+            for n in itertools.count(1):         # two names can come to the same folder: 4/5 and 4:5
+                path = '/'.join(x for x in (above, dir_name if n == 1 else f'{dir_name}_{n}') if x)
+                if path not in folders and not os.path.lexists(_abs(folder, path)):
+                    break
+            if path.count('/') >= hvc.SUB_DEPTH or not hvc.sub_fits(folder, path):
+                raise ValueError("deep")
+            os.makedirs(_abs(folder, path))
+            made.append(path)
+            return {**folders, path: name}
+        made = []
+        try:
+            self._change_folders(root_id, root, make)
+        except OSError:
+            for path in made:                   # nothing knows of it
+                with contextlib.suppress(OSError):
+                    os.rmdir(_abs(folder, path))
+            raise
+        return made[0]
+
+    def rename_sub(self, root_id, path, name):
+        """Change the name that a sub-collection is shown with.  Its folder keeps its
+        own, as that of a collection does.  Raises as make_sub."""
+        name = str(name).strip()
+        if not name:
+            raise ValueError("name")
+
+        def rename(folders):
+            if path not in folders:
+                raise FileNotFoundError(errno.ENOENT, "folder is gone")
+            if any(p != path and p.rpartition('/')[0] == path.rpartition('/')[0]
+                   and other.casefold() == name.casefold() for p, other in folders.items()):
+                raise FileExistsError(errno.EEXIST, "folder exists")
+            return {**folders, path: name}
+        self._change_folders(root_id, self._root_now(root_id), rename)
+
+    def drop_sub(self, root_id, path):
+        """Take a sub-collection, and those in it, off the collection -> whether it was:
+        not while there is a study in it.  Raises Behind when that is not known.
+        Of the folders only theirs go, and only as far as they are empty."""
+        if not self.is_current(root_id) or self.studies_in(root_id, path, waiting=True):
+            raise Behind
+        mine = [p for p in self.folders(root_id) if p == path or p.startswith(path + '/')]
+        if not mine or self.studies_in(root_id, path):
+            return False
+        folder = self._collection_path(root_id)
+        self._change_folders(root_id, self._root_now(root_id), lambda folders: {
+            p: name for p, name in folders.items() if p not in mine})
+        for p in sorted(mine, key=len, reverse=True):
+            with contextlib.suppress(OSError):
+                if not hvc.leads_out(folder, p):
+                    os.rmdir(_abs(folder, p))
+        return True
+
+    def is_current(self, root_id):
+        """Whether nobody else has written collection.json since the last scan.  If
+        not, a study may be somewhere else by now, with a new memo, or there is
+        one more, and the index does not know."""
+        with self._manifest_lock:
+            return self._same_but_for_us(
+                root_id, self.setting(f"scanned:{root_id}", None), self._manifest_now(root_id))
+
+    def why_away(self, root_id):
+        """Why nothing is to be done with what is in the folder of a collection: 'other'
+        when that is one of another kind by now, 'unsure' when nothing tells whether it
+        is (collection.json cannot be read just now).  '' when it is the one that was
+        listed, and for a registered folder."""
+        try:
+            self._manifest(root_id)
+        except hvc.OtherCollection:
+            return 'other'
+        except OSError:
+            return 'unsure'
+        except ValueError:          # damaged, but the images are those of the index
+            pass
+        return ''
+
+    def _kind(self, root_id):
+        row = self._conn().execute("SELECT kind FROM root WHERE id=?", (root_id,)).fetchone()
+        return row[0] if row else 'folder'
+
+    def _manifest(self, root_id):
+        """hv_collection.load_manifest.  Raises OtherCollection when it is not of the
+        kind, or not with the numbers, that this library knows: what goes in there by
+        the rules of the one that was listed could be a patient's name.  One that is
+        damaged, or missing, is only made anew where the copies are that are in the index;
+        OSError when that cannot be told, as when it cannot be read."""
+        folder, damaged = self._collection_path(root_id), None
+        try:
+            man, digest = hvc.load_manifest(folder)
+            ctype = '' if man is None else str(man.get('type') or 'general')
+        except hvc.DamagedManifest as exc:
+            damaged, ctype = exc, exc.ctype
+        row = self._conn().execute("SELECT ctype FROM root WHERE id=?", (root_id,)).fetchone()
+        if row and (ctype != (row[0] or 'general') if ctype else not self._is_known(root_id, folder)):
+            raise hvc.OtherCollection(errno.EPERM, "another collection is in this folder now")
+        if damaged:
+            raise damaged
+        return man, digest
+
+    def _is_known(self, root_id, folder):
+        """Whether this is the collection that the index knows, asked when no collection.json
+        says which one it is: files that it has are there, or no image at all is.  OSError
+        when not all of it can be looked at.
+
+        Among them there may be some that the index has not seen: the program, or the PC,
+        stopped while they were copied in.  Or it is another collection, and a few of our
+        files were put back into it: then those are not what ours has."""
+        conn, shut, others = self._conn(), set(), []
+        found = _walk_candidates(folder, lambda: False, parts=[], shut=shut, others=others)
+        if shut:
+            raise OSError(errno.EACCES, "a folder cannot be looked into")
+        known = dict(conn.execute(
+            "SELECT relpath, size FROM file WHERE root_id=? AND series_id IS NOT NULL", (root_id,)))
+        new = [rel for rel, (size, _mtime) in found.items() if known.get(rel) != size]
+        if len(new) == len(found):
+            return not found and not others
+        ctype = conn.execute("SELECT ctype FROM root WHERE id=?", (root_id,)).fetchone()[0]
+        set_id = hvc.set_of(ctype)
+        given = {uid for (uid,) in conn.execute("SELECT new_uid FROM anon_study WHERE set_id=?", (set_id,))}
+        for rel in {rel.rpartition('/')[0]: rel for rel in new}.values():       # one of each series
+            rec = read_index_record(_abs(folder, rel))
+            if rec is UNOPENED:
+                raise OSError(errno.EACCES, "an image cannot be read")
+            if rec and (rec['is_a_copy'] != bool(set_id) or given and rec['study_uid'] not in given):
+                return False
+        return True
+
+    def _manifest_now(self, root_id):
+        """Digest of collection.json, '' without one, None when it cannot be read."""
+        try:
+            return self._manifest(root_id)[1]
+        except (OSError, ValueError):
+            return None
+
+    def _wrote(self, root_id, was, now):
+        """We have written collection.json: its digest was `was`."""
+        self._written[root_id, was] = now
+        if self.setting(f"scanned:{root_id}") == was:
+            self.set_setting(f"scanned:{root_id}", now)
+
+    def _same_but_for_us(self, root_id, was, now):
+        """Whether collection.json went from digest `was` to `now` by our hands alone."""
+        passed = set()
+        while was != now and was not in passed and (root_id, was) in self._written:
+            passed.add(was)
+            was = self._written[root_id, was]
+        return was is not None and was == now
+
+    def studies_in(self, root_id, path='', waiting=False):
+        """UIDs of the studies in a folder, all or those in the folder `path` of it.
+        waiting: of those that are not listed yet, see waits_to_be_read."""
+        return [uid for uid, sub in self._conn().execute(
+            f"SELECT study_uid, subdir FROM study_root WHERE root_id=? AND {'NOT ' * waiting}{_IS_LISTED}", (root_id,))
+            if not path or sub == path or (sub or '').startswith(path + '/')]
+
+    @_when_settled
+    def _change_folders(self, root_id, root, change):
+        """change({path: name}) -> what it is to be, in collection.json and here."""
+        folder = root[0]
+        with self._manifest_lock:
+            man, digest = self._load_or_replace(folder, root_id)
+            mine = digest == self.setting(f"manifest:{root_id}")
+            folders = change(self._folders_with(root_id, man))
+            hvc.folders_to(man, folders)
+            written = hvc.save_manifest(folder, man, digest)
+            self._wrote(root_id, digest, written)
+            with self._writing(root_id, root):
+                self._put_folders(root_id, folders)
+                if mine:            # else sync_collection still has to take in what others wrote
+                    self._agree(root_id, man, written)
+
+    def _folders_with(self, root_id, man):
+        """The sub-collections here and in collection.json, as merge_user.  Where that
+        has no word about them they were not taken away: another version has made it."""
+        mine = self.folders(root_id)
+        if not isinstance(man.get('folders'), dict):
+            return mine
+        base = json.loads(self.setting(f"entries:{root_id}", '{}')).get('folders')
+        return hvc.merge_folders(base, mine, hvc.folders_of(man))
+
+    @_when_settled
+    def _change_entries(self, root_id, change):
+        """change(studies) in collection.json; written unless that returns False."""
+        folder = self._collection_path(root_id)
+        with self._manifest_lock:
+            man, digest = self._load_or_replace(folder, root_id)
+            mine = digest == self.setting(f"manifest:{root_id}")
+            if change(man['studies']) is False:
+                return
+            written = hvc.save_manifest(folder, man, digest)
+            self._wrote(root_id, digest, written)
+            if mine:            # else sync_collection still has to take in what others wrote
+                self.set_setting(f"manifest:{root_id}", written)
+
+    def _study_dir(self, root_id, study_uid):
+        """The folder of a study in a collection, 'sub/study', from where its files
+        are: <folder>/<series>/<file>.  '' when that is not one folder for all."""
+        conn = self._conn()
+        all_in = conn.execute("SELECT subdir FROM study_root WHERE root_id=? AND study_uid=?",
+                              (root_id, study_uid)).fetchone()
+        one = conn.execute(f"SELECT f.relpath {_ROWS_OF_STUDY} LIMIT 1", (study_uid, root_id)).fetchone()
+        if not all_in or not one or one[0].count('/') < 2:
+            return ''
+        where = one[0].rsplit('/', 2)[0]
+        return where if all_in[0] == where or all_in[0].startswith(where + '/') else ''
+
+    def move_copies(self, root_id, study_uids, into=''):
+        """Put studies of a collection into one of its sub-collections, or ('') directly
+        into the collection -> (UIDs of those moved, UIDs of those that could not be).
+
+        Their folders are renamed, nothing is copied.  One that holds another study as
+        well, or that some program does not let go of, stays.  Raises Behind."""
+        folder, root = self._collection_path(root_id), self._root_now(root_id)
+        conn, moved, stayed = self._conn(), {}, []
+        rename = partial(hvc.when_free, os.rename)
+        if not self.is_current(root_id):
+            raise Behind
+        if into and (into not in self.folders(root_id) or hvc.leads_out(folder, into)):
+            return [], list(study_uids)
+        for uid in study_uids:
+            old = self._study_dir(root_id, uid)
+            if old and old.rpartition('/')[0] == into:
+                continue
+            if not old or hvc.leads_out(folder, old) or self._shared_dir(root_id, uid, old):
+                stayed.append(uid)
+                continue
+            name = old.rpartition('/')[2]
+            new = next(p for p in ('/'.join(x for x in (into, n) if x) for n in itertools.chain(
+                (name,), (f'{name}_{n}' for n in itertools.count(2)))) if not os.path.lexists(_abs(folder, p)))
+            try:
+                os.makedirs(os.path.dirname(_abs(folder, new)), exist_ok=True)
+                rename(_abs(folder, old), _abs(folder, new))
+            except OSError:
+                stayed.append(uid)
+                rename = os.rename              # waited for once: not for each of a hundred
+                continue
+            moved[uid] = new
+            with self._writing(root_id, root):
+                conn.execute("UPDATE OR REPLACE file SET relpath = ? || substr(relpath, ?) WHERE root_id=? "
+                             "AND relpath>? AND relpath<?",
+                             (new, len(old) + 1, root_id, old + '/', old + '0'))      # '0' comes after '/'
+        def enter(studies):
+            for uid, new in moved.items():
+                studies.setdefault(uid, {'added': time.strftime('%Y-%m-%dT%H:%M:%S')})['dir'] = new
+        if moved:
+            self._recount(root_id, root)
+            with contextlib.suppress(OSError):      # they have moved: sync_collection enters it later
+                self._change_entries(root_id, enter)
+        return list(moved), stayed
+
+    def _shared_dir(self, root_id, study_uid, name):
+        """Whether files of another study are in that folder of a collection, or some
+        that are being copied into it, on another PC."""
+        folder = self._collection_path(root_id)
+        if self._conn().execute(
+                "SELECT 1 FROM file f JOIN series se ON se.id = f.series_id WHERE f.root_id=? "
+                "AND f.relpath>? AND f.relpath<? AND se.study_uid<>? LIMIT 1",
+                (root_id, name + '/', name + '0', study_uid)).fetchone():
+            return True
+        return any(hvc.is_part(n) for _d, names in hvc.own_folders(_abs(folder, name)) for n in names)
+
+    def copy_plan(self, root_id, study_uid, source_id, fields_from=None, into=''):
         """What copying a study from the folder `source_id` into a collection
         takes, or None if it has no files there: for hv_collection.copy_studies,
         or for hv_anonymize.anonymize_studies when the collection only takes
         de-identified copies (the plan then has a 'secret').
         fields_from: the collection to take the study's fields from, for
         de-identified copies; see _carry_fields.
+        into: the sub-collection it is meant for.  One that is in the collection
+        already, elsewhere, stays there and gets what it lacks: plan['dir'] tells.
 
         Raises NoLinkingKey when it does but was made in another library."""
+        if into and not hvc.is_sub(into):
+            raise ValueError("into")
         target, source = self._collection_path(root_id), self.root_path(source_id)
         conn = self._conn()
         info = conn.execute("SELECT patient_name, patient_id, study_date FROM study "
@@ -1968,7 +2633,7 @@ class Library:
             (study_uid, source_id)).fetchall()
         uid = study_uid if key is None else hva.new_uid(key['secret'], study_uid)
         have = conn.execute(
-            f"SELECT f.sop_uid, se.series_uid, f.instance_number, f.relpath {_FILES_OF_STUDY} "
+            f"SELECT f.sop_uid, se.series_uid, f.instance_number, f.relpath {_ROWS_OF_STUDY} "
             "AND f.sop_uid IS NOT NULL", (uid, root_id)).fetchall()
         there = {tuple(x[:3]) for x in have}
 
@@ -1988,7 +2653,8 @@ class Library:
                 mine = copied(sop, suid, image)
                 if mine[0] in taken and mine not in there:      # another image, from another folder
                     sop = None
-            file = {'path': _abs(source, rel), 'size': size, 'sop': sop}
+            file = {'path': _abs(source, rel), 'size': size, 'sop': sop,
+                    'image': None if _synthetic(suid) else copied(sop or '', suid, image)[1:]}
             if key is None:
                 file['dir'] = hvc.series_dir_name(number, desc, suid)
                 if _synthetic(suid) or _synthetic(study_uid):
@@ -2000,51 +2666,78 @@ class Library:
             files.append(file)
         if not files:
             return None
-        folder = ''
-        try:
-            man, _digest = hvc.load_manifest(target)
-            folder = hvc.entry_dir((man or {'studies': {}})['studies'].get(uid) or {})
-        except (OSError, ValueError):
-            pass
+        plan = {'study_uid': uid, 'files': files, 'series': series, 'into': into,
+                'have': [(sop, _abs(target, rel)) for sop, *_which, rel in have]}
+        if key is None:
+            plan['name'] = hvc.study_dir_name(*info, study_uid)
+            plan['patients'] = [json.loads(who) for (who,) in conn.execute(
+                f"SELECT DISTINCT f.patient {_FILES_OF_STUDY} AND f.patient IS NOT NULL ORDER BY f.patient",
+                (study_uid, source_id))] if series else []
+        else:              # a new study's folder is named after its number: start_anonymous
+            plan.update(source_uid=study_uid, secret=key['secret'], labels=labels, who=info,
+                        fields=self._fields_to_carry(root_id, study_uid, fields_from))
+        self._place(root_id, [plan])
+        return plan
 
-        def others_in(name):                    # v4.9.0 put two patients in one folder
+    def _place(self, root_id, plans):
+        """Fill in plan['dir'], the folder for a study's copies: where the study is in
+        the collection already, or else in plan['into'].  collection.json knows that
+        before the index does: a copy may just have begun, or another PC moved it."""
+        folder, conn = self._collection_path(root_id), self._conn()
+        try:
+            man = self._manifest(root_id)[0] or {'studies': {}}
+        except (OSError, ValueError):
+            man = {'studies': {}}
+        subs, placed = hvc.folders_of(man), {}
+
+        def others_in(name, uid):               # v4.9.0 put two patients in one folder
             return conn.execute(
                 "SELECT 1 FROM file f JOIN series se ON se.id = f.series_id WHERE f.root_id=? "
                 "AND f.relpath>? AND f.relpath<? AND se.study_uid<>? LIMIT 1",
                 (root_id, name + '/', name + '0', uid)).fetchone()       # '0' comes after '/'
-        plan = {'study_uid': uid, 'files': files, 'series': series,
-                'have': [(sop, _abs(target, rel)) for sop, *_which, rel in have]}
-        if key is None:
-            name = hvc.study_dir_name(*info, study_uid)
-            names = itertools.chain((folder, name), (f'{name}_{n}' for n in itertools.count(2)))
-            plan['dir'] = next(d for d in names if d and not others_in(d))
-        else:              # a new study's folder is named after its number: start_anonymous
-            plan.update(dir=folder, source_uid=study_uid, secret=key['secret'],
-                        labels=labels, who=info,
-                        fields=self._fields_to_carry(root_id, study_uid, fields_from))
-        return plan
+        for plan in plans:
+            uid = plan['study_uid']
+            listed = hvc.entry_dir(man['studies'].get(uid) or {})
+            there = [d for d in ('' if listed in subs else listed,       # (up to v4.9.6 can take one for the study's)
+                                 self._study_dir(root_id, uid)) if d and os.path.isdir(_abs(folder, d))]
+            if uid in placed:                       # from another folder as well
+                there = [placed[uid]]
+            elif 'name' in plan and not (there and _synthetic(uid)):     # (in two folders it would not be known again)
+                name = '/'.join(x for x in (plan['into'], plan['name']) if x)
+                there = (d for d in itertools.chain(there, (name,), (f'{name}_{n}' for n in itertools.count(2)))
+                         if not others_in(d, uid))
+            plan['dir'] = placed[uid] = next(iter(there), '')
 
     def copy_into(self, root_id, plans, is_cancelled=lambda: False, progress=None,
                   get_executor=None, discard_executor=None):
         """Copy studies into a collection as copy_plan laid it out -> the result
         of hv_collection.copy_studies or hv_anonymize.anonymize_studies, the
         latter with that of _carry_fields as 'carried' and 'held_back', and that
-        of _carry_marks as 'marks' and also in 'held_back'."""
+        of _carry_marks as 'marks' and also in 'held_back'.  'elsewhere': how many of
+        the studies were in the collection already, in another part than plan['into'].
+        'error' is 'other' when the folder holds another collection by now."""
         folder, root = self._collection_path(root_id), self._root_now(root_id)
+        anonymous = self._anon_key(root_id) is not None
+        try:
+            self._make_sure(root_id, plans, SimpleNamespace(is_set=is_cancelled), get_executor, discard_executor)
+        except hvc.OtherCollection:
+            return {**hvc.new_result(), 'error': 'other'}
+        except OSError as exc:
+            return {**hvc.new_result(), 'error': hvc.stop_reason(exc)}
+        elsewhere = sum(bool(p['into'] and p['dir']) and p['dir'].rpartition('/')[0] != p['into'] for p in plans)
 
         def run(work, items, stop, long):
             how = dict(size=1, least=1, half=True) if long else dict(size=_ANON_BATCH)
             return _read_in_batches(items, get_executor, discard_executor, stop,
                                     work=work, settle=True, **how)
-        anonymous = self._anon_key(root_id) is not None
         if not anonymous:
             res = hvc.copy_studies(folder, plans, lambda p: self.register_copy(root_id, p),
-                                   is_cancelled, progress)
+                                   is_cancelled, progress, _is_copy_of, is_cut_short)
         else:
             def go(stop_file=''):
                 return hva.anonymize_studies(
                     folder, plans, lambda p: self.start_anonymous(root_id, p),
-                    lambda p: self.undo_anonymous(root_id, p), run, is_cancelled, progress, stop_file)
+                    lambda p: self.undo_anonymous(root_id, p), run, is_cancelled, progress, stop_file, _is_copy_of)
             if any('reviewed' in p for p in plans):              # clips: these take long
                 with tempfile.TemporaryDirectory(prefix='hv-copy-', ignore_cleanup_errors=True) as tmp:
                     stop_file = os.path.join(tmp, 'stop')
@@ -2052,9 +2745,11 @@ class Library:
                         res = go(stop_file)
             else:
                 res = go()
+        res['elsewhere'] = elsewhere
         if self._root_now(root_id) != root:         # erased while the last file took its time
             return res
         if anonymous:
+            plans = [p for p in plans if not p.get('refused')]
             res['carried'], res['held_back'] = self._carry_fields(root_id, folder, plans)
             res['marks'], held = self._carry_marks(root_id, folder, plans)
             res['held_back'] += held
@@ -2063,6 +2758,23 @@ class Library:
             self.set_setting(f"parts:{root_id}", json.dumps(
                 known + [os.path.relpath(p, folder) for p in res['left']]))
         return res
+
+    def _make_sure(self, root_id, plans, cancel, *executors):
+        """Before a job: the plans may have waited, for another one into the same
+        collection too, and meanwhile another PC may have changed it.  OSError when
+        nothing can go in."""
+        with contextlib.suppress(ValueError):         # damaged: register_copy makes a new one
+            self._manifest(root_id)
+        if not self.is_current(root_id) or any(
+                not os.path.exists(path) for p in plans for _sop, path in p['have'][:1]):
+            res = self.scan_root(root_id, None, cancel, *executors)
+            if res['offline'] or res['missing']:
+                raise OSError(errno.ENOENT, "the folder cannot be read")
+        self._place(root_id, plans)
+        subs = self.folders(root_id)
+        if any(p['into'] and p['into'] not in subs and f"{p['dir'] or p['into']}/".startswith(p['into'] + '/')
+               for p in plans):                       # (one that is elsewhere already stays there)
+            raise OSError(errno.ENOENT, "the sub-collection is not there any more")
 
     # ── export of studies ─────────────────────────────────────
     def export_plan(self, study_uid, source_id):
@@ -2090,7 +2802,7 @@ class Library:
                     (_abs(source, rel), size, sop))
         if not series:
             return None
-        return {'study_uid': study_uid, 'source': source_id,
+        return {'study_uid': study_uid, 'source': source_id, 'copies': self._kind(source_id) == 'anonymized',
                 'who': tuple(x or '' for x in info),
                 'subject': (self._fields(conn, source_id, study_uid) or {}).get('subject', ''),
                 'series': list(series.values()),
@@ -2183,11 +2895,13 @@ class Library:
         known = json.loads(self.setting(f"parts:{root_id}", '[]'))
         if self._root_now(root_id) != root:
             raise _Gone
-        for rel in known:
+        # (Not if another folder is in the place of the one that they were in.)
+        ours = [rel for rel in known if not hvc.leads_out(folder, rel.replace(os.sep, '/'))]
+        for rel in ours:
             hvc.drop_leftover(os.path.join(folder, rel), over=True)
         for path in found:
             hvc.drop_leftover(path)
-        left = [rel for rel in known if os.path.exists(os.path.join(folder, rel))]
+        left = [rel for rel in ours if os.path.exists(os.path.join(folder, rel))]
         if left != known:
             with self._writing(root_id, root):
                 self._conn().execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
@@ -2211,44 +2925,106 @@ class Library:
     def start_anonymous(self, root_id, plan):
         """Before a study's first de-identified file: give its patient a number,
         the one they already have in this set if there is one, and make the
-        study's folder.  Fills in plan['code'], ['days'] and ['dir']."""
-        key = self._anon_key(root_id)
-        uid = plan['source_uid']
-        conn = self._conn()
+        study's folder.  Fills in plan['code'], ['days'] and ['dir'].
+
+        -> None, or R_NUMBERED.  That is when the study is in the collection already
+        with a number from another library: this one cannot tell by how many days its
+        dates were moved, and one study must not have two numbers.  The same when this
+        library has another number or date for it than the copies there: it was at work
+        with an older state of the table.  Or when its number is on a study there that
+        this library does not know: whose that is, only the other one can tell, and two
+        people must not have one number."""
+        folder, key, conn = self._collection_path(root_id), self._anon_key(root_id), self._conn()
+        uid, new_uid = plan['source_uid'], plan['study_uid']
+        if plan['dir'] or plan['into']:
+            hvc.keep_in(folder, plan['dir'] or plan['into'])      # before there is a number
+        form = re.compile(re.escape(key['prefix']) + r'-(\d{1,9})(?:_|$)')
+
+        def number(name):
+            m = form.match(name or '')
+            return int(m[1]) if m else 0
+
+        def others(studies, but=()):     # numbers in collection.json: a study's folder is named after its own
+            return [number(hvc.entry_dir(e).rpartition('/')[2]) for u, e in studies.items()
+                    if u != new_uid and u not in but]
+
+        def is_shared(code):             # by another patient, since two libraries were joined
+            found, left = [(pid, pname, birth)], [r[3:6] for r in rows if r[1] == code and r[0] != uid]
+            for one in found:
+                found += [p for p in left if _same_patient(one, p)]
+                left = [p for p in left if not _same_patient(one, p)]
+            return bool(left)
         pname, pid, birth, sdate, desc, acc = (x or '' for x in conn.execute(
             "SELECT patient_name, patient_id, birth_date, study_date, description, accession "
             "FROM study WHERE study_uid=?", (uid,)).fetchone())
-        with conn:
-            rows = conn.execute("SELECT study_uid, code, days, patient_id, patient_name, birth_date "
-                                "FROM anon_study WHERE set_id=?", (key['set_id'],)).fetchall()
-            mine = next((r for r in rows if r[0] == uid), None)
-            known = mine or next((r for r in rows if _same_patient((pid, pname, birth), r[3:])), None)
-            if known:
-                code, days = known[1:3]
-            else:
-                # Numbers in the folder count too: another PC may have added some.
-                used = [r[1] for r in rows] + [c for (c,) in conn.execute(
-                    "SELECT DISTINCT st.patient_id FROM study st JOIN study_root sr "
-                    "ON sr.study_uid = st.study_uid WHERE sr.root_id=?", (root_id,))]
-                numbers = [int(m[1]) for m in (re.fullmatch(
-                    re.escape(key['prefix']) + r'-(\d{1,9})', c or '') for c in used) if m]
-                code = f"{key['prefix']}-{max(numbers, default=0) + 1:03d}"
-                # One to ten years back: no copy is dated in the future.
-                days = (None if key['dates'] == hva.REMOVE else -(366 + secrets.randbelow(3287)))
-            if mine is None:
-                conn.execute(
-                    "INSERT INTO anon_study(set_id, study_uid, new_uid, code, days, patient_id, "
-                    "patient_name, birth_date, study_date, description, accession) "
-                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (key['set_id'], uid, plan['study_uid'], code, days, pid, pname, birth,
-                     sdate, desc, acc))
-        plan.update(code=code, days=days, fresh=mine is None)
-        if not plan['dir']:
-            plan['dir'] = hvc.study_dir_name(
-                code, '', hva.shift_date(sdate, days) if days is not None else '',
-                plan['study_uid'])
-        os.makedirs(os.path.join(self._collection_path(root_id), plan['dir']), exist_ok=True)
-        self.register_copy(root_id, plan)
+        while True:
+            try:
+                studies = (self._manifest(root_id)[0] or {'studies': {}})['studies']
+            except ValueError:
+                studies = {}
+            listed = hvc.entry_dir(studies.get(new_uid) or {})
+            there = listed if listed and os.path.isdir(_abs(folder, listed)) else ''
+            with conn:
+                rows = conn.execute("SELECT study_uid, code, days, patient_id, patient_name, birth_date, new_uid, "
+                                    "study_date FROM anon_study WHERE set_id=?", (key['set_id'],)).fetchall()
+                ours = {r[6] for r in rows}
+                mine = next((r for r in rows if r[0] == uid), None)
+                known = mine or next((r for r in rows if _same_patient((pid, pname, birth), r[3:6])
+                                      and not is_shared(r[1])), None)
+                is_in = there or conn.execute(
+                    "SELECT 1 FROM study_root WHERE root_id=? AND study_uid=?", (root_id, new_uid)).fetchone()
+                if (mine is None or not any(          # (its date may have been put right since)
+                        self._is_copy_with(root_id, new_uid, there, *mine[1:3], d) for d in (mine[7], sdate))
+                        ) if is_in else known and (
+                        number(known[1]) in others(studies, ours) or is_shared(known[1])):
+                    plan['refused'] = True
+                    return hva.R_NUMBERED
+                if known:
+                    code, days = known[1:3]
+                else:
+                    # Numbers in the folder count too: another PC may have added some.
+                    # Those in collection.json are there before the files are.
+                    used = [number(c) for c in [r[1] for r in rows] + [c for (c,) in conn.execute(
+                        "SELECT DISTINCT st.patient_id FROM study st JOIN study_root sr "
+                        "ON sr.study_uid = st.study_uid WHERE sr.root_id=?", (root_id,))]]
+                    code = f"{key['prefix']}-{max(used + others(studies), default=0) + 1:03d}"
+                    # One to ten years back: no copy is dated in the future.
+                    days = (None if key['dates'] == hva.REMOVE else -(366 + secrets.randbelow(3287)))
+                if mine is None:
+                    conn.execute(
+                        "INSERT INTO anon_study(set_id, study_uid, new_uid, code, days, patient_id, "
+                        "patient_name, birth_date, study_date, description, accession) "
+                        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (key['set_id'], uid, new_uid, code, days, pid, pname, birth, sdate, desc, acc))
+            plan.update(code=code, days=days, fresh=mine is None)
+            plan['dir'] = plan['dir'] or there or '/'.join(x for x in (plan['into'], hvc.study_dir_name(
+                code, '', hva.shift_date(sdate, days) if days is not None else '', new_uid)) if x)
+            hvc.keep_in(folder, plan['dir'])
+            os.makedirs(_abs(folder, plan['dir']), exist_ok=True)
+            try:
+                self.register_copy(root_id, plan, None if is_in else (
+                    lambda studies, n=number(code), but=ours if known else (), listed=listed:
+                    n not in others(studies, but) and hvc.entry_dir(studies.get(new_uid) or {}) == listed))
+                return None
+            except _NumberTaken:                    # another PC was a moment earlier: the next one
+                with contextlib.suppress(OSError):
+                    os.rmdir(_abs(folder, plan['dir']))
+                plan['dir'] = ''
+                if plan['fresh']:
+                    with conn:
+                        conn.execute("DELETE FROM anon_study WHERE set_id=? AND study_uid=?", (key['set_id'], uid))
+
+    def _is_copy_with(self, root_id, new_uid, there, code, days, study_date):
+        """Whether the copies of a study in a collection have this number, and their dates
+        moved by so many days.  By the name that start_anonymous gave their folder, or if
+        that is another one now, by what is in them.  there: that folder, or ''."""
+        date = hva.shift_date(study_date, days) if days is not None else ''
+        name = (there or self._study_dir(root_id, new_uid)).rpartition('/')[2]
+        made = hvc.study_dir_name(code, '', date, new_uid)
+        if name == made or name.startswith(made + '_'):
+            return True
+        return self._conn().execute("SELECT 1 FROM study WHERE study_uid=? AND patient_id=? AND "
+                                    "IFNULL(study_date, '')=?", (new_uid, code, date)).fetchone() is not None
 
     def undo_anonymous(self, root_id, plan):
         """None of a study's files can go in: take start_anonymous back, so
@@ -2374,25 +3150,25 @@ class Library:
                     "WHERE a.set_id=? ORDER BY LENGTH(a.code), a.code, a.study_date",
                     (root_id, key['set_id']))]
 
-    def register_copy(self, root_id, plan):
-        """Enter a study in collection.json before its files arrive."""
-        folder = self._collection_path(root_id)
-        with self._manifest_lock:
-            man, digest = self._load_or_replace(folder, root_id)
-            entry = man['studies'].setdefault(
-                plan['study_uid'], {'added': time.strftime('%Y-%m-%dT%H:%M:%S')})
+    def register_copy(self, root_id, plan, is_free=None):
+        """Enter a study in collection.json before its files arrive.
+        is_free(studies): whether its number is; raises _NumberTaken if not."""
+        def enter(studies):
+            if is_free is not None and not is_free(studies):
+                raise _NumberTaken
+            entry = studies.setdefault(plan['study_uid'], {'added': time.strftime('%Y-%m-%dT%H:%M:%S')})
             entry['dir'] = plan['dir']
             if plan['series']:
-                entry['series'] = {**(entry.get('series') or {}), **plan['series']}
-            mine = digest == self.setting(f"manifest:{root_id}")
-            written = hvc.save_manifest(folder, man)
-            if mine:            # else sync_collection still has to take in what others wrote
-                self.set_setting(f"manifest:{root_id}", written)
+                entry['series'] = {**hvc.series_of(entry), **plan['series']}
+                entry['patients'] = sorted({*hvc.patients_of(entry), *map(tuple, plan.get('patients', ()))})
+                # (One that was noted may be replaced.)
+                entry['images'] = {s: few for s, few in hvc.images_of(entry).items() if s not in plan['series']}
+        self._change_entries(root_id, enter)
 
     def _load_or_replace(self, folder, root_id):
         """collection.json, or a new one where there is none to go by."""
         try:
-            man, digest = hvc.load_manifest(folder)
+            man, digest = self._manifest(root_id)
         except hvc.DamagedManifest:
             hvc.set_manifest_aside(folder)
             man, digest = None, ''
@@ -2403,69 +3179,139 @@ class Library:
             man = hvc.new_manifest(row[0], row[1] or 'general', row[2])
         return man, digest
 
-    def sync_collection(self, root_id):
+    def _images_to_note(self, root_id):
+        """{study UID: {folder of a series: {name: content_id}}} for the series without UIDs
+        of which collection.json does not have the images that _SyntheticIds needs: the
+        first, the middle and the last one.  (Several, because the blank slices of two
+        patients can be the same.  Not in sync_collection, which others wait for: this
+        reads files.)"""
+        try:
+            folder, man = self._collection_path(root_id), self._manifest(root_id)[0]
+        except (OSError, ValueError):
+            return {}
+        out = {}
+        for uid, entry in man['studies'].items() if man else ():
+            where = self._study_dir(root_id, uid) if hvc.series_of(entry) else ''
+            for sdir in hvc.series_of(entry) if where else ():
+                below, noted = f'{where}/{sdir}/', hvc.images_of(entry).get(sdir, {}).keys()
+                there = [rel[len(below):] for (rel,) in self._conn().execute(
+                    f"SELECT f.relpath {_FILES_OF_STUDY} AND f.relpath>? AND f.relpath<? ORDER BY f.relpath",
+                    (uid, root_id, below, below[:-1] + '0'))]                       # ('0' follows '/')
+                if not there or len(noted) == min(3, len(there)) and noted <= set(there):
+                    continue
+                few = {there[k] for k in (0, len(there) // 2, -1)}
+                with contextlib.suppress(OSError):
+                    out.setdefault(uid, {})[sdir] = {name: hvm.content_id(_abs(folder, below + name)) for name in few}
+        return out
+
+    def sync_collection(self, root_id, scanned=None, images=None):
         """Bring collection.json and this library into step -> whether it worked.
+        scanned: its digest when a scan of the collection began, at the end of that.
+        images: what _images_to_note says.
 
         What someone else wrote there (another PC, the collection's life
         before it was listed here) is taken in first; then the file gets what
         this library knows.  It is only written when that differs.
         A collection that cannot be reached catches up at its next scan.  One
         that is taken off the list meanwhile is left as it is (_writing)."""
-        conn, root = self._conn(), self._root_now(root_id)
         try:
-            folder = self._collection_path(root_id)
-            if not os.path.isdir(folder):
-                return False
-            with self._manifest_lock:
-                man, digest = self._load_or_replace(folder, root_id)
-                if digest and digest != self.setting(f"manifest:{root_id}"):
-                    with self._writing(root_id, root):   # something may be typed here at this moment
-                        self._take_in(root_id, man)
-                        # Also when the file cannot be written below: a tag removed
-                        # here must not come back at every scan.
-                        self._agree(root_id, man, digest)
-                before = json.dumps(man, sort_keys=True)
-                listed = dict(conn.execute(
-                    "SELECT study_uid, subdir FROM study_root WHERE root_id=?", (root_id,)))
-                for uid, sub in listed.items():
-                    entry = man['studies'].setdefault(
-                        uid, {'added': time.strftime('%Y-%m-%dT%H:%M:%S')})
-                    if not hvc.entry_dir(entry) and sub:
-                        entry['dir'] = sub.split('/')[0]
-                    user = conn.execute(
-                        "SELECT status, flagged, comment, tags, opened_at FROM study_user "
-                        "WHERE study_uid=?", (uid,)).fetchone()
-                    if user is not None:
-                        hvc.user_to_entry(entry, user)
-                    fields = self._fields(conn, root_id, uid)
-                    if fields is not None:
-                        hvc.fields_to_entry(entry, fields)
-                now = conn.execute(
-                    "SELECT path, added_at, name, purpose FROM root WHERE id=?", (root_id,)).fetchone()
-                if now is None or now[:2] != root:       # what was just read can be of another folder
-                    raise _Gone
-                man['name'] = now[2]
-                if now[3]:
-                    man['purpose'] = now[3]
-                for uid in [u for u in man['studies'] if u not in listed]:
-                    sub = hvc.entry_dir(man['studies'][uid])
-                    if not sub or not os.path.isdir(os.path.join(folder, sub)):
-                        del man['studies'][uid]          # its copy is gone
-                try:
-                    if not digest or json.dumps(man, sort_keys=True) != before:
-                        digest = hvc.save_manifest(folder, man)
-                        with self._writing(root_id, root):
-                            self._agree(root_id, man, digest)
-                finally:            # what others drew comes in also where nothing can be written
-                    self._sync_marks(root_id, root, man['studies'])
-            return True
+            return self._sync(root_id, scanned, images or {})
         except (OSError, ValueError):
             return False
+
+    @_when_settled
+    def _sync(self, root_id, scanned, images):
+        conn, root = self._conn(), self._root_now(root_id)
+        folder = self._collection_path(root_id)
+        if not os.path.isdir(folder):
+            return False
+        with self._manifest_lock:
+            man, digest = self._load_or_replace(folder, root_id)
+            if digest and digest != self.setting(f"manifest:{root_id}"):
+                with self._writing(root_id, root):   # something may be typed here at this moment
+                    self._take_in(root_id, man)
+                    # Also when the file cannot be written below: a tag removed
+                    # here must not come back at every scan.
+                    self._agree(root_id, man, digest)
+            if self._same_but_for_us(root_id, scanned, digest):
+                self.set_setting(f"scanned:{root_id}", digest)
+            before = json.dumps(man, sort_keys=True)
+            folders = self.folders(root_id) if self.setting(f"folders:{root_id}") else hvc.folders_of(man)
+            listed = dict(conn.execute(
+                f"SELECT study_uid, subdir FROM study_root WHERE root_id=? AND {_IS_LISTED}", (root_id,)))
+            for uid, sub in listed.items():
+                # Where it is on the disk: moved in Explorer, or v4.9.6 has taken a
+                # sub-collection, which it does not know, for the study's folder.
+                # (Not if it is there no more: another PC has moved it since the scan,
+                # or taken it out.)
+                where = self._study_dir(root_id, uid)
+                if (where and where != hvc.entry_dir(man['studies'].get(uid) or {})
+                        and not os.path.isdir(_abs(folder, where))):
+                    if uid not in man['studies']:
+                        continue
+                    where = sub = ''
+                entry = man['studies'].setdefault(
+                    uid, {'added': time.strftime('%Y-%m-%dT%H:%M:%S')})
+                if where:
+                    entry['dir'] = where
+                elif sub and not hvc.entry_dir(entry) and sub.split('/')[0] not in folders:
+                    entry['dir'] = sub.split('/')[0]
+                for above in hvc.paths_above(where):
+                    if above not in folders and hvc.is_sub(above) and not hvc.leads_out(folder, above):
+                        folders[above] = above.rpartition('/')[2]
+                if uid in images:
+                    entry['images'] = {**hvc.images_of(entry), **images[uid]}
+                user = conn.execute(
+                    "SELECT status, flagged, comment, tags, opened_at FROM study_user "
+                    "WHERE study_uid=?", (uid,)).fetchone()
+                if user is not None:
+                    hvc.user_to_entry(entry, user)
+                fields = self._fields(conn, root_id, uid)
+                if fields is not None:
+                    hvc.fields_to_entry(entry, fields)
+            now = conn.execute(
+                "SELECT path, added_at, name, purpose FROM root WHERE id=?", (root_id,)).fetchone()
+            if now is None or now[:2] != root:       # what was just read can be of another folder
+                raise _Gone
+            man['name'] = now[2]
+            if now[3]:
+                man['purpose'] = now[3]
+            hvc.folders_to(man, folders)
+            if folders != self.folders(root_id):
+                with self._writing(root_id, root):
+                    self._put_folders(root_id, folders)
+            if hvc.set_of(man.get('type')):
+                # Up to v4.9.6 originals that somebody had put there were entered as well.
+                for uid in [u for u in man['studies'] if u not in listed and not u.startswith('2.25.')]:
+                    del man['studies'][uid]
+            # (Else it may be what was not read.)
+            whole = self.setting(f"whole:{root_id}") and not self.waits_to_be_read(root_id)
+            for uid in [u for u in man['studies'] if u not in listed] if whole else ():
+                sub = hvc.entry_dir(man['studies'][uid])
+                if not (sub and not hvc.is_gone(folder, sub) or self._may_be_there(root_id, uid, man)):
+                    del man['studies'][uid]          # its copy is gone
+            try:
+                if not digest or json.dumps(man, sort_keys=True) != before:
+                    written = hvc.save_manifest(folder, man, digest)
+                    self._wrote(root_id, digest, written)
+                    with self._writing(root_id, root):
+                        self._agree(root_id, man, written)
+            finally:            # what others drew comes in also where nothing can be written
+                self._sync_marks(root_id, root, man['studies'])
+        return True
+
+    def _may_be_there(self, root_id, uid, man):
+        """Whether a study without UIDs may be one that the index has under another
+        ID: its folder is gone, but there is one named as that of a series of it, and
+        it was not certain to be that (_SyntheticIds._look_up).  What was entered is kept."""
+        return _synthetic(uid) and any(self._conn().execute(
+            "SELECT 1 FROM file WHERE root_id=? AND instr(relpath, ?) LIMIT 1",
+            (root_id, f'/{sdir}/')).fetchone() for sdir in hvc.series_of(man['studies'][uid]))
 
     def _agree(self, root_id, man, digest):
         """Remember collection.json as it is now: the next change to it, or
         here, is told from what was the same on both sides.  In a transaction."""
-        base = {'name': man.get('name'), 'purpose': hvc.purpose_of(man),
+        base = {'name': man.get('name'), 'purpose': hvc.purpose_of(man), 'folders': hvc.folders_of(man),
                 'studies': {uid: hvc.entry_to_user(e) for uid, e in man['studies'].items()
                             if hvc.has_user_part(e)},
                 'fields': {uid: hvc.fields_of(e) for uid, e in man['studies'].items()
@@ -2498,6 +3344,7 @@ class Library:
         name = str(man.get('name') or '').strip()
         if name and name != base.get('name'):
             conn.execute("UPDATE root SET name=? WHERE id=?", (name, root_id))
+        self._put_folders(root_id, self._folders_with(root_id, man))
         purpose = hvc.purpose_of(man)
         if purpose and purpose != base.get('purpose'):
             conn.execute("UPDATE root SET purpose=? WHERE id=?", (purpose, root_id))
@@ -2505,24 +3352,72 @@ class Library:
     def trash_list(self, root_id, study_uid):
         """What to send to the recycle bin to take a study out of a collection:
         its folder when nothing else is in it, otherwise its files one by one,
-        and the file with its annotations."""
+        and the file with its annotations.
+
+        Raises Behind when some of its files are not as the index has them: the study
+        may have moved, and what was entered for it must not go; or there are others
+        now under their names.  Or when there are images in its folder that the index
+        has not seen: they would stay, without what was entered.  OSError when a
+        folder does not tell what is in it."""
         folder = self._collection_path(root_id)
         conn = self._conn()
         marks = os.path.join(folder, hvm.FOLDER, hvm.file_name(study_uid))
-        marks = [marks] if os.path.lexists(marks) else []
-        rels = {rel for (rel,) in conn.execute(
-            f"SELECT f.relpath {_FILES_OF_STUDY}", (study_uid, root_id))}
+        marks = [marks] if os.path.lexists(marks) and not hvc.leads_out(folder, hvm.FOLDER) else []
+        rels = {rel: (size, mtime) for rel, size, mtime in conn.execute(
+            f"SELECT f.relpath, f.size, f.mtime_ns {_FILES_OF_STUDY}", (study_uid, root_id))}
+        if not rels:                             # not listed any more: another window has read it
+            raise Behind
+
+        def is_same(rel, about):                 # (no time: it comes from the index of an earlier version)
+            size, mtime = rels[rel]
+            return about.st_size == size and (mtime in (None, -1) or about.st_mtime_ns == mtime)
         row = conn.execute("SELECT subdir FROM study_root WHERE root_id=? AND study_uid=?",
                            (root_id, study_uid)).fetchone()
-        sub = row[0] if row else ''
+        sub, study = row[0] if row else '', self._study_dir(root_id, study_uid)
+        if study and study not in self.folders(root_id):         # not only its one series that is known
+            sub = study
         if sub:
-            top = _abs(folder, sub)
-            on_disk = {os.path.relpath(os.path.join(d, n), folder).replace(os.sep, '/')
-                       for d, _dirs, names in os.walk(top) for n in names
-                       if not hvc.is_clutter(n)}
-            if on_disk <= rels:
-                return ([top] if os.path.isdir(top) else []) + marks
-        return [p for p in (_abs(folder, rel) for rel in sorted(rels)) if os.path.lexists(p)] + marks
+            hvc.keep_in(folder, sub)
+            if not os.path.isdir(_abs(folder, sub)):
+                raise Behind
+            on_disk = {rel: about for rel, (about, _path) in hvc.files_below(folder, sub).items()
+                       if not hvc.is_clutter(rel.rpartition('/')[2])}
+            others = on_disk.keys() - rels.keys()
+            if any(rel not in on_disk or not is_same(rel, on_disk[rel]) for rel in rels) or any(
+                    conn.execute("SELECT 1 FROM file WHERE root_id=? AND relpath=?", (root_id, rel)).fetchone() is None
+                    for rel in others & _worth_reading(on_disk)):
+                raise Behind
+            if not others:
+                return [_abs(folder, sub)] + marks
+        else:
+            for rel in rels:
+                try:
+                    if not is_same(rel, os.lstat(_abs(folder, rel))):
+                        raise Behind
+                except FileNotFoundError:
+                    raise Behind from None
+        return [_abs(folder, rel) for rel in sorted(rels)] + marks
+
+    def check_all_listed(self, root_id):
+        """Before the folder of a collection goes as a whole: raises Behind when there are
+        images in it that the index does not have as they are.  Those of a study that
+        another PC has just put in, and nobody was asked about.  OtherCollection when
+        there is another collection in it, or images that are not de-identified copies
+        in one of those, OSError when not all of it can be looked into."""
+        folder, shut, others = self._collection_path(root_id), set(), []
+        found = _walk_candidates(folder, lambda: False, parts=[], shut=shut, others=others)
+        if others or any(rel in found for (rel,) in self._conn().execute(
+                "SELECT relpath FROM file WHERE root_id=? AND series_id IS NULL AND patient=?",
+                (root_id, _NOT_A_COPY[-1]))):
+            raise hvc.OtherCollection(errno.EPERM, "something else is in it")
+        if shut:
+            raise OSError(errno.EACCES, "a folder cannot be looked into")
+        known = {rel: (size, mtime) for rel, size, mtime in self._conn().execute(
+            "SELECT relpath, size, mtime_ns FROM file WHERE root_id=?", (root_id,))}
+        if self.waits_to_be_read(root_id) or any(
+                rel not in known or size != known[rel][0] or known[rel][1] not in (None, -1, mtime)
+                for rel, (size, mtime) in found.items()):
+            raise Behind
 
     def forget_copy(self, root_id, study_uid):
         """Drop a study's rows for a collection once its files are gone."""
@@ -2535,8 +3430,8 @@ class Library:
                          "(SELECT id FROM series WHERE study_uid=?)", (root_id, study_uid))
             self._summarise_root(conn, root_id)
             self._prune(conn)
-        sub = row[0] if row else ''
-        while sub:                                # folders this leaves empty
+        sub, stay = row[0] if row else '', self.folders(root_id)
+        while sub and sub not in stay:            # folders this leaves empty
             try:
                 os.rmdir(_abs(folder, sub))
             except FileNotFoundError:
@@ -2544,21 +3439,21 @@ class Library:
             except OSError:
                 break
             sub = sub.rpartition('/')[0]
-        self._drop_entry(root_id, study_uid)
+        self._drop_entry(root_id, study_uid, row[0] if row else '')
 
-    def _drop_entry(self, root_id, study_uid):
-        """Take a study out of collection.json."""
+    def _drop_entry(self, root_id, study_uid, was=None):
+        """Take a study out of collection.json.  was: the folder that it was in; if
+        another PC has it in another one by now, it is not gone."""
         folder = self._collection_path(root_id)
-        try:
-            with self._manifest_lock:
-                man, digest = hvc.load_manifest(folder)
-                if man is not None and man['studies'].pop(study_uid, None) is not None:
-                    mine = digest == self.setting(f"manifest:{root_id}")
-                    written = hvc.save_manifest(folder, man)
-                    if mine:
-                        self.set_setting(f"manifest:{root_id}", written)
-        except (OSError, ValueError):
-            pass
+
+        def drop(studies):
+            listed = hvc.entry_dir(studies.get(study_uid) or {})
+            if study_uid not in studies or (was and listed and listed != was and not was.startswith(listed + '/')
+                                            and os.path.isdir(_abs(folder, listed))):
+                return False
+            del studies[study_uid]
+        with contextlib.suppress(OSError, ValueError):
+            self._change_entries(root_id, drop)
 
     # ── export / import ───────────────────────────────────────
     def export_to(self, dest_path):
@@ -2760,9 +3655,23 @@ class Library:
             self._put_filters(mine)
 
     def _merge_linking(self, src):
-        """Bring in who is who in the collections of de-identified copies."""
+        """Bring in who is who in the collections of de-identified copies.  Where the two
+        have another number or date for a study, the one that its copies have is right."""
         conn = self._conn()
+        has = "set_id, study_uid, new_uid, code, days, study_date"
+        mine = {row[:2]: row for row in conn.execute(f"SELECT {has} FROM anon_study")}
+        old = src.execute("SELECT 1 FROM sqlite_master WHERE name='anon_study'").fetchone() is None
+        wrong = []
+        for theirs in () if old else src.execute(f"SELECT {has} FROM anon_study").fetchall():
+            ours = mine.get(theirs[:2])
+            if ours and ours[3:5] != theirs[3:5]:
+                for (rid,) in conn.execute("SELECT id FROM root WHERE ctype=?", (f"anonymized:{theirs[0]}",)).fetchall():
+                    uid = theirs[2]
+                    if self._study_dir(rid, uid) and not self._is_copy_with(rid, uid, '', *ours[3:]) and (
+                            self._is_copy_with(rid, uid, '', *theirs[3:])):
+                        wrong.append(theirs[:2])
         with conn:
+            conn.executemany("DELETE FROM anon_study WHERE set_id=? AND study_uid=?", wrong)
             for table in ('anon_set', 'anon_study', 'anon_mark'):
                 if src.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
                     cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]

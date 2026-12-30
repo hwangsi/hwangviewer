@@ -429,6 +429,63 @@ class ViewerTabTests(Waits, unittest.TestCase):
         self.assertTrue(self.on_library())
         self.assertFalse([k for k in dv._header_cache if k.endswith(f'@{rid}')])
 
+    def test_a_study_open_in_the_viewer_is_moved_to_a_sub_collection(self):
+        page = self.win.library_page
+        page.add_folders([self.a])
+        self.wait_idle()
+        rid, _problem = page.new_collection('set', os.path.join(self.tmp, 'home'))
+        page.add_to_collection([self.uid_a], rid)
+        while page.copier.busy():
+            self.pump(0.02)
+        self.wait_idle()
+        self.assertEqual(page.make_folder(('root', rid), '간'), '')
+        page._view = page.proxy.view = ('root', rid)
+        page._refilter()
+        self.open_study(self.uid_a)
+        self.assertEqual(self.win._session.source, f'study:{self.uid_a}@{rid}')
+        page.move_studies([self.uid_a], rid, '간')             # its files have other paths now
+        self.assertEqual([s.source for s in self.win._sessions], [None])
+        self.open_study(self.uid_a)
+        self.assertEqual(self.win._session.source, f'study:{self.uid_a}@{rid}')
+        self.assertTrue(all(os.sep + '간' + os.sep in p for p in page.library().study_files(self.uid_a, rid)))
+        panel = self.win.viewer_grid.active_panel
+        self.assertIsNotNone(panel._get_pixel(0))
+
+    def test_a_copy_is_seen_from_the_viewer(self):
+        """It goes on whatever is on the screen; without this it looked as if it had stopped."""
+        page, button = self.win.library_page, self.win._work_btn
+        title = self.win.windowTitle()
+        seen = []
+        page.working.connect(lambda short, _full: seen.append((short, button.isHidden(), self.win.windowTitle())))
+        page.add_folders([self.a])
+        self.wait_idle()
+        self.assertEqual(seen, [])                              # a scan is not told there
+        rid, _problem = page.new_collection('set', os.path.join(self.tmp, 'home'))
+        self.open_study(self.uid_a)
+        self.assertFalse(self.on_library())
+        page._on_copy_progress(rid, 4567, 10000)
+        page._on_scan_progress(rid, 1, 5)
+        page._on_copy_progress(rid, 4568, 10000)
+        self.assertEqual([s for s, *_x in seen], ['복사 중 45%'])
+        self.assertTrue(button.isVisible())
+        self.assertEqual(button.text(), '복사 중 45%')
+        self.assertEqual(button.toolTip(), '복사 중: set  4,567 / 10,000')
+        self.assertTrue(self.win.windowTitle().endswith('복사 중 45%'))
+        width = button.width()
+        page._on_copy_progress(rid, 10000, 10000)
+        self.pump(0.02)
+        self.assertEqual(button.width(), width)
+        button.click()
+        self.assertTrue(self.on_library())
+        seen.clear()
+        page.add_to_collection([self.uid_a], rid)
+        while page.copier.busy():
+            self.pump(0.02)
+        self.wait_idle()
+        self.assertEqual(seen[-1][0], '')
+        self.assertTrue(button.isHidden())
+        self.assertEqual(self.win.windowTitle(), title)
+
     def test_a_case_whose_diagnosis_is_hidden(self):
         page = self.win.library_page
         page.add_folders([self.data])
