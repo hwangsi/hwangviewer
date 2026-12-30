@@ -275,7 +275,7 @@ v4.10.0 (개발 중, `v4.10` 브랜치) — 하위 컬렉션, 등록 폴더 안�
 | `Library.create_collection()` / `adopt_collection()` | hv_library.py:2218 / 2267 | 새 컬렉션 / 디스크에 있는 컬렉션 등록 |
 | `Library.copy_plan()` / `register_copy()` | hv_library.py:2607 / 3153 | 복사할 파일과 자리 정하기 / 복사 전에 `collection.json`에 등록 |
 | `Library.make_sub()` / `rename_sub()` / `drop_sub()` / `move_copies()` / `make_folder()` | hv_library.py:2327 / 2365 / 2381 / 2552 / 2314 | 하위 컬렉션 만들기 / 이름 / 지우기 / 스터디 옮기기 / 등록 폴더에 빈 폴더 |
-| `LibraryPage.make_folder()` / `move_studies()` / `delete_sub()` | hv_library_ui.py:6149 / 6115 / 6214 | 하위 폴더·컬렉션 만들기 / 옮기기 / 지우기 |
+| `LibraryPage.make_folder()` / `move_studies()` / `delete_sub()` | hv_library_ui.py:6151 / 6117 / 6216 | 하위 폴더·컬렉션 만들기 / 옮기기 / 지우기 |
 | `Library.sync_collection()` | hv_library.py:3207 | `collection.json` ↔ 색인 맞추기 (3-way) |
 | `Library.set_fields()` / `set_purpose()` / `unwritten_fields()` | hv_library.py:1912 / 1940 / 1931 | 입력 칸 저장 / 용도 바꾸기 / `collection.json`에 아직 못 쓴 검사 수 |
 | `Library.put_marks()` / `marks_on()` / `marks_of()` / `measurements()` | hv_library.py:1968 / 1995 / 2005 / 2028 | 주석 저장 / 영상들의 것 / 스터디의 것 / 측정한 것과 그 자리 |
@@ -290,21 +290,21 @@ v4.10.0 (개발 중, `v4.10` 브랜치) — 하위 컬렉션, 등록 폴더 안�
 | `convert_series()` / `_arrange()` / `_step()` / `_volumes()` | hv_nifti.py:598 / 359 / 307 / 336 | NIfTI 워커 작업 하나 / 영상을 볼륨으로 나누기 / 간격 확인 / 같은 자리의 여러 영상 나누기 |
 | `anonymize_files()` / `anonymize_studies()` | hv_anonymize.py:1148 / 1167 | 워커 작업 하나 / 복사 작업 전체 |
 | `image_regions()` / `erased_frame()` / `_erase()` / `_is_black()` | hv_anonymize.py:348 / 409 / 488 / 533 | 초음파 영상의 영역 / 지운 화소(화면과 사본 공용) / 데이터셋의 화소 바꾸기 / 쓴 파일 확인 |
-| `LibraryPage._review()` / `_add_reviewed()` | hv_library_ui.py:5616 / 5638 | 확인 창 띄우기 / 확인한 영상 복사 |
+| `LibraryPage._review()` / `_add_reviewed()` | hv_library_ui.py:5618 / 5640 | 확인 창 띄우기 / 확인한 영상 복사 |
 | `Library._carry_fields()` / `text_identifiers()` / `found_in_text()` | hv_library.py:2275 / hv_anonymize.py:700 / 770 | 적어 둔 내용을 익명화 사본으로 옮기기 / 글에서 찾을 이름·번호·날짜 / 글 검사 |
 | `why_not()` / `anonymize()` / `_passes()` | hv_anonymize.py:368 / 964 / 1019 | 빼야 할 영상인지 / 데이터셋 익명화 / 쓴 파일 다시 검사 |
-| `LibraryPage.save_linking_table()` / `save_list()` / `_save_table()` | hv_library_ui.py:5920 / 5944 / 5890 | 연결표 / 검사 목록 저장 (`.xlsx` 또는 CSV) / 둘이 같이 쓰는 파일 쓰기 |
-| `LibraryPage.measurements_dialog()` / `measured_dialog()` / `_table_of()` | hv_library_ui.py:5990 / 6003 / 6040 | 측정값 저장: 고른 스터디 / 뷰어의 탭 / 표의 행 |
-| `LibraryPage.hide_diagnoses()` / `_cover()` / `hides_diagnosis()` | hv_library_ui.py:4429 / 4446 / 4417 | 진단 가리기 켜고 끄기 / 고른 검사의 칸 가리기 / 뷰어가 묻는 것 |
+| `LibraryPage.save_linking_table()` / `save_list()` / `_save_table()` | hv_library_ui.py:5922 / 5946 / 5892 | 연결표 / 검사 목록 저장 (`.xlsx` 또는 CSV) / 둘이 같이 쓰는 파일 쓰기 |
+| `LibraryPage.measurements_dialog()` / `measured_dialog()` / `_table_of()` | hv_library_ui.py:5992 / 6005 / 6042 | 측정값 저장: 고른 스터디 / 뷰어의 탭 / 표의 행 |
+| `LibraryPage.hide_diagnoses()` / `_cover()` / `hides_diagnosis()` | hv_library_ui.py:4431 / 4448 / 4419 | 진단 가리기 켜고 끄기 / 고른 검사의 칸 가리기 / 뷰어가 묻는 것 |
 | `ViewerGrid.hide_diagnosis()` | 4167 | 그 탭의 오버레이에서 검사명 빼기 |
-| `LibraryPage.add_to_collection()` / `take_out()` / `delete_collection()` | hv_library_ui.py:5527 / 6091 / 6334 | 컬렉션에 복사 / 빼기 / 삭제 |
-| `LibraryPage.export_studies_dialog()` / `_on_exported()` | hv_library_ui.py:5749 / 5806 | 내보내기 창 / 결과 알리기 |
-| `LibraryPage._set_conditions()` / `_on_conditions()` / `save_filter()` / `_count()` | hv_library_ui.py:4689 / 4714 / 4769 / 4725 | 검색란과 단추 채우기 / 사용자가 조건을 바꿨을 때 / 필터 저장 / 필터가 찾는 검사 수 |
+| `LibraryPage.add_to_collection()` / `take_out()` / `delete_collection()` | hv_library_ui.py:5529 / 6093 / 6336 | 컬렉션에 복사 / 빼기 / 삭제 |
+| `LibraryPage.export_studies_dialog()` / `_on_exported()` | hv_library_ui.py:5751 / 5808 | 내보내기 창 / 결과 알리기 |
+| `LibraryPage._set_conditions()` / `_on_conditions()` / `save_filter()` / `_count()` | hv_library_ui.py:4691 / 4716 / 4771 / 4727 | 검색란과 단추 채우기 / 사용자가 조건을 바꿨을 때 / 필터 저장 / 필터가 찾는 검사 수 |
 | `merge_fields()` | hv_collection.py:562 | 입력 칸의 3-way 병합 |
-| `LibraryPage._arrange()` / `_show_fields()` / `_save_fields()` | hv_library_ui.py:4350 / 4982 / 5003 | 보는 컬렉션에 맞게 열·오른쪽 칸 배치 / 입력 칸 채우기 / 저장 |
+| `LibraryPage._arrange()` / `_show_fields()` / `_save_fields()` | hv_library_ui.py:4352 / 4984 / 5005 | 보는 컬렉션에 맞게 열·오른쪽 칸 배치 / 입력 칸 채우기 / 저장 |
 | `DicomViewer._close_sources()` | 6595 | 휴지통으로 갈 사본을 열어 둔 탭 닫기 |
-| `_dir_tree()` / `LibraryPage._attach_dirs()` | hv_library_ui.py:2002 / 4239 | 하위 폴더 트리 만들기 / 펼칠 때만 항목 생성 |
-| `LibraryPage.reload()` / `open_selected()` / `add_folders()` | hv_library_ui.py:4086 / 5127 / 6368 | 목록 새로고침 / 선택 스터디 열기(여러 개면 탭 하나씩) / 폴더 등록 + 스캔 |
+| `_dir_tree()` / `LibraryPage._attach_dirs()` | hv_library_ui.py:2002 / 4241 | 하위 폴더 트리 만들기 / 펼칠 때만 항목 생성 |
+| `LibraryPage.reload()` / `open_selected()` / `add_folders()` | hv_library_ui.py:4087 / 5129 / 6370 | 목록 새로고침 / 선택 스터디 열기(여러 개면 탭 하나씩) / 폴더 등록 + 스캔 |
 
 ## 확장 지점 (`hv_extend.py`, v4.9.3)
 

@@ -3645,6 +3645,7 @@ class LibraryPage(QWidget):
         self.tree = _SourceTree()
         # After the drop is over: this may ask, or have to read files first.
         self.tree.studies_dropped.connect(self._on_dropped, Qt.ConnectionType.QueuedConnection)
+        self._waiting = QIcon(_warning_pixmap())
         self.tree.setColumnCount(2)
         self.tree.setHeaderHidden(True)
         self.tree.setRootIsDecorated(False)    # the two section headers have no arrow
@@ -4170,6 +4171,7 @@ class LibraryPage(QWidget):
             if root['n_waiting']:
                 notes.append(tr('lib_waiting').format(n=f"{root['n_waiting']:,}"))
                 it.setToolTip(0, f"{it.toolTip(0)}\n\n{self._waiting_text(root['n_waiting'])}")
+                it.setIcon(0, self._waiting)             # in front: the words are cut off after a long name
             if notes:
                 it.setText(0, f"{name}  ({', '.join(notes)})")
             if not root['online']:

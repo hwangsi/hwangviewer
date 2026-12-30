@@ -2711,6 +2711,7 @@ class PageTests(base_ui.CollectionPageTests):
             scan(shut)
             item = self.item_of(('root', cid))
             self.assertEqual((item.text(0).split('  ')[-1], item.text(1)), ('(not checked yet: 1)', '1'))
+            self.assertFalse(item.icon(0).isNull())              # the words can be cut off
             self.assertIn('not all of their images could be checked: 1.', item.toolTip(0))
             self.assertIn('could not be opened: 1.', said[-1])
             self.assertIn('not all of their images could be checked: 1.', said[-1])
@@ -2720,6 +2721,7 @@ class PageTests(base_ui.CollectionPageTests):
         self.assertRegex(asked[0], r'checked: 1\.(.|\n)*Go on without them\?')
         scan()
         self.assertNotIn('checked', self.item_of(('root', cid)).text(0))
+        self.assertTrue(self.item_of(('root', cid)).icon(0).isNull())
         self.assertEqual((export(None), len(asked), len(self.lib.study_files(kim, cid))), ([2], 2, 7))
 
     def test_another_collection_is_in_its_place(self):
