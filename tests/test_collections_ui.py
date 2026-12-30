@@ -87,7 +87,7 @@ class CollectionPageTests(Waits, unittest.TestCase):
         waits.start()
         self.addCleanup(waits.stop)
         self.page.message.connect(self.messages.append)
-        self.page.open_files.connect(lambda *a: self.opened.append(a))
+        self.page.open_files.connect(lambda *a: self.opened.append(a[:3]))
         self.page.resize(1400, 900)
         self.page.show()
         with at_once(self.page):

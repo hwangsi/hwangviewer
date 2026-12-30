@@ -28,6 +28,7 @@ try:
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication
     import dicom_viewer as dv
+    import hv_library_ui
     HAVE_QT = True
 except ImportError:
     HAVE_QT = False
@@ -791,15 +792,15 @@ class ClipTests(Waits, unittest.TestCase):
 
     # ── the library's thumbnails ──
     def test_library_thumbnails_of_earlier_versions_are_made_again(self):
-        """Those were in shades of grey (up to v4.7), or may be of another
-        patient's series with the same UID (up to v4.9.0)."""
+        """Those were in shades of grey (up to v4.7), or may be of another patient: one whose
+        series has the same UID (up to v4.9.0), or the study as well (up to v4.10)."""
         uid = self.series(dict(frames=3))
         page = self.win.library_page
         grey = dv.QPixmap(144, 108)
         grey.fill(Qt.GlobalColor.gray)
         os.makedirs(page._thumbs_dir, exist_ok=True)
-        old = [os.path.join(page._thumbs_dir, hashlib.sha1(uid.encode()).hexdigest()[:24] + end)
-               for end in ('.png', '-c.png')]
+        old = [os.path.join(page._thumbs_dir, hashlib.sha1(name.encode()).hexdigest()[:24] + end)
+               for name, end in ((uid, '.png'), (uid, '-c.png'), (f'{self.study}|{uid}', '-c.png'))]
         for path in old:
             grey.save(path, 'PNG')
         page.add_folders([os.path.join(self.tmp, 'us')])
@@ -814,12 +815,13 @@ class ClipTests(Waits, unittest.TestCase):
             self.pump_until(page.series.count)
             icon = page.series.item(0).icon().pixmap(144, 144).toImage()     # none meanwhile
             self.assertNotEqual(icon.pixelColor(72, 54), dv.QColor(Qt.GlobalColor.gray))
-        self.pump_until(lambda: os.path.exists(page._thumb_file(self.study, uid)))
+        path = page.series.item(0).data(hv_library_ui._PICTURE)
+        self.pump_until(lambda: os.path.exists(page._thumb_file(self.study, uid, path)))
         self.pump(0.05)
         icon = page.series.item(0).icon().pixmap(144, 144).toImage()
         c = icon.pixelColor(icon.width() // 4, icon.height() // 4)
         self.assertGreater(c.red() - c.blue(), 150)
-        self.assertEqual([os.path.exists(path) for path in old], [False, False])
+        self.assertEqual([os.path.exists(path) for path in old], [False] * 3)
 
 
 if __name__ == '__main__':

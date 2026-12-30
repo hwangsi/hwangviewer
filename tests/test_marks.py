@@ -316,6 +316,21 @@ class InTheLibrary(Case):
         self.assertEqual([(w['number'], w['series'], w['modality'], w['image']) for _m, w in got],
                          [(1, 'Axial', 'CT', 3), (2, 'HBP', 'CT', 2), (None, '', '', None)])
 
+    def test_whose_a_measurement_is_when_two_files_have_its_uid(self):
+        value = {'length': 12.34, 'unit': 'mm'}
+        for n, (one, other, patient) in enumerate((
+                (('7', 'A^B'), ('7', 'A^B'), ('A B', '7')), (('0', 'A^B'), ('00', 'A^B'), None),
+                (('000', 'ANONYMOUS'), ('ANONYMOUS', 'ANONYMOUS'), None), (('', 'A^B'), ('', 'C^D'), None))):
+            with self.subTest(one, other=other):
+                study, series, sop = generate_uid(), generate_uid(), generate_uid()
+                for k, (pid, name) in enumerate((one, other)):
+                    write_file(os.path.join(self.src, str(n), str(k), '1.dcm'), study_uid=study, series_uid=series,
+                               sop_uid=sop, patient_id=pid, patient_name=name)
+                self.scan()
+                self.lib.put_marks([mark('measure', study, sop, value=value)])
+                (_mark, place), = self.lib.measurements(study)
+                self.assertEqual(place['patient'], patient)
+
     def test_another_library_is_brought_in(self):
         a = self.study('a')
         self.scan()

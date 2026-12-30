@@ -61,6 +61,7 @@ _READ_WAIT      = 4.5      # s; Windows calls a window "not responding" after 5
 _BIN_WAITS      = (0.2, 0.4, 0.6)    # s, between tries to move something to the recycle bin
 _AWAY           = {'other': 'lib_cl_other', 'unsure': 'lib_cl_unsure'}      # what Library.why_away says
 _STUDIES_MIME   = 'application/x-hwangviewer-studies'    # study UIDs dragged from the list
+_PICTURE        = Qt.ItemDataRole.UserRole + 1     # of a thumbnail: the file it was made from
 _SLACK          = 3        # lines below the last collection that count as on it
 _COLLECTIONS_DIR = 'HwangViewer Library'                  # where collections are kept by default
 
@@ -3555,7 +3556,7 @@ class _ReadingDialog(QDialog):
 #  The page
 # ─────────────────────────────────────────────────────────────
 class LibraryPage(QWidget):
-    open_files = pyqtSignal(list, str, str)   # file paths, cache key, series uid to show first
+    open_files = pyqtSignal(list, str, str, str)     # file paths, cache key, the series to show first: its UID, a file of it
     message    = pyqtSignal(str)              # for the main window's status bar
     # Studies about to go to the recycle bin: (their cache keys, a list that
     # takes the futures of reads still under way)
@@ -3837,7 +3838,7 @@ class LibraryPage(QWidget):
         self.series.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.series.itemDoubleClicked.connect(
             lambda it: self.open_study(self._series_sig[0], it.data(Qt.ItemDataRole.UserRole) or '',
-                                       self._series_sig[1]))
+                                       self._series_sig[1], it.data(_PICTURE)))
         self.series.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.series.customContextMenuRequested.connect(self._series_menu)
         self._blank = QPixmap(THUMB_PX, THUMB_PX)
@@ -5033,7 +5034,7 @@ class LibraryPage(QWidget):
 
     # ── series strip and thumbnails ───────────────────────────
     def _thumb_file(self, *series, kind='-c.png'):
-        """series: the UIDs of the study and the series."""
+        """series: the UIDs of the study and the series, and the file: another may be another patient's."""
         name = hashlib.sha1('|'.join(series).encode('utf-8', 'replace')).hexdigest()[:24]
         return os.path.join(self._thumbs_dir, name + kind)
 
@@ -5063,10 +5064,11 @@ class LibraryPage(QWidget):
             label = f"{num}{s['description'] or s['modality'] or ''}".strip()
             it = QListWidgetItem(QIcon(self._blank), label or '—')
             it.setData(Qt.ItemDataRole.UserRole, s['series_uid'])
+            it.setData(_PICTURE, s['mid_path'])
             it.setToolTip(f"{label}\n{self._tr('lib_n_images').format(n=s['n_images'])}"
                           f"  {s['modality']}")
             self.series.addItem(it)
-            series = (row['study_uid'], s['series_uid'])
+            series = (row['study_uid'], s['series_uid'], s['mid_path'])
             pix = QPixmap(self._thumb_file(*series))              # (null if there is no such file)
             if not s['certain']:
                 pass                          # it may be another patient's, see _certain
@@ -5102,9 +5104,10 @@ class LibraryPage(QWidget):
             pix.save(self._thumb_file(*series), 'PNG')
         except OSError:
             pass
-        for kind in ('-c.png', '.png'):         # named after the series alone, up to v4.9.0 and v4.7:
+        # Named without the file, up to v4.10, and after the series alone, up to v4.9.0 and v4.7:
+        for *old, kind in ((*series[:2], '-c.png'), (series[1], '-c.png'), (series[1], '.png')):
             with contextlib.suppress(OSError):  # it may be another patient's
-                os.remove(self._thumb_file(series[1], kind=kind))
+                os.remove(self._thumb_file(*old, kind=kind))
         if gen != self._thumb_gen:
             return
         for i in range(self.series.count()):
@@ -5147,8 +5150,9 @@ class LibraryPage(QWidget):
         if uid is not None:
             self.open_study(uid, series_uid)
 
-    def open_study(self, study_uid, series_uid='', root_id=None):
-        """This one, whatever is chosen in the list by now.  root_id: the folder that what was
+    def open_study(self, study_uid, series_uid='', root_id=None, picture=''):
+        """This one, whatever is chosen in the list by now.  picture: the file that stands for
+        the series there.  root_id: the folder that what was
         clicked belongs to, and only from there: another may not hide the diagnosis.  Where they
         are hidden it is always the collection shown, also for a thumbnail of the view before."""
         only = self._only_root()
@@ -5156,9 +5160,9 @@ class LibraryPage(QWidget):
         self._flush_edits()
         n = self.model.row_of(study_uid)
         if n >= 0:
-            self._open_row(self.model.rows[n], series_uid, root_id)
+            self._open_row(self.model.rows[n], series_uid, root_id, picture)
 
-    def _open_row(self, row, series_uid='', root_id=None):
+    def _open_row(self, row, series_uid='', root_id=None, picture=''):
         """-> False if the user has to wait before any study can be opened."""
         uid, rows, read_again = row['study_uid'], self.model.rows, []
 
@@ -5184,7 +5188,7 @@ class LibraryPage(QWidget):
             self._apply([uid], status=STATUS_ACTIVE)
             if uid == self._detail_uid:
                 self._check_status(STATUS_ACTIVE)
-        self.open_files.emit(paths, f"study:{uid}@{rid}", series_uid)
+        self.open_files.emit(paths, f"study:{uid}@{rid}", series_uid, picture)
 
     def _find_files(self, uid, places, ready=lambda rid: True):
         """The files of a study in the first of these places where there are any: the drive may
@@ -5402,13 +5406,13 @@ class LibraryPage(QWidget):
         study, rid = self._series_sig[:2]
         if (only := self._only_root()) is not None:     # as in open_study: they may be those of the view before
             rid = only
-        series = item.data(Qt.ItemDataRole.UserRole) or ''
+        series, picture = item.data(Qt.ItemDataRole.UserRole) or '', item.data(_PICTURE)
         menu = QMenu(self)
         a_open = menu.addAction(self._tr('lib_open'))
         a_export = menu.addAction(self._tr('lib_ex_series'))
         chosen = menu.exec(self.series.viewport().mapToGlobal(pos))
         if chosen is a_open:
-            self.open_study(study, series, rid)
+            self.open_study(study, series, rid, picture)
         elif chosen is a_export:
             self.export_studies_dialog([study], rid, series)
 
@@ -6016,7 +6020,8 @@ class LibraryPage(QWidget):
             rec = index_record(ds)
             rows.append(({**rec, 'study_uid': mark['study']}, mark,
                          {'number': rec['series_number'], 'series': rec['series_desc'],
-                          'modality': rec['modality'], 'image': rec['instance_number']}))
+                          'modality': rec['modality'], 'image': rec['instance_number'],
+                          'patient': (rec['patient_name'], rec['patient_id'])}))
         self._measured_dialog(rows, rid)
 
     def _measured_dialog(self, rows, rid):
@@ -6049,10 +6054,11 @@ class LibraryPage(QWidget):
         patient, pid, *rest = tr('lib_ms_head').split('|')
         table = [[patient, *([] if anonymous else [pid]), *(tr(f'lib_f_{f}') for f in fields), *rest]]
         for study, mark, where in rows:
+            name, pid = where['patient'] or (('', '') if study.get('patients') else (study['patient_name'], study['patient_id']))
             i = self.model.row_of(study['study_uid'])
             entered = self.model.rows[i]['fields'].get(rid, {}) if i >= 0 else {}
             table.append([
-                study['patient_name'], *([] if anonymous else [study['patient_id']]),
+                name, *([] if anonymous else [pid]),
                 *(_choice_text(tr, f, entered.get(f, '')) for f in fields),
                 _fmt_day(study['study_date']), study['description'], where['modality'],
                 where['number'], where['series'], where['image'], mark['frame'] or None,

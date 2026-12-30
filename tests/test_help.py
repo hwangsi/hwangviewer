@@ -90,7 +90,7 @@ class HelpTests(Waits, unittest.TestCase):
         named = set()
         for part in re.split(r' / |, | → ', said.replace('Ctrl+1 / 2 / 3', 'Ctrl+1 / Ctrl+2 / Ctrl+3')):
             for word in part.split():
-                if re.fullmatch(r'(Ctrl\+|Shift\+|Alt\+)*([A-Z0-9]|F\d+|Tab|Space)', word):
+                if re.fullmatch(r'(Ctrl\+|Shift\+|Alt\+)*([A-Z0-9]|F\d+|Tab|Space|Esc)', word):
                     named.add(word)
         named -= {'A'}
         of_lists = {'Ctrl+F', 'Ctrl+A'}                 # keys of the library's page, not of the window

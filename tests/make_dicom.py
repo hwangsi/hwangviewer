@@ -225,6 +225,44 @@ def write_twins(one, two, same=('series', 'sop'), n=3):
     return study, other, series
 
 
+def write_b_value(folder, b, n=5, **tags):
+    """MR images of one b-value: {b}-1.dcm, ..."""
+    for k in range(1, n + 1):
+        path = os.path.join(folder, f'{b}-{k}.dcm')
+        write_file(path, modality='MR', series_description='DWI', instance_number=k, **tags)
+        ds = pydicom.dcmread(path)
+        ds.DiffusionBValue = float(b)
+        ds.save_as(path)
+
+
+def write_mixed(root):
+    """Two b-values that are not one DWI.  mixed: of two patients with the same UIDs, and
+    another series, of a third, and a file that does not say whose it is.  nouids: of two days of
+    one patient, each in its folder.  copies: images, and those of a program that de-identified
+    them and left the UIDs; it is made here with other pixels, so that the values tell."""
+    folder, study, series = os.path.join(root, 'mixed'), generate_uid(), generate_uid()
+    for b, who in ((0, 'ONE'), (1000, 'TWO')):
+        write_b_value(folder, b, study_uid=study, series_uid=series, patient_name=f'{who}^MIXED', patient_id=who)
+    write_b_value(os.path.join(folder, 'more'), 50, study_uid=study, series_uid=generate_uid(), series_number=2,
+                  patient_name='THREE^MIXED', patient_id='THREE')
+    write_b_value(os.path.join(folder, 'nobody'), 2000, 1, study_uid=study, series_uid=series, patient_name='',
+                  patient_id='', birth_date='')
+    study, series, sops = generate_uid(), generate_uid(), [generate_uid() for _ in range(3)]
+    for name, pid in (('ORIGINAL^COPIED', 'C1'), ('CODE-002', 'CODE-002')):
+        for k, sop in enumerate(sops, 1):
+            path = os.path.join(root, 'copies', pid, f'{k}.dcm')
+            write_file(path, study_uid=study, series_uid=series, sop_uid=sop, instance_number=k, patient_name=name,
+                       patient_id=pid)
+            if pid != 'C1':
+                ds = pydicom.dcmread(path)
+                ds.PatientIdentityRemoved = 'YES'
+                ds.PixelData = (4095 - ds.pixel_array).astype(np.uint16).tobytes()
+                ds.save_as(path)
+    for b, day in ((0, '20261101'), (1000, '20261102')):
+        write_b_value(os.path.join(root, 'nouids', day), b, study_uid='', series_uid='', study_date=day,
+                      patient_name='NOUID^DAYS', patient_id='N1')
+
+
 def write_demo(root):
     """A small made-up library: several patients, modalities and dates; among them
     a large series, a DWI with three b-values in one series, a clip in colour with

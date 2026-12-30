@@ -76,7 +76,7 @@ class LibraryPageTests(Waits, unittest.TestCase):
                                 os.path.join(self.tmp, 'thumbs'))
         self.addCleanup(close_page, self.page)
         self.page.message.connect(self.messages.append)
-        self.page.open_files.connect(lambda *a: self.opened.append(a))
+        self.page.open_files.connect(lambda *a: self.opened.append(a[:3]))
         self.page.resize(1400, 900)
         self.page.show()
         with at_once(self.page):
@@ -503,6 +503,8 @@ class LibraryPageTests(Waits, unittest.TestCase):
         left, C = Qt.MouseButton.LeftButton, hv_library_ui
         page.resize(2200, page.height())
         self.pump(0.02)
+        if page.width() < 2200:
+            self.skipTest('a real window, and the screen is too small for it')
         order = hh.sortIndicatorSection(), hh.sortIndicatorOrder()
 
         def pull(column, by, steps=5):
@@ -861,7 +863,7 @@ class LibraryPageTests(Waits, unittest.TestCase):
         self.warned = []
         self.page._warn = self.warned.append
         self.page.message.connect(self.messages.append)
-        self.page.open_files.connect(lambda *a: self.opened.append(a))
+        self.page.open_files.connect(lambda *a: self.opened.append(a[:3]))
         self.page.resize(1400, 900)
         self.page.show()
         self.page.reload()

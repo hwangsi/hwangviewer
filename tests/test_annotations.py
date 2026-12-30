@@ -4,6 +4,7 @@ in a temporary folder.  Needs PyQt6; no display.
     python -m unittest discover -s tests
 """
 
+import csv
 import os
 import shutil
 import sqlite3
@@ -31,10 +32,13 @@ except ImportError:
 
 import pydicom                                                      # noqa: E402
 from pydicom.uid import generate_uid                                # noqa: E402
+import hv_library                                                   # noqa: E402
 import hv_marks as hvm                                              # noqa: E402
 from qt_cleanup import close_viewer                                 # noqa: E402
 from qt_wait import Waits, at_once                                  # noqa: E402
-from make_dicom import numbers_again, region, write_file, write_study, write_twins, write_us     # noqa: E402
+from test_collections_ui import cells                               # noqa: E402
+from make_dicom import (                                            # noqa: E402
+    numbers_again, region, write_b_value, write_file, write_study, write_twins, write_us)
 
 LEFT = getattr(Qt, 'MouseButton', None) and Qt.MouseButton.LeftButton if HAVE_QT else None
 
@@ -227,21 +231,243 @@ class Drawing(Case):
             self.key(key, modifier)
         self.key(Qt.Key.Key_Return)
         self.near(panel.annotations()[-1]['points'], corners)
-        # given up, first the outline and then the tool
+        # given up
         self.mouse('Click', panel, 45, 20)
         self.mouse('Click', panel, 45, 40)
         self.assertTrue(panel.is_outlining())
         self.key(Qt.Key.Key_Escape)
         self.assertEqual((panel.is_outlining(), len(panel.annotations()), self.win._annotation_tool),
-                         (False, 1, 'polygon'))
-        self.key(Qt.Key.Key_Escape)
-        self.assertEqual(self.win._annotation_tool, 'none')
+                         (False, 1, 'none'))
         # two points are no outline
         self.tool('polygon')
         self.mouse('Click', panel, 50, 10)
         self.mouse('Click', panel, 50, 20)
         self.key(Qt.Key.Key_Return)
         self.assertEqual((panel.is_outlining(), len(panel.annotations())), (False, 1))
+
+    def lit(self):
+        """The one button that says what the left button of the mouse does; the cursor agrees."""
+        win = self.win
+        lit = [a.text().split()[-1] for a in (win._pointer_action, win._pan_action, *win._annotation_actions.values())
+               if a.isChecked()]
+        self.assertEqual(len(lit), 1, lit)
+        shape = {'Pointer': Qt.CursorShape.ArrowCursor, 'Pan': Qt.CursorShape.OpenHandCursor}.get(
+            lit[0], Qt.CursorShape.CrossCursor)
+        self.assertEqual({p.cursor().shape() for p in win.viewer_grid.panels}, {shape}, lit)
+        return lit[0]
+
+    def test_back_to_the_pointer(self):
+        win, panel = self.win, self.open()[0]
+        self.assertEqual(self.lit(), 'Pointer')
+        button = next(filter(None, (tb.widgetForAction(win._pointer_action) for tb in win._dynamic_toolbars)))
+        ways = {'Esc': lambda: self.key(Qt.Key.Key_Escape),
+                # (after a double-click in the list the keys go there)
+                'Esc in the list': lambda: (win.sidebar.lw.setFocus(), self.key(Qt.Key.Key_Escape)),
+                'button': lambda: QTest.mouseClick(button, LEFT),
+                'menu': win._pointer_action.trigger}
+        for name, way in ways.items():
+            for tool, label in (('measure', 'Measure'), ('arrow', 'Arrow'), ('text', 'Text'), ('roi', 'ROI'), ('polygon', 'Polygon')):
+                with self.subTest(way=name, tool=tool):
+                    win._annotation_actions[tool].trigger()
+                    self.assertEqual((self.lit(), win._annotation_tool), (label, tool))
+                    way()
+                    self.assertEqual((self.lit(), win._annotation_tool), ('Pointer', 'none'))
+                    way()                                       # once more changes nothing
+                    self.assertEqual((self.lit(), win._annotation_tool), ('Pointer', 'none'))
+            with self.subTest(way=name, tool='pan'):
+                win._pan_action.trigger()
+                self.assertEqual((self.lit(), win._pan_mode), ('Pan', True))
+                way()
+                self.assertEqual((self.lit(), win._pan_mode), ('Pointer', False))
+        # The mouse pages through the images again, and nothing was drawn meanwhile.
+        idx = panel.idx
+        self.drag(panel, (10, 10), (14, 10), (20, 10))
+        self.assertNotEqual(panel.idx, idx)
+        self.assertEqual(self.library.marks_of(self.uid), [])
+
+    def test_esc_drops_what_is_half_drawn(self):
+        panel = self.open()[0]
+        for tool in ('measure', 'roi', 'arrow'):
+            self.tool(tool)
+            self.mouse('Press', panel, 10, 10)
+            self.mouse('Move', panel, 20, 30)
+            self.assertIsNotNone(panel._drawing)
+            self.key(Qt.Key.Key_Escape)
+            self.mouse('Release', panel, 25, 35)
+            self.assertEqual((panel.annotations(), self.win._annotation_tool), ([], 'none'), tool)
+        self.tool('polygon')
+        for p in ((10, 20), (10, 40), (30, 40)):
+            self.mouse('Click', panel, *p)
+        self.win._pointer_action.trigger()
+        self.assertEqual((panel.is_outlining(), panel.annotations(), self.lit()), (False, [], 'Pointer'))
+        # One that is moved goes back to where it was.
+        self.tool('measure')
+        self.drag(panel, (10, 10), (20, 20), (30, 40))
+        self.key(Qt.Key.Key_Escape)
+        was = panel.annotations()
+        self.mouse('Press', panel, 20, 25)
+        self.mouse('Move', panel, 40, 30)
+        self.key(Qt.Key.Key_Escape)
+        self.mouse('Release', panel, 40, 30)
+        self.assertEqual(panel.annotations(), was)
+
+    def test_pointer_in_another_tab_drops_what_is_half_drawn_in_this_one(self):
+        win = self.win
+        panel, first = self.open()[0], win._session
+        self.dwi()
+        self.open('dwi')
+        second = win._session
+        for back in (lambda: self.key(Qt.Key.Key_Escape), win._pointer_action.trigger, win._pan_action.trigger,
+                     lambda: win._annotation_actions['roi'].trigger()):
+            win._on_tab_changed(win._tab_index(first))
+            self.tool('polygon')
+            for p in ((10, 20), (10, 40), (30, 40)):
+                self.mouse('Click', panel, *p)
+            self.assertTrue(panel.is_outlining())
+            win._on_tab_changed(win._tab_index(second))
+            back()
+            win._on_tab_changed(win._tab_index(first))
+            self.assertFalse(panel.is_outlining())
+            self.key(Qt.Key.Key_Return)
+            self.mouse('Click', panel, 20, 50, Qt.MouseButton.RightButton)
+            self.assertEqual(self.library.marks_of(self.uid), [])
+            win._use_pointer()
+
+    def test_what_is_being_moved_stays_where_it_was_when_the_tool_is_changed_in_another_tab(self):
+        win = self.win
+        panel, first = self.open()[0], win._session
+        self.tool('roi')
+        self.drag(panel, (10, 10), (20, 20), (30, 30))
+        was, = self.library.marks_of(self.uid)
+        self.dwi()
+        self.open('dwi')
+        second = win._session
+        for back in (lambda: self.key(Qt.Key.Key_Escape), win._pan_action.trigger,
+                     lambda: win._annotation_actions['measure'].trigger()):
+            win._on_tab_changed(win._tab_index(first))
+            win._use_pointer()
+            self.mouse('Press', panel, 20, 20)
+            self.mouse('Move', panel, 30, 40)
+            self.assertEqual(panel._drawing['what'], 'move')
+            win._on_tab_changed(win._tab_index(second))
+            back()
+            win._on_tab_changed(win._tab_index(first))
+            self.assertIsNone(panel._drawing)
+            self.mouse('Release', panel, 30, 40)
+            self.assertEqual(self.library.marks_of(self.uid), [was])
+            self.assertEqual(panel.annotations(), [was])
+
+    def test_a_button_says_so_from_the_start(self):
+        self.assertEqual(self.lit(), 'Pointer')
+        self.dwi()
+        self.assertEqual(len(self.open('dwi')), 1)          # one series: the layout stays as it is
+        self.assertEqual(self.lit(), 'Pointer')
+        self.win._close_all_sessions()
+        self.assertEqual(self.lit(), 'Pointer')
+
+    def test_esc_while_the_image_is_moved(self):
+        """What is left of that drag is not for paging through the images."""
+        for off in (lambda: self.key(Qt.Key.Key_Escape), lambda: self.key(Qt.Key.Key_P)):
+            panel = self.open()[0]
+            panel.show_frame(1)
+            self.win._toggle_pan_mode()
+            idx = panel.idx
+            self.mouse('Press', panel, 10, 10)
+            self.mouse('Move', panel, 14, 14)
+            moved = panel._pan_offset_x, panel._pan_offset_y
+            self.assertNotEqual(moved, (0, 0))
+            off()
+            self.assertEqual(self.lit(), 'Pointer')
+            for row in (30, 50):
+                self.mouse('Move', panel, row, 14)
+            self.mouse('Release', panel, 50, 14)
+            self.assertEqual((panel.idx, (panel._pan_offset_x, panel._pan_offset_y)), (idx, moved))
+            self.drag(panel, (10, 10), (20, 10), (40, 10))      # the next one is
+            self.assertNotEqual(panel.idx, idx)
+            self.win.reset_image_offset()
+
+    def test_nobody_draws_unseen(self):
+        """The annotations were hidden (T) in a tab, or after the tool was chosen."""
+        win = self.win
+        self.dwi()
+        self.open('dwi')
+        hidden = win._session
+        for _ in range(2):
+            win.viewer_grid.toggle_tags_all()
+        self.open('a')
+        self.tool('roi')
+        win._on_tab_changed(win._tab_index(hidden))
+        panel = win.viewer_grid.panels[0]
+        for n in (1, 2):
+            self.assertFalse(panel.show_annotations)
+            self.drag(panel, (10, 10 * n), (20, 10 * n + 6), (30, 10 * n + 12))
+            self.assertTrue(all(p.show_annotations and not p.show_tags for p in win.viewer_grid.panels))
+            self.assertEqual(len(panel.annotations()), n)
+            while panel.show_annotations:
+                win.viewer_grid.toggle_tags_all()
+            win.viewer_grid.panels[0].set_overlay_visibility(False, False)
+
+    def test_another_layout_while_an_area_is_chosen(self):
+        win, failed = self.win, []
+        self.open()
+        win._change_layout('2x2')
+        self.tool('roi')
+        with mock.patch.object(sys, 'excepthook', lambda *what: failed.append(what)):
+            for change in (lambda: win._change_layout('1x1'), lambda: win._change_layout('2x2'), win._toggle_panel_zoom):
+                win.copy_area()
+                self.assertEqual(len([s for s in win.viewer_grid.findChildren(dv._AreaSelector) if s.isVisible()]), 1)
+                change()
+                self.pump(0.05)
+                self.assertEqual([s for s in win.viewer_grid.findChildren(dv._AreaSelector) if s.isVisible()], [])
+                self.assertEqual(self.lit(), 'ROI')
+                self.assertEqual([p._active for p in win.viewer_grid.panels],
+                                 [p is win.viewer_grid.active_panel for p in win.viewer_grid.panels])
+        self.key(Qt.Key.Key_Escape)
+        self.assertEqual((self.lit(), failed), ('Pointer', []))
+
+    def test_the_tool_stays_chosen_in_another_layout_or_tab(self):
+        win = self.win
+        self.open()
+        self.dwi()
+        win._annotation_actions['roi'].trigger()
+        for change in (lambda: win._change_layout('2x2'), win._toggle_panel_zoom, win._toggle_panel_zoom,
+                       lambda: self.open('dwi'), lambda: win._step_tab(-1)):
+            change()
+            self.assertEqual((self.lit(), win._annotation_tool), ('ROI', 'roi'))
+        win._toggle_pan_mode()
+        self.assertEqual((self.lit(), win._annotation_tool), ('Pan', 'none'))
+        win._change_layout('3x3')
+        self.assertEqual(self.lit(), 'Pan')
+        win._annotation_actions['roi'].trigger()
+        self.assertEqual((self.lit(), win._pan_mode), ('ROI', False))
+        win._annotation_actions['roi'].trigger()                # its button a second time, as ever
+        self.assertEqual(self.lit(), 'Pointer')
+
+    def test_esc_belongs_to_the_library_there(self):
+        win = self.win
+        self.open()
+        win._annotation_actions['roi'].trigger()
+        win._show_library(True)
+        self.assertFalse(win._pointer_action.isEnabled())
+        win.library_page.search.setText('x')
+        win.library_page.search.setFocus()
+        self.key(Qt.Key.Key_Escape)
+        self.assertEqual((win.library_page.search.text(), win._annotation_tool), ('', 'roi'))
+        win._show_library(False)
+        self.assertEqual(self.lit(), 'ROI')
+
+    def test_esc_ends_first_the_choice_of_an_area(self):
+        win = self.win
+        self.open()
+        for focus in (lambda: None, win.sidebar.lw.setFocus):
+            win._annotation_actions['roi'].trigger()
+            win.copy_area()
+            focus()
+            self.key(Qt.Key.Key_Escape)
+            self.assertEqual([s for s in win.viewer_grid.findChildren(dv._AreaSelector) if s.isVisible()], [])
+            self.assertEqual((self.lit(), self.said()), ('ROI', dv.tr('status_area_cancel')))
+            self.key(Qt.Key.Key_Escape)
+            self.assertEqual(self.lit(), 'Pointer')
 
     def test_outlines_traced(self):
         panel = self.open()[0]
@@ -955,6 +1181,373 @@ class Shared(Case):
         self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)      # one step
         self.assertEqual(self.library.marks_of(self.uid), [])
 
+    def test_a_region_does_not_go_to_another_study_of_the_group(self):
+        """Panels that page together may show several patients, or two studies of one: a place in
+        the one is no place in the other."""
+        def study(folder, series=('one', 'two'), study_uid=None, **who):
+            uid = study_uid or generate_uid()
+            for n, name in enumerate(series, 1):
+                of = generate_uid()
+                for k in range(1, 4):
+                    path = os.path.join(self.data, 'mix', folder, f'{name}-{k}.dcm')
+                    write_file(path, study_uid=uid, series_uid=of, modality='MR', series_number=n,
+                               series_description=f'{folder} {name}', instance_number=k, **who)
+                    ds = pydicom.dcmread(path)
+                    ds.ImagePositionPatient = [0, 0, k * 3.0]
+                    ds.save_as(path)
+            return uid
+        x1 = study('x1', patient_name='KIM^A', patient_id='X1')
+        x2 = study('x2', patient_name='LEE^B', patient_id='X2')
+        later = study('x1b', patient_name='KIM^A', patient_id='X1')
+        study('x3', study_uid=x1, patient_name='PARK^C', patient_id='X3')           # (programs do that)
+        study('x4', study_uid=x1, patient_name='kim a', patient_id='X1')            # one patient, written otherwise
+        panels = self.open('mix')
+        self.assertGreaterEqual(len(panels), 9)
+        named = {label.split('] ')[1].rsplit(' (', 1)[0]: i for i, (label, _pairs) in enumerate(self.win._series_list)}
+        first, second = panels[:2]
+        self.win._show_series(named['x1 one'], first)
+        first.sync_manager.ctrl_clear()
+        for panel in (first, second):
+            first.sync_manager.ctrl_add(panel)
+        for there, goes in (('x1 two', True), ('x2 one', False), ('x1b one', False), ('x3 one', False), ('x4 one', True)):
+            self.win._show_series(named[there], second)
+            self.assertTrue(first.sync_manager.is_active)
+            first.show_frame(0)
+            second.show_frame(2)
+            for tool, points in (('roi', ((10, 10), (20, 20), (30, 30))), ('polygon', ((10, 20), (10, 40), (30, 40), (30, 20)))):
+                with self.subTest(there, tool=tool):
+                    self.tool(tool)
+                    self.drag(first, *points)
+                    marks = [m for uid in (x1, x2, later) for m in self.library.marks_of(uid)]
+                    self.assertEqual(sorted(m['image'] for m in marks), sorted(
+                        [first.mark_key()[0]] + [second.mark_key()[0]] * goes))
+                    self.assertEqual((len(first.annotations()), len(second.annotations()), second.idx),
+                                     (1, int(goes), 0 if goes else 2))
+                    self.assertEqual(self.said() == dv.tr('mark_left_out').format(n=1), not goes)
+                    self.win.statusBar().clearMessage()
+                    self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+                    self.assertEqual([m for uid in (x1, x2, later) for m in self.library.marks_of(uid)], [])
+
+    SHAPES = (('roi', ((10, 10), (20, 20), (30, 30))), ('polygon', ((10, 20), (10, 40), (30, 40), (30, 20))))
+
+    def test_a_region_does_not_go_to_a_b_value_of_another_day(self):
+        """Files that have the same UIDs of study and series, though they are of two studies."""
+        folder = self.dwi()
+
+        def change(which, **tags):
+            for path in Path(folder).glob(which):
+                ds = pydicom.dcmread(path)
+                for tag, value in tags.items():
+                    setattr(ds, tag, value)
+                ds.save_as(path)
+        for name, tags, goes in (('nobody', {}, True), ('another day', {'StudyDate': '20261202'}, False),
+                                 ('no day', {'StudyDate': ''}, True)):
+            change('*.dcm', PatientName='', PatientID='', PatientBirthDate='', StudyDate='20261201')
+            change('1000-*.dcm', **tags)
+            panel = self.open('dwi')[0]
+            self.assertIsNotNone(panel.dwi_info)
+            for tool, points in self.SHAPES:
+                with self.subTest(name, tool=tool):
+                    self.win.statusBar().clearMessage()
+                    self.tool(tool)
+                    self.drag(panel, *points)
+                    self.assertEqual(len(self.library.marks_of(self.uid)), 1 + goes)
+                    self.assertEqual(self.said() == dv.tr('mark_left_out').format(n=1), not goes)
+                    self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+                    self.assertEqual(self.library.marks_of(self.uid), [])
+
+    def test_files_without_uids_in_two_folders_are_two_series(self):
+        """Nothing says that they are of one study, and the library has two."""
+        for folder, who in (('blank', dict(patient_name='', patient_id='', birth_date='')),
+                            ('one', dict(patient_name='KIM^MIN', patient_id='123', birth_date='20000101'))):
+            for day, b in ((1, 0), (2, 1000)):
+                write_b_value(os.path.join(self.data, folder, f'day{day}'), b, 2, study_uid='', series_uid='',
+                              study_date=f'2026110{day}', **who)
+            for registered in (False, True):
+                if registered:
+                    root = self.library.add_root(os.path.join(self.data, folder))[0]
+                    self.library.scan_root(root)
+                panels = self.open(folder)
+                self.assertEqual([len(pairs) for _label, pairs in self.win._series_list], [2, 2])
+                first, second = panels[:2]
+                self.assertIsNone(first.dwi_info)
+                first.sync_manager.ctrl_clear()
+                for panel in (first, second):
+                    first.sync_manager.ctrl_add(panel)
+                for tool, points in self.SHAPES:
+                    with self.subTest(folder, registered=registered, tool=tool):
+                        self.tool(tool)
+                        self.drag(first, *points)
+                        self.assertEqual((len(first.annotations()), second.annotations()), (1, []))
+                        self.assertEqual(self.said(), dv.tr('mark_left_out').format(n=1))
+                        mark, = first.annotations()
+                        self.assertEqual([m['id'] for m in self.library.marks_on({mark['image']})], [mark['id']])
+                        if registered:
+                            self.assertEqual(len(self.library.marks_of(mark['study'])), 1)
+                        self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+                        self.assertEqual(first.annotations(), [])
+
+    def test_a_series_without_its_uid_is_one_in_each_folder(self):
+        study = generate_uid()
+        for day, b in ((1, 0), (2, 1000)):
+            write_b_value(os.path.join(self.data, 'half', f'part{day}'), b, 2, study_uid=study, series_uid='')
+        self.open('half')
+        self.assertEqual([len(pairs) for _label, pairs in self.win._series_list], [2, 2])
+
+    def test_a_file_without_uids_that_is_there_twice_is_one_line_in_the_table(self):
+        """There is a series for each folder, and one annotation, as it is the same image."""
+        path = os.path.join(self.data, 'nouids', 'a', '1.dcm')
+        write_file(path, study_uid='', series_uid='', patient_id='N1', patient_name='NO^UID')
+        os.makedirs(os.path.join(self.data, 'nouids', 'b'))
+        shutil.copy(path, os.path.join(self.data, 'nouids', 'b', '1.dcm'))
+        panels = [p for p in self.open('nouids') if p.series]
+        self.tool('roi')
+        self.drag(panels[0], (10, 10), (20, 20), (30, 30))
+        self.tool('none')
+        self.assertEqual([len(p.annotations()) for p in panels], [1, 1])
+        self.assertEqual({who: [name for name, _mean in rows] for who, rows in
+                          self.tables(self.win._save_measurements).items()}, {'N1': ['NO UID']})
+
+    def test_a_table_has_the_name_and_the_number_that_the_file_has(self):
+        """Also of one patient: what is missing in a file is not taken from another."""
+        study, files = generate_uid(), (('123', 'KIM^MIN'), ('', 'KIM^MIN'), ('', '김민'))
+        for n, (pid, name) in enumerate(files):
+            write_file(os.path.join(self.data, 'part', f'{n}.dcm'), study_uid=study, series_uid=generate_uid(),
+                       series_number=n + 1, patient_id=pid, patient_name=name)
+        panels = [p for p in self.open('part') if p.series]
+        self.assertEqual(len(panels), 3)
+        self.tool('roi')
+        for panel in panels:
+            self.drag(panel, (10, 10), (20, 20), (30, 30))
+        self.tool('none')
+        self.library.scan_root(self.library.add_root(os.path.join(self.data, 'part'))[0])
+        page = self.win.library_page
+        page.reload()
+        self.assertEqual(page.model.rows[page.model.row_of(study)]['patients'], [])
+        for save in (self.win._save_measurements, lambda: page.measurements_dialog([study])):
+            self.assertEqual({who: [name for name, _mean in rows] for who, rows in self.tables(save).items()},
+                             {'123': ['KIM MIN'], '': ['KIM MIN', '김민']})
+
+    def copies(self, folder, first, same_image=True):
+        """An image, and one of a program that de-identified it and left all its UIDs, with other
+        pixels.  first: which comes first -> {ID: path}"""
+        study, series, sop = generate_uid(), generate_uid(), generate_uid()
+        paths = {}
+        for n, pid in enumerate((first, 'P1' if first == 'CODE-002' else 'CODE-002')):
+            path = paths[pid] = os.path.join(self.data, folder, str(n), '1.dcm')
+            write_file(path, study_uid=study, series_uid=series, sop_uid=sop if same_image else None, patient_id=pid,
+                       patient_name='ONE^PATIENT' if pid == 'P1' else pid)
+            if pid != 'P1':
+                ds = pydicom.dcmread(path)
+                ds.PatientIdentityRemoved = 'YES'
+                ds.PixelData = (4095 - ds.pixel_array).astype('<u2').tobytes()
+                ds.save_as(path)
+        return study, paths
+
+    def tables(self, save):
+        """What save() writes, as {ID: [(name, mean)]}; the same as a workbook and as text."""
+        page, found = self.win.library_page, []
+        for path in (os.path.join(self.tmp, 'table.csv'), os.path.join(self.tmp, 'table.xlsx')):
+            with mock.patch.object(page, '_ask_table', return_value=path):
+                save()
+            if path.endswith('x'):
+                head, *rows = cells(path)
+            else:
+                with open(path, encoding='utf-8-sig', newline='') as f:
+                    head, *rows = csv.reader(f)
+            by_id = {}
+            for row in rows:
+                by_id.setdefault(row[1], []).append((row[0], round(float(row[head.index('평균')]), 1)))
+            found.append(by_id)
+        self.assertEqual(*found)
+        return found[0]
+
+    def test_a_copy_with_the_same_uids_has_annotations_of_its_own(self):
+        """What was measured in the one patient is not said of the other, on the screen or in a table."""
+        win, page = self.win, self.win.library_page
+        names = {'P1': 'ONE PATIENT', 'CODE-002': 'CODE-002'}
+        for first in ('P1', 'CODE-002'):
+            for same_image in (True, False):
+                folder = f'{first} {same_image}'
+                study, paths = self.copies(folder, first, same_image)
+                for pid, other in (('P1', 'CODE-002'), ('CODE-002', 'P1')):
+                    with self.subTest(folder, drawn=pid):
+                        def panels():
+                            self.open(folder)
+                            found = {str(p.series[0][1].PatientID): p for p in win.viewer_grid.panels if p.series}
+                            self.assertEqual(set(found), set(paths))
+                            return found
+                        there = panels()
+                        there[pid].sync_manager.ctrl_clear()
+                        for panel in there.values():
+                            panel.sync_manager.ctrl_add(panel)
+                        self.tool('roi')
+                        self.drag(there[pid], (10, 10), (20, 20), (30, 30))
+                        self.tool('none')
+                        mark, = there[pid].annotations()
+                        self.assertEqual(there[other].annotations(), [])
+                        self.assertEqual([m['id'] for m in self.library.marks_of(study)], [mark['id']])
+                        with Path(paths[pid]).open('rb') as f:
+                            pixels = pydicom.dcmread(f).pixel_array.astype(float) - 1024
+                        r, c, mask = hvm.inside('roi', mark['points'], pixels.shape)
+                        mean = pixels[r:r + mask.shape[0], c:c + mask.shape[1]][mask].mean()
+                        wanted = {pid: [(names[pid], round(mean, 1))]}
+                        self.assertEqual(self.tables(win._save_measurements), wanted)
+                        # a key image is one of them, too
+                        win.viewer_grid._activate(there[pid])
+                        win._toggle_key_image()
+                        self.assertEqual({who for who, p in there.items()
+                                          if any(m['type'] == 'key' for m in win.marks.on(p.mark_key()))}, {pid})
+                        win._toggle_key_image()
+                        # opened again
+                        win._close_session(win._session)
+                        there = panels()
+                        self.assertEqual((there[pid].annotations(), there[other].annotations()), ([mark], []))
+                        self.assertEqual(self.tables(win._save_measurements), wanted)
+                        # the list in the library has them as one study
+                        rid = self.library.add_root(os.path.join(self.data, folder))[0]
+                        self.library.scan_root(rid)
+                        page.reload()
+                        self.assertEqual(self.tables(lambda: page.measurements_dialog([study])), wanted)
+                        # and one of its own for the other
+                        self.tool('roi')
+                        self.drag(there[other], (10, 10), (20, 20), (30, 30))
+                        self.tool('none')
+                        table = self.tables(win._save_measurements)
+                        self.assertEqual({who: [name for name, _mean in rows] for who, rows in table.items()},
+                                         {who: [name] for who, name in names.items()})
+                        self.assertEqual(table[pid], wanted[pid])
+                        self.assertNotAlmostEqual(table[other][0][1], table[pid][0][1], delta=100)
+                        self.assertEqual(self.tables(lambda: page.measurements_dialog([study])), table)
+                        for panel in there.values():
+                            self.assertTrue(panel.delete_last_annotation())
+                        self.library.remove_root(rid)
+                        win._close_session(win._session)
+
+    def test_annotations_of_which_nobody_knows_whose_they_are(self):
+        """Drawn while only one of two files with the same UIDs was there: not shown on both, and
+        the user is told."""
+        win, page = self.win, self.win.library_page
+        study, paths = self.copies('two', 'P1')
+        away = shutil.move(paths['CODE-002'], os.path.join(self.tmp, 'away.dcm'))
+        panel = self.open('two')[0]
+        self.tool('roi')
+        self.drag(panel, (10, 10), (20, 20), (30, 30))
+        self.tool('none')
+        mark, = panel.annotations()
+        self.assertNotIn(dv.tr('marks_unclear').format(n=1), self.said())
+        win._close_session(win._session)
+        shutil.move(away, paths['CODE-002'])
+        panels = [p for p in self.open('two') if p.series]
+        self.assertEqual([p.annotations() for p in panels], [[], []])
+        self.assertEqual(self.said(), dv.tr('marks_unclear').format(n=1))
+        said = []
+        with mock.patch.object(page, '_tell', lambda *a: said.append(a[0])):
+            win._save_measurements()
+        self.assertEqual(said, [dv.tr('lib_ms_none')])
+        # the library has it, and does not say whose it is
+        self.library.scan_root(self.library.add_root(os.path.join(self.data, 'two'))[0])
+        page.reload()
+        table = self.tables(lambda: page.measurements_dialog([study]))
+        self.assertEqual({who: [name for name, _mean in rows] for who, rows in table.items()}, {'': ['']})
+        win._close_session(win._session)
+        os.remove(paths['CODE-002'])
+        self.assertEqual((self.open('two')[0].annotations(), self.said()), ([], dv.tr('marks_unclear').format(n=1)))
+        self.assertEqual(self.open('two', self.window())[0].annotations(), [mark])       # started again
+
+    def test_a_file_of_which_nobody_knows_whose_it_is(self):
+        """Beside two patients with the same UIDs: nothing goes to it, and nothing from it."""
+        win, study, series = self.win, generate_uid(), generate_uid()
+        for n, (pid, name) in enumerate((('X1', 'FIRST^ONE'), ('X2', 'SECOND^TWO'), ('', ''), ('', ''))):
+            write_b_value(os.path.join(self.data, 'three'), n * 100, 1, study_uid=study, series_uid=series,
+                          patient_id=pid, patient_name=name, birth_date='')
+        self.open('three')
+        there = {str(p.series[0][1].PatientID): p for p in win.viewer_grid.panels if p.series}
+        self.assertEqual({who: len(p.series) for who, p in there.items()}, {'X1': 1, 'X2': 1, '': 2})
+        self.assertEqual(win._session.title, 'three (2명)')
+        for who, panel in there.items():
+            for tool, points in self.SHAPES:
+                with self.subTest(who, tool=tool):
+                    panel.sync_manager.ctrl_clear()
+                    for p in there.values():
+                        panel.sync_manager.ctrl_add(p)
+                    self.tool(tool)
+                    self.drag(panel, *points)
+                    self.assertEqual({w: len(p.annotations()) for w, p in there.items()}, {w: int(w == who) for w in there})
+                    self.assertEqual(self.said(), dv.tr('mark_left_out').format(n=2 if who else 3))
+                    self.assertEqual(len(self.library.marks_of(study)), 1)
+                    self.assertEqual([*self.tables(win._save_measurements)], [who])
+                    self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+                    self.assertEqual(self.library.marks_of(study), [])
+
+    def test_what_was_left_out_is_not_said_of_the_next_one(self):
+        folder = self.dwi()
+        path = os.path.join(folder, '1000-1.dcm')
+        ds = pydicom.dcmread(path)
+        ds.StudyDate = '20261202'
+        ds.save_as(path)
+        panel = self.open('dwi')[0]
+        self.tool('roi')
+        for k, n in ((0, 1), (1, 2), (0, 1)):
+            panel.show_frame(k)
+            before = len(self.library.marks_of(self.uid))
+            self.drag(panel, (10, 10), (20, 20), (30, 30))
+            self.assertEqual(len(self.library.marks_of(self.uid)) - before, n)
+            self.assertEqual(self.said(), dv.tr('mark_left_out').format(n=1) if n == 1 else '')
+            self.assertTrue(panel.delete_last_annotation())
+        self.win.statusBar().showMessage('something else')
+        panel.show_frame(1)
+        self.drag(panel, (10, 10), (20, 20), (30, 30))
+        self.assertEqual(self.said(), 'something else')
+
+    def test_which_images_are_of_one_study(self):
+        def image(folder, study=None, name='', pid='', day=''):
+            ds = pydicom.Dataset()
+            ds.PatientName, ds.PatientID, ds.StudyDate = name, pid, day
+            if study is not None:
+                ds.StudyInstanceUID = study
+            return os.path.join(self.tmp, folder, 'x.dcm'), ds
+        def one(a, b):
+            """As in one tab, whichever was read first."""
+            hv_library.tell_apart([a, b], self.win._study_of)
+            return self.win.marks.one_study(a, b)
+        known = {os.path.join(self.tmp, folder, 'x.dcm'): 'x2-study-1' for folder in ('k1', 'k2')}
+        with mock.patch.object(self.library, 'study_at', lambda path: known.get(str(path), '')):
+            for a, b, wanted in (
+                    (image('a', '1.2'), image('b', '1.2'), True),
+                    (image('a', '1.2'), image('a', '1.3'), False),
+                    (image('a', '1.2', 'KIM^A', '1'), image('b', '1.2', 'kim a', '1'), True),
+                    (image('a', '1.2', 'KIM^A', '1'), image('b', '1.2', '', ''), True),
+                    (image('a', '1.2', 'KIM^A', '1'), image('b', '1.2', 'KIM^A', '2'), False),
+                    (image('a', '1.2', 'KIM^A'), image('a', '1.2', 'LEE^B'), False),
+                    (image('a', '1.2', day='20261101'), image('a', '1.2', day='20261101'), True),
+                    (image('a', '1.2', day='20261101'), image('a', '1.2'), True),
+                    (image('a', '1.2', 'KIM^A', '1', '20261101'), image('a', '1.2', 'KIM^A', '1', '20261102'), False),
+                    (image('a', day='20261101'), image('a', day='20261102'), False),
+                    # without UIDs: by what the library knows, else by the folder
+                    (image('k1'), image('k2'), True),
+                    (image('a'), image('a'), True),
+                    (image('a', ''), image('b'), False),
+                    (image('a'), image('k1'), False),
+                    (image('a', '1.2'), image('a'), False)):
+                with self.subTest(a=a, b=b):
+                    self.assertEqual((one(a, b), one(b, a)), (wanted, wanted))
+
+    def test_the_cross_is_not_that_of_the_series_before(self):
+        win = self.win
+        folder = self.dwi()
+        write_us(os.path.join(folder, 'us.dcm'), study_uid=self.uid)
+        panels = self.open('dwi')
+        self.assertGreaterEqual(len(panels), 2)
+        dwi = next(i for i, (_label, pairs) in enumerate(win._series_list) if pairs[0][1].Modality == 'MR')
+        win._toggle_cross_link()
+        for i in (1 - dwi, dwi):
+            win._show_series(dwi, panels[0])
+            self.mouse('Click', panels[0], 20, 30)
+            self.assertIsNotNone(panels[0]._crosshair)
+            win._show_series(i, panels[0])
+            self.assertIsNone(panels[0]._crosshair)
+
     def test_without_a_library(self):
         with mock.patch.object(dv, '_open_library', side_effect=OSError('no')):
             win = self.window()
@@ -1055,13 +1648,15 @@ class Shared(Case):
         panel = self.open()[0]
         self.tool('measure')
         self.drag(panel, (10, 10), (20, 20), (30, 30))
+        before = panel.annotations()
         self.win.viewer_grid.hide_diagnosis(True)
         self.assertEqual(panel.annotations(), [])
-        self.drag(panel, (40, 10), (40, 20), (40, 30))
-        self.assertEqual(panel.annotations(), [])               # (the tool was chosen already)
+        self.drag(panel, (40, 10), (40, 20), (40, 30))          # (the tool was chosen already)
+        drawn, = panel.annotations()
+        self.assertNotEqual(drawn['id'], before[0]['id'])
         self.tool('none')
         self.tool('measure')
-        self.assertEqual(len(panel.annotations()), 1)
+        self.assertEqual(panel.annotations(), [drawn])
         self.win.marks.put([self.win.marks.make('text', panel.series[0], points=[[5, 5]], text='HCC')])
         self.assertEqual([m['type'] for m in panel.annotations()], ['measure'])
 

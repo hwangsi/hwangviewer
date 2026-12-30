@@ -656,8 +656,11 @@ class FieldsPageTests(Waits, unittest.TestCase):
         path = os.path.join(self.lib.root_path(rid), 'collection.json')
 
         def written():
-            with open(path, encoding='utf-8') as f:
-                return json.load(f)['studies'][self.uids[0]]
+            try:
+                with open(path, encoding='utf-8') as f:
+                    return json.load(f)['studies'][self.uids[0]]
+            except PermissionError:                 # on Windows, while another one is put in its place
+                return {}
 
         def one():
             return next(s for s in self.lib.studies() if s['study_uid'] == self.uids[0])

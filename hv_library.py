@@ -1103,6 +1103,127 @@ def _are_two(a, b):
         ''.join(words[0]) in ''.join(words[1]) or ''.join(words[1]) in ''.join(words[0]))
 
 
+def _as_who(pid, name, born, removed=False):
+    pid, name = (' '.join(x.casefold().split()) for x in (pid, name))
+    return pid.lstrip('0') or pid, name, born if born[:4] > '1900' else '', removed
+
+
+def _who(ds):
+    """Whose a header says it is: (ID, name, birth date, whether it was de-identified), '' for
+    what it does not say.  Nobody was born in 1900: that is a date that was emptied."""
+    return _as_who(_tag(ds, 'PatientID'), _person_name(_tag(ds, 'PatientName')),
+                   _digits(_tag(ds, 'PatientBirthDate'), 8),
+                   _tag(ds, 'PatientIdentityRemoved').upper() == 'YES')
+
+
+class _Person:
+    """What several headers say of one patient.  whos: as from _who, one with a number first."""
+
+    def __init__(self, whos):
+        self.whos = list(dict.fromkeys(whos))
+        self.number, *_rest, self.removed = self.whos[0]
+        self.known = [_known(*who[:3]) for who in self.whos]
+        self.names, self.births = (
+            {''.join(filter(str.isalnum, who[n])) or who[n] for who in self.whos if who[n]} for n in (1, 2))
+
+    def is_not(self, other):
+        """Whether they are two patients, or may be: then nothing that belongs to the one is put
+        on the images of the other.  (_are_two is for a mark in the list of studies, which is of
+        use only if it is rare.)  With the same number a name may be written in another way;
+        without one the name and the birth date have to be the same."""
+        if self.removed != other.removed or self.number and other.number and self.number != other.number:
+            return True
+        if self.known[0][0] and other.known[0][0]:
+            return any(_are_two(a, b) for a in self.known for b in other.known)
+        return any(a and b and not a & b for a, b in ((self.names, other.names), (self.births, other.births)))
+
+    def has(self, other):
+        return other.names <= self.names and other.births <= self.births
+
+
+def _sort_out(loose, numbered=()):
+    """loose: persons that may be the same; numbered: others, of whom all are different.
+    -> (the persons there are, those that may be either of two)"""
+    people = [*numbered, *loose]
+    fits = [set() for _ in people]
+    for i in range(len(numbered), len(people)):
+        for j in range(i):
+            if not people[i].is_not(people[j]):
+                fits[i].add(j)
+                fits[j].add(i)
+    either = {i for i, others in enumerate(fits) if any(
+        b not in fits[a] and not (i < len(numbered) and people[i].has(people[a]) and people[i].has(people[b]))
+        for a, b in itertools.combinations(others, 2))}
+    found, done = [], set(either)
+    for i, person in enumerate(people):
+        if i not in done:
+            same = sorted(fits[i] - done)
+            done.update(same)
+            found.append(_Person([who for one in (person, *(people[j] for j in same)) for who in one.whos]))
+    return found, [people[i] for i in sorted(either)]
+
+
+def _rank(who):
+    """In the order of how much they say, with the numbers first."""
+    return not who[0], -sum(map(bool, who[:3])), who
+
+
+def tell_apart(images, study_of):
+    """Whose the files are that are opened together, [(path, header)]: some programs give those
+    of all patients the same UIDs.  Every header gets
+      who     what it says itself (_who)
+      whose   (its study, a number for the patient in it, whether that is sure).  What may be of
+              any of several patients of the study is by itself, and not sure.
+    study_of(image) -> the study of one without a UID, or ''
+    -> (the number of patients, whether there are files of which nobody can tell whose they are)"""
+    studies, asked = {}, {}
+    for image in images:
+        path, ds = image
+        ds.who = _who(ds)
+        study = str(ds.get('StudyInstanceUID') or '').strip()
+        if not study:
+            folder = os.path.dirname(str(path))
+            if (folder, ds.who) not in asked:
+                asked[folder, ds.who] = study_of(image) or folder
+            study = asked[folder, ds.who]
+        studies.setdefault(study, []).append(ds)
+    known, unknown = [], False
+    for study, headers in studies.items():
+        by_number, people, either = {}, [], []
+        for who in sorted({ds.who for ds in headers}, key=_rank):
+            by_number.setdefault(who[0], []).append(_Person([who]))
+        loose = by_number.pop('', [])
+        for same in by_number.values():                 # (there may be thousands)
+            for found, of_all in zip(_sort_out(same), (people, either)):
+                of_all += found
+        people, others = _sort_out(loose, people)
+        either += others
+        whose = {who: (study, n, n < len(people)) for n, one in enumerate([*people, *either]) for who in one.whos}
+        for ds in headers:
+            ds.whose = whose[ds.who]
+        known += people
+        unknown = unknown or bool(either)
+    # In two studies it is one patient if the number is the same or, where one has none, the name.
+    patients, by_key = [], {}
+    for one in sorted(known, key=lambda one: [_rank(who) for who in one.whos]):
+        names = {(False, name) for name in one.names}
+        keys = {(True, one.number)} if one.number else names
+        if not keys:
+            unknown = True
+            continue
+        found = sorted(set().union(*(by_key.get(key, ()) for key in keys)))
+        n = next((n for n in found if not patients[n].is_not(one)), len(patients))
+        patients[n:n + 1] = [_Person(patients[n].whos + one.whos) if n < len(patients) else one]
+        for key in keys | names:
+            by_key.setdefault(key, set()).add(n)
+    return max(len(patients), 1), unknown and bool(patients)
+
+
+def says_most(headers):
+    """The one that says most about whose they are, of headers that tell_apart has seen."""
+    return min(headers, key=lambda ds: _rank(ds.who))
+
+
 def _people(records, listed):
     """-> [(name, ID)] of the patients whose files a study has besides those of
     the `listed` one, or [] if they may all be one patient's.  records:
@@ -1818,14 +1939,15 @@ class Library:
     def series_of(self, study_uid, root_id):
         """Series of a study as stored in one folder, in series-number order:
         dicts with series_uid, number, description, modality, n_images,
-        mid_path (the middle file, for a thumbnail) and certain: False while it
-        may be another patient's (see unread)."""
+        mid_path (the middle file of study_files, for a thumbnail) and certain:
+        False while it may be another patient's (see unread)."""
         root = self.root_path(root_id)
         if root is None:
             return []
-        out, cur = [], None
-        for suid, num, desc, mod, rel, certain in self._conn().execute(
-                "SELECT se.series_uid, se.number, se.description, se.modality, f.relpath, f.mtime_ns IS NOT NULL "
+        out, cur, first = [], None, {}
+        for suid, num, desc, mod, rel, certain, *image in self._conn().execute(
+                "SELECT se.series_uid, se.number, se.description, se.modality, f.relpath, f.mtime_ns IS NOT NULL, "
+                "       f.sop_uid, se.id, f.instance_number "
                 f"{_FILES_OF_STUDY} "
                 "ORDER BY se.number IS NULL, se.number, se.series_uid, "
                 "         f.instance_number IS NULL, f.instance_number, f.relpath",
@@ -1834,7 +1956,7 @@ class Library:
                 cur = {'series_uid': suid, 'number': num, 'description': desc or '',
                        'modality': mod or '', 'certain': True, '_rels': []}
                 out.append(cur)
-            cur['_rels'].append(rel)
+            cur['_rels'].append(first.setdefault(tuple(image), rel) if image[0] else rel)    # not a second copy
             cur['certain'] = cur['certain'] and bool(certain)
         for s in out:
             rels = s.pop('_rels')
@@ -2026,20 +2148,29 @@ class Library:
         return out
 
     def measurements(self, study_uid):
-        """[(mark, {'number', 'series', 'modality', 'image'} of where it is)]: what
-        was measured in a study, in the order of its images."""
+        """[(mark, {'number', 'series', 'modality', 'image', 'patient'} of where it is)]:
+        what was measured in a study, in the order of its images.  patient: the
+        (name, ID) in that file, or None if it cannot be told: files of several
+        patients can have the same UIDs."""
         marks = [m for m in self.marks_of(study_uid) if m['type'] in hvm.MEASURED and 'value' in m]
         files = self._conn().execute(
             "SELECT f.sop_uid, se.id, f.instance_number, se.number, se.description, se.modality, "
-            "       f.root_id, f.relpath FROM series se CROSS JOIN file f ON f.series_id = se.id "
+            "       f.patient, f.root_id, f.relpath FROM series se CROSS JOIN file f ON f.series_id = se.id "
             f"WHERE se.study_uid=? AND {_COUNTS}", (study_uid,)).fetchall() if marks else []
         shared = hvm.shared_uids(row[:3] for row in files)
+        whose, mixed = {}, set()
+        for row in files:
+            who = _as_who(*json.loads(row[6] or '["", "", ""]'))
+            if whose.setdefault(row[0], _Person([who])).is_not(_Person([who])):
+                mixed.add(row[0])
         where, others = {}, []
-        for sop, _series, image, number, desc, modality, *at in files:
-            place = dict(number=number, series=desc or '', modality=modality or '', image=image)
+        for sop, _series, image, number, desc, modality, patient, *at in files:
+            pid, name, _born = json.loads(patient or '["", "", ""]')
+            place = dict(number=number, series=desc or '', modality=modality or '', image=image,
+                         patient=(name, pid) if patient else None)
             if sop and sop not in shared:
-                where[sop] = place
-            else:
+                where[sop] = {**place, 'patient': None} if sop in mixed else place
+            if not sop or sop in shared or sop in mixed:
                 others.append((at, place))
         missing = {m['image'] for m in marks if m['image'].startswith('x-')}
         for (rid, rel), place in others:        # these have to be read
@@ -2052,7 +2183,7 @@ class Library:
             if found in missing:
                 where[found] = place
                 missing.discard(found)
-        nowhere = dict(number=None, series='', modality='', image=None)
+        nowhere = dict(number=None, series='', modality='', image=None, patient=None)
         return sorted(((m, where.get(m['image'], nowhere)) for m in marks), key=hvm.in_order)
 
     def _sync_marks(self, root_id, root, studies):
