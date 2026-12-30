@@ -1,5 +1,7 @@
 """De-identification of single files (hv_anonymize): python -m unittest discover -s tests"""
 
+import copy
+import io
 import os
 import re
 import shutil
@@ -89,6 +91,33 @@ class Case(unittest.TestCase):
 
 
 class Identity(Case):
+    def test_what_is_a_copy(self):
+        """By what this program writes, and all of it: an original can look like one."""
+        path = self.make()
+        self.assertFalse(hva.is_a_copy(pydicom.dcmread(path)))
+        for days in (-1000, None):
+            ds = self.copy(path, days=days)
+            self.assertTrue(hva.is_a_copy(ds))
+            method = list(ds.DeidentificationMethod)
+            shutil.rmtree(self.out)
+        for tag, value in (
+                ('PatientIdentityRemoved', 'NO'), ('PatientIdentityRemoved', None),
+                ('PatientName', 'HCC-001=홍^길동'), ('PatientName', 'HCC-002'), ('PatientName', ''),
+                ('PatientBirthDate', '19700315'),
+                ('StudyInstanceUID', STUDY), ('SeriesInstanceUID', SERIES), ('SOPInstanceUID', '1.2.3'),
+                ('DeidentificationMethod', None), ('DeidentificationMethod', method[0]),
+                ('DeidentificationMethod', [method[0]]), ('DeidentificationMethod', method[::-1]),
+                ('DeidentificationMethod', ['OTHER PROGRAM', *method[1:]]),
+                ('DeidentificationMethod', [method[0], 'Dates kept'])):
+            with self.subTest(tag=tag, value=value):
+                other = copy.deepcopy(ds)
+                setattr(other, tag, value) if value is not None else delattr(other, tag)
+                self.assertFalse(hva.is_a_copy(other))
+        for code, is_one in (('MY-1-0123', True), ('HCC-01', False), ('HCC001', False), ('', False), ('-001', False)):
+            ds.PatientName = ds.PatientID = code
+            self.assertEqual(hva.is_a_copy(ds), is_one, code)
+        self.assertFalse(hva.is_a_copy(Dataset()))
+
     def test_patient_becomes_the_number(self):
         path = self.make(sex='F')
         before = pydicom.dcmread(path)
@@ -370,6 +399,86 @@ class Formats(Case):
         ds = self.copy(self.make(change))
         self.assertEqual(ds.file_meta.TransferSyntaxUID, JPEG2000Lossless)
         self.assertEqual(ds.PixelData, data)
+
+    def test_a_file_that_has_been_cut_short(self):
+        """The copy would look whole: it is written anew, with the length it has."""
+        def compressed(ds):
+            ds.file_meta.TransferSyntaxUID = JPEG2000Lossless
+            ds.PixelData = encapsulate([bytes(range(200)) * 3])
+            ds['PixelData'].VR = 'OB'
+            ds['PixelData'].is_undefined_length = True
+        def of_floats(ds):
+            ds.FloatPixelData = bytes(4 * ds.Rows * ds.Columns)
+            ds.BitsAllocated = 32
+            del ds.PixelData
+        for k, change in enumerate((None, compressed, of_floats)):
+            path = self.make(change, name=f'{k}.dcm')
+            os.truncate(path, os.path.getsize(path) - 100)
+            self.assertNotEqual(self.run_one(path), 'new')
+            self.assertEqual(self.written(), [])
+
+    def test_which_files_lack_their_end(self):
+        """By their lengths alone; a file that is only odd is not said to."""
+        frames = [bytes(range(200)) * 3, bytes(range(100)) * 2, bytes(300)]
+
+        def compressed(syntax=JPEG2000Lossless, n=3, **how):
+            def change(ds):
+                ds.file_meta.TransferSyntaxUID = syntax
+                ds.NumberOfFrames = n
+                ds.PixelData = encapsulate(frames[:n], **how)
+                ds['PixelData'].VR = 'OB'
+                ds['PixelData'].is_undefined_length = True
+            return change
+
+        def of_floats(ds):
+            ds.FloatPixelData = bytes(4 * ds.Rows * ds.Columns)
+            del ds.PixelData
+
+        def padded(ds):
+            ds.PixelData += bytes(50)
+            ds.add_new(0xFFFCFFFC, 'OB', bytes(200))
+        kinds = {'explicit': None, 'floats': of_floats, 'padded': padded, 'compressed': compressed(),
+                 'no table': compressed(has_bot=False), 'in pieces': compressed(fragments_per_frame=2),
+                 'video': compressed('1.2.840.10008.1.2.4.102', 1)}
+        paths = {name: self.make(change, name=name) for name, change in kinds.items()}
+        for name, how in (('implicit', dict(implicit_vr=True, little_endian=True)),
+                          ('big endian', dict(implicit_vr=False, little_endian=False))):
+            ds = pydicom.dcmread(paths['explicit'])
+            bare = Dataset()
+            bare.update(ds)
+            paths[name] = os.path.join(self.dir, 'src', name)
+            if name == 'implicit':                    # also without a word about which it is
+                with open(paths[name], 'wb') as f:
+                    pydicom.dcmwrite(f, bare, enforce_file_format=False, **how)
+            else:
+                bare.file_meta = ds.file_meta
+                bare.file_meta.TransferSyntaxUID = pydicom.uid.ExplicitVRBigEndian
+                pydicom.dcmwrite(paths[name], bare, enforce_file_format=True)
+
+        def is_cut(raw):
+            return hvd.is_cut_short(io.BytesIO(raw))
+        for name, path in paths.items():
+            with open(path, 'rb') as f:
+                raw = f.read()
+            self.assertFalse(is_cut(raw), name)
+            end = raw.rfind(b'\xfe\xff\xdd\xe0') if name in ('compressed', 'no table', 'in pieces', 'video') else (
+                raw.rfind(b'\xfc\xff\xfc\xff') if name == 'padded' else len(raw))
+            begin = max(raw.rfind(tag) for tag in (b'\xe0\x7f\x10\0', b'\xe0\x7f\x08\0', b'\x7f\xe0\0\x10'))
+            for at in (end - 1, end - 300, begin + 20, begin + 3, begin, begin - 40):
+                self.assertTrue(is_cut(raw[:at]), (name, at - begin))
+            if end < len(raw):                        # only the mark for the end, or what comes after
+                self.assertFalse(is_cut(raw[:end]), name)
+        # What has no pixels, and is not meant to have any.
+        for sop, cut in (('1.2.840.10008.5.1.4.1.1.4', True), ('1.2.840.10008.5.1.4.1.1.4.2', False),
+                         ('1.2.840.10008.5.1.4.1.1.66', False), ('1.3.46.670589.11.0.0.12.1', False)):
+            def header(ds, sop=sop):
+                ds.SOPClassUID = ds.file_meta.MediaStorageSOPClassUID = sop
+                del ds.PixelData
+                if sop.endswith('.66'):
+                    del ds.Rows
+            with open(self.make(header, name='header'), 'rb') as f:
+                self.assertEqual(is_cut(f.read()), cut, sop)
+        self.assertFalse(is_cut(b'something else' * 100))
 
     def test_implicit_file_without_a_header(self):
         """As some old exports are: no preamble, no file meta information."""

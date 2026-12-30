@@ -1,11 +1,13 @@
 """Tests for collections (hv_collection and the Library side).  Qt is not needed."""
 
+import errno
 import hashlib
 import json
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -24,9 +26,10 @@ from make_dicom import numbers_again, write_file, write_study, write_twins      
 
 
 def tree(folder):
-    """{relative path: content hash} of everything below a folder."""
+    """{relative path: content hash} of everything below a folder, not through links."""
     out = {}
-    for d, _dirs, files in os.walk(folder):
+    for d, subdirs, files in os.walk(folder):
+        subdirs[:] = [n for n in subdirs if not hvc.is_link(os.lstat(os.path.join(d, n)))]
         for n in files:
             path = os.path.join(d, n)
             with open(path, 'rb') as f:
@@ -244,6 +247,113 @@ class CopyTests(CollectionCase):
         self.assertEqual(keep, [0])
         self.assertFalse(self.parts(folder))
 
+    def test_several_files_are_copied_at_a_time(self):
+        """...no more than that, and none begins once one of them had to stop."""
+        there, at_once, begun, real = threading.Lock(), [0, 0], [], hvc.copy_file
+        met = threading.Barrier(hvc._COPIERS, timeout=5)
+
+        def copy(*args):
+            with there:
+                begun.append(args)
+                nth = len(begun)
+                at_once[0] += 1
+                at_once[1] = max(at_once)
+            try:
+                if nth <= hvc._COPIERS:
+                    met.wait()
+                return real(*args)
+            finally:
+                with there:
+                    at_once[0] -= 1
+        with mock.patch.object(hvc, 'copy_file', copy):
+            res = self.copy(self.cid, self.kim, self.src)
+        self.assertEqual((res['new'], res['error'], at_once[1]), (7, None, hvc._COPIERS))
+
+        plan = self.lib.copy_plan(self.lib.create_collection('large', self.home), self.kim, self.src)
+        begun[:], at_once[1] = [None] * hvc._COPIERS, 0         # large ones take turns
+        with mock.patch.object(hvc, 'copy_file', copy), mock.patch.object(hvc, '_LARGE', 1):
+            res = hvc.copy_studies(self.home, [plan], lambda p: None)
+        self.assertEqual((res['new'], res['error'], at_once[1]), (7, None, 1))
+        begun.clear()
+
+        def full(src, folder, name, *_how):
+            begun.append(name)
+            raise OSError(errno.ENOSPC, 'No space left on device')
+        plan = self.lib.copy_plan(self.lib.create_collection('other', self.home), self.kim, self.src)
+        plan['files'] = [{**plan['files'][0], 'sop': f'1.2.{n}'} for n in range(500)]
+        with mock.patch.object(hvc, 'copy_file', full):
+            res = hvc.copy_studies(self.home, [plan], lambda p: None)
+        self.assertEqual((res['new'], res['error'], res['cancelled']), (0, 'space', False))
+        self.assertLess(len(begun), 4 * hvc._COPIERS)
+
+    def test_an_error_is_not_told_as_a_stop(self):
+        """Also when files that were not begun because of it come first in the list."""
+        plan = self.lib.copy_plan(self.lib.create_collection('one', self.home), self.kim, self.src)
+        plan['files'] = [{**plan['files'][0], 'sop': f'1.2.{n}', 'size': 1 if n > 1 else 9 << 20} for n in range(6)]
+        first, stopped = threading.Event(), threading.Event()
+
+        def copy(src, folder, name, *_how):
+            if name == hvc.file_name('1.2.0'):          # large: the next large one waits for it
+                first.set()
+                stopped.wait(5)
+                time.sleep(0.05)
+                return True
+            first.wait(5)
+            stopped.set()
+            raise OSError(errno.ENOSPC, 'No space left on device')
+        with mock.patch.object(hvc, 'copy_file', copy):
+            res = hvc.copy_studies(self.home, [plan], lambda p: None)
+        self.assertEqual((res['new'], res['error'], res['cancelled']), (1, 'space', False))
+
+    def test_nothing_begins_once_a_study_cannot_be_entered(self):
+        cid = self.lib.create_collection('one', self.home)
+        plans = [self.lib.copy_plan(cid, uid, self.src) for uid in (self.kim, self.lee)]
+        refused, begun, real = threading.Event(), [], hvc.copy_file
+
+        def copy(*args):
+            begun.append(refused.is_set())
+            refused.wait(5)
+            return real(*args)
+
+        def register(plan):
+            if plan is plans[1]:
+                refused.set()
+                raise PermissionError(13, 'Access is denied')
+        with mock.patch.object(hvc, 'copy_file', copy), mock.patch.object(hvc, '_LARGE', 1):
+            res = hvc.copy_studies(self.lib.root_path(cid), plans, register)
+        self.assertEqual((res['new'], res['error'], res['cancelled'], begun), (1, 'Access is denied', False, [False]))
+
+    def test_a_file_that_has_changed_since_the_scan(self):
+        """Half a file must not take the place of the image, or it would be there for good."""
+        cid = self.lib.create_collection('one', self.home)
+        path = os.path.join(self.data, 'kim', 'S002', 'IM0002.dcm')
+        with open(path, 'rb') as f:
+            whole = f.read()
+        with open(path, 'wb') as f:
+            f.write(whole[:len(whole) // 2])
+        res = self.copy(cid, self.kim, self.src)
+        self.assertEqual((res['new'], res['failed'], res['error']), (6, 1, None))
+        with open(path, 'wb') as f:
+            f.write(whole)
+        res = self.copy(cid, self.kim, self.src)
+        self.assertEqual((res['new'], res['old'], res['failed']), (1, 6, 0))
+        self.assertIn(hashlib.sha1(whole).hexdigest(), tree(self.lib.root_path(cid)).values())
+
+    def test_the_same_file_twice_goes_in_once(self):
+        """Files without a UID are named after their content, which is known when they are copied."""
+        src, folder = os.path.join(self.tmp, 'same'), os.path.join(self.tmp, 'into')
+        os.makedirs(src)
+        os.makedirs(folder)
+        plan = {'study_uid': '1.2', 'dir': 'study', 'series': {}, 'have': [], 'files': []}
+        for n in range(40):
+            path = os.path.join(src, str(n))
+            with open(path, 'wb') as f:
+                f.write(b'the same' if n % 4 else b'%d' % n)
+            plan['files'].append({'path': path, 'size': os.path.getsize(path), 'sop': None, 'dir': 'series'})
+        res = hvc.copy_studies(folder, [plan], lambda p: None)
+        self.assertEqual((res['new'], res['old'], res['error']), (11, 29, None))
+        self.assertEqual(len(os.listdir(os.path.join(folder, 'study', 'series'))), 11)
+
     def parts(self, folder):
         return [n for _d, _s, names in os.walk(folder) for n in names if n.startswith(hvc._PART)]
 
@@ -273,10 +383,10 @@ class CopyTests(CollectionCase):
                     mock.patch.object(os, 'replace', refuse(os.replace)), \
                     mock.patch.object(os, 'remove', refuse(os.remove)):
                 res = self.lib.copy_into(cid, [self.lib.copy_plan(cid, self.kim, self.src)])
-                self.assertEqual((res['new'], res['error'], len(res['left'])),
-                                 (0, 'Access is denied', 1))
+                self.assertEqual((res['new'], res['error']), (0, 'Access is denied'))
+                self.assertIn(len(res['left']), range(1, hvc._COPIERS + 1))      # those under way
                 self.lib.scan_root(cid)
-            self.assertEqual(len(self.parts(folder)), 1)
+            self.assertEqual(len(self.parts(folder)), len(res['left']))
             with mock.patch.object(hvc, 'RUN', 'zzzz'):         # the next run of the program
                 self.library('library').scan_root(cid)
             self.assertEqual(self.parts(folder), [])

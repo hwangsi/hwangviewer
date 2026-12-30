@@ -243,8 +243,9 @@ class Copying(Case):
         self.assertEqual(sorted(pydicom.dcmread(f).InstanceNumber for f in self.lib.study_files(row['study_uid'], col)),
                          [1, 2, 3, 4])
 
-    def test_copies_that_an_earlier_version_mixed_up_are_read_again_with_the_study(self):
-        """The new UIDs of two patients with the same ones are the same again."""
+    def test_copies_that_an_earlier_version_mixed_up_are_read_again(self):
+        """The new UIDs of two patients with the same ones are the same again.  (Not with the
+        study: no copy that an earlier version has listed counts before the next scan.)"""
         twins = write_twins(os.path.join(self.src, 'one'), os.path.join(self.src, 'two'))[:2]
         src = self.scan()
         col = self.lib.create_anonymous('HCC', self.home, 'HCC')
@@ -252,11 +253,12 @@ class Copying(Case):
         self.lib.close()
         as_version(2, self.lib.db_path)
         self.lib = self.library('library.db')
-        self.assertEqual(len(self.rows(col)), 1)
+        self.assertEqual((self.rows(col), self.lib.waits_to_be_read(col)), ([], True))
         listed = next(s['study_uid'] for s in self.lib.studies() if s['study_uid'] in twins)
         files = self.lib.unread([listed])
-        self.assertEqual({rid: len(rels) for rid, rels in files.items()}, {src: 6, col: 6})
+        self.assertEqual({rid: len(rels) for rid, rels in files.items()}, {src: 6})
         self.lib.read_again(files)
+        self.assertEqual(self.lib.scan_root(col)['read'], 6)
         self.assertEqual(sorted(r['n_images'] for r in self.rows(col)), [3, 3])
         self.assertEqual(self.lib.unread(twins), {})
         for uid in twins:

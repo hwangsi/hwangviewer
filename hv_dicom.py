@@ -6,12 +6,15 @@ imports Qt starts faster and uses less memory) and inside the prefetch and
 indexing threads.
 """
 
+import contextlib
+import ctypes
 import itertools
 import math
 import multiprocessing
 import os
 import re
 import struct
+import sys
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +32,43 @@ except ImportError:
 # ─────────────────────────────────────────────────────────────
 #  Worker processes
 # ─────────────────────────────────────────────────────────────
+def full_speed():
+    """Ask Windows not to slow this process down while another window is in front.
+
+    It does so to save power, the more on battery and when the window cannot be
+    seen: a copy or a scan that was left to itself then takes several times as
+    long.  When there is nothing to do this costs nothing."""
+    if sys.platform != 'win32':
+        return
+    with contextlib.suppress(Exception):
+        kernel = ctypes.WinDLL('kernel32')
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.SetProcessInformation.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+        # EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, which Windows 10 does not know.
+        # In one call: a second one takes back what the first has asked for.
+        for what in (0x5, 0x1):
+            state = (ctypes.c_uint32 * 3)(1, what, 0)      # version, what this is about, off
+            if kernel.SetProcessInformation(kernel.GetCurrentProcess(), 4,     # ProcessPowerThrottling
+                                            state, ctypes.sizeof(state)):
+                break
+
+
+@contextlib.contextmanager
+def staying_awake():
+    """The PC does not go to sleep for want of keys and mouse while this lasts.
+    For the thread that calls it; the screen may go dark."""
+    def ask(state):
+        if sys.platform == 'win32':
+            with contextlib.suppress(Exception):
+                ctypes.WinDLL('kernel32').SetThreadExecutionState(ctypes.c_uint32(state))
+    ask(0x80000001)                     # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    try:
+        yield
+    finally:
+        ask(0x80000000)
+
+
 def _end_with_parent():
     """Initializer of the workers: end when the program has ended.
 
@@ -38,6 +78,7 @@ def _end_with_parent():
     parent = multiprocessing.parent_process()
     if parent is None:
         return
+    full_speed()
 
     def wait():
         parent.join()
@@ -113,6 +154,78 @@ def _transfer_syntax(ds):
 
 def frame_count(ds):
     return max(1, int(_number(ds.get('NumberOfFrames')) or 1)) if 'NumberOfFrames' in ds else 1
+
+
+_PIXELS_AT = re.compile(rb'\xe0\x7f\x10\0(?:O[BW]\0\0)?(.{4})', re.DOTALL)
+
+
+def _ends_with_its_pixels(f):
+    """Whether that can be seen without reading the header, which takes much longer:
+    as long as copying some files.  Nearly all files are like this."""
+    size = f.seek(0, os.SEEK_END)
+    f.seek(max(0, size - 8))
+    is_marked = f.read(8) == b'\xfe\xff\xdd\xe0\0\0\0\0'          # as the end of compressed ones is
+    f.seek(0)
+    for m in _PIXELS_AT.finditer(f.read(1 << 17)):
+        length = int.from_bytes(m[1], 'little')
+        if is_marked if length == 0xFFFFFFFF else m.end() + length == size:
+            return True
+    return False
+
+
+def is_cut_short(f):
+    """Whether an image file, open at its beginning, lacks its end: by the lengths that it
+    gives itself, its pixels are not all there.  Of the pixels only those are read.
+    Not said when it cannot be told, nor of files that are odd in another way."""
+    if _ends_with_its_pixels(f):
+        return False
+    f.seek(0)
+    try:
+        return _lacks_its_end(f)
+    except MemoryError:
+        raise
+    except OSError as exc:
+        if exc.errno is not None:
+            raise
+        return True                      # pydicom's own: it ends in the middle of a sequence
+    except Exception:                    # a header that pydicom cannot read
+        return False
+
+
+def _lacks_its_end(f):
+    ds = pydicom.dcmread(f, stop_before_pixels=True, force=True, specific_tags=[
+        'SOPClassUID', 'NumberOfFrames', 'Rows', 'PixelDataProviderURL'])
+    syntax, at = _transfer_syntax(ds), f.tell()
+    size = f.seek(0, os.SEEK_END)
+    if syntax == '1.2.840.10008.1.2.1.99':                       # deflated: `at` is not in the file
+        return False
+    if at >= size:                       # ended before its pixels, if it was to have any
+        sop = str(ds.get('SOPClassUID') or '')
+        name = pydicom.uid.UID(sop).name                         # (of a private one: itself)
+        return 'PixelDataProviderURL' not in ds and ('Image Storage' in name or 'Rows' in ds and (
+            not sop or name != sop and 'Spectroscopy' not in name))
+    order = '<' if ds.original_encoding[1] else '>'
+    f.seek(at)
+    start = f.read(8)                    # (some files have their elements in another way than they say)
+    head = 12 if start[4:6] in (b'OB', b'OW', b'OF', b'OD', b'UN') else 8
+    start += f.read(head - 8)
+    if start[:2] != struct.pack(order + 'H', 0x7FE0):
+        return False
+    length, at = struct.unpack(order + 'L', start[-4:])[0], at + head
+    if length != 0xFFFFFFFF:
+        return at + length > size
+    items = 0                            # compressed: a table, then a piece or more for each frame
+    while True:
+        f.seek(at)
+        item = f.read(8)
+        if len(item) == 8 and item[:4] == b'\xfe\xff\x00\xe0':
+            at += 8 + struct.unpack('<L', item[4:])[0]
+            items += 1
+            if at <= size:
+                continue
+        elif not 0 < len(item) < 8:      # the mark for the end, which some files do without
+            return items <= (1 if is_video(ds) else frame_count(ds))
+        return True
 
 
 def is_video(ds):

@@ -43,7 +43,7 @@ except ImportError:
     PYDICOM_OK = False
 
 APP_NAME    = "HwangViewer"
-APP_VERSION = "4.9.6"
+APP_VERSION = "4.10.0"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -54,7 +54,7 @@ APP_VERSION = "4.9.6"
 from hv_dicom import (
     _read_dicom_header, _read_dicom_headers, _read_pixel_array, _pixel_args,
     _thumbnail, _collect_dicom_candidates, _tag, _fmt_date,
-    _end_with_parent, images_of, image_starts, image_key, still, is_clip, is_colour, is_slow, is_video,
+    _end_with_parent, full_speed, images_of, image_starts, image_key, still, is_clip, is_colour, is_slow, is_video,
     header_window, windowed, luminance, scale_between, AS_STORED,
 )
 
@@ -339,7 +339,7 @@ try:
         QListWidget, QFileDialog, QMessageBox, QInputDialog,
         QToolBar, QToolButton, QMenu, QProgressBar,
         QListWidgetItem, QPushButton,
-        QDialog, QTextBrowser, QDialogButtonBox, QStackedWidget, QStyle, QTabBar
+        QDialog, QStackedWidget, QStyle, QTabBar
     )
     from PyQt6.QtCore import (
         Qt, QObject, pyqtSignal, QSize, QEvent, QRect, QPoint, QTimer, QSignalBlocker,
@@ -355,6 +355,7 @@ try:
     from hv_library import Library, PORTABLE_NAME, _person_name
     from hv_library_ui import LibraryPage, as_image, STRINGS as _LIBRARY_STRINGS
     import hv_extend
+    from hv_help import LANGS, TIP, TITLE, HelpWindow
     PYQT_OK = True
 except ImportError:
     PYQT_OK = False
@@ -366,419 +367,6 @@ except ImportError:
 _SETTINGS_PATH        = _app_data_dir() / 'settings.json'
 # Old location (next to the script); still read so an existing choice carries over.
 _LEGACY_SETTINGS_PATH = Path(__file__).with_name('settings.json')
-
-_SHORTCUTS_HTML = {
-    'ko': """
-<h2 style='margin-bottom:4px;'>Keyboard &amp; Mouse Shortcuts</h2>
-<table width='100%' cellspacing='0' cellpadding='0'><tr>
-<td width='50%' valign='top' style='padding-right:20px;'>
-<h3>📂 File</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+O</b></td><td>파일 열기</td></tr>
-<tr><td><b>Ctrl+Shift+O</b></td><td>폴더 열기</td></tr>
-<tr><td><b>Ctrl+S</b></td><td>활성 패널 저장</td></tr>
-<tr><td><b>Ctrl+Shift+S</b></td><td>전체 패널 저장</td></tr>
-<tr><td><b>Ctrl+Alt+S</b></td><td>영역을 골라 저장</td></tr>
-<tr><td><b>Ctrl+Q</b></td><td>종료</td></tr>
-</table>
-<h3>📋 Clipboard</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+C</b></td><td>활성 패널 복사 (Copy Image)</td></tr>
-<tr><td><b>Ctrl+Shift+C</b></td><td>전체 화면 복사 (Copy Screen)<br><span style='color:#888;'>활성 테두리·사이드바·툴바 자동 제외</span></td></tr>
-<tr><td><b>Ctrl+Alt+C</b></td><td>영역 선택 복사 (Copy Area)<br><span style='color:#888;'>드래그로 사각형 선택, Esc 취소</span></td></tr>
-</table>
-<h3>⇔ 이미지 이동 (PPT 캡처용 — 오버랩 허용)</h3>
-<table cellpadding='4'>
-<tr><td><b>Shift + 좌클릭 드래그</b></td><td>패널을 가운데/바깥으로 이동<br>
-<span style='color:#888;'>한 번에 한 축만 (가로 또는 세로) 작동<br>
-오른쪽/아래 = 안쪽 (오버랩)<br>
-왼쪽/위 = 바깥쪽 (갭 증가)<br>
-부드럽게: 마우스 4px 당 1px 이동</span></td></tr>
-<tr><td><b>Ctrl+G</b></td><td>Reset Position — Gap / Zoom / Pan / W/L 모두 리셋</td></tr>
-<tr><td colspan='2' style='color:#888;'>수동 입력 (다른 환자 재사용): View → 이미지 이동 설정...</td></tr>
-</table>
-<h3>🖱️ Mouse</h3>
-<table cellpadding='4'>
-<tr><td><b>휠 스크롤</b></td><td>슬라이스 이동</td></tr>
-<tr><td><b>Ctrl + 휠</b></td><td>확대 / 축소</td></tr>
-<tr><td><b>가운데 버튼 드래그 ↕</b></td><td>확대 / 축소 (위로 = 확대)</td></tr>
-<tr><td><b>좌클릭 드래그 ↕</b></td><td>슬라이스 이동 (10px = 1장)</td></tr>
-<tr><td><b>좌클릭 드래그 (Panning ON)</b></td><td>영상 위치 이동</td></tr>
-<tr><td><b>우클릭 드래그</b></td><td>W/L (↕) &amp; W/W (↔)</td></tr>
-<tr><td><b>좌클릭 (Cross-ref ON)</b></td><td>해당 위치 크로스 지정</td></tr>
-</table>
-</td><td width='50%' valign='top' style='padding-left:20px; border-left:1px solid #444;'>
-<h3>⊞ Layout</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+1</b></td><td>1 × 1 (단일 패널)</td></tr>
-<tr><td><b>Ctrl+2</b></td><td>2 × 2</td></tr>
-<tr><td><b>Ctrl+3</b></td><td>3 × 3</td></tr>
-<tr><td colspan='2' style='color:#888;'>그 외 1×2, 1×3, 2×1, 2×3, 3×1, 3×2 — View → Layout 메뉴</td></tr>
-<tr><td><b>Space</b></td><td>활성 패널 1×1 ↔ 직전 multi 토글</td></tr>
-<tr><td><b>S</b></td><td>클립(다중 프레임 영상) 재생 / 정지</td></tr>
-<tr><td><b>PgUp / PgDn</b></td><td>이전 / 다음 영상 (클립은 하나로 셈)</td></tr>
-</table>
-<h3>🖼️ Display</h3>
-<table cellpadding='4'>
-<tr><td><b>W</b></td><td>라이브러리 ↔ 뷰어 전환</td></tr>
-<tr><td><b>Ctrl+W</b></td><td>현재 스터디 탭 닫기</td></tr>
-<tr><td><b>C</b></td><td>닫기 선택: 다시 C(또는 Enter) = 이 환자만, A = 모든 환자, Esc = 취소</td></tr>
-<tr><td><b>Ctrl+Tab</b></td><td>다음 탭 (Ctrl+Shift+Tab: 이전 탭)</td></tr>
-<tr><td><b>T</b></td><td>표시 3단계 전환<br><span style='color:#888;'>태그+annotation → annotation만 → 모두 숨김</span></td></tr>
-<tr><td><b>R</b></td><td>활성 패널 W/L 리셋 (zoom/pan은 유지)</td></tr>
-<tr><td><b>Ctrl+G</b></td><td>Reset Position — 모든 패널의 Gap / Zoom / Pan / W/L 리셋</td></tr>
-<tr><td><b>X</b></td><td>Cross-reference ON/OFF</td></tr>
-<tr><td><b>P</b></td><td>Panning ON/OFF<br><span style='color:#888;'>좌클릭 드래그가 영상 이동이 됨<br>줌이나 갭 줄임 후 영상 위치 조정용</span></td></tr>
-</table>
-<h3>✏️ Annotation</h3>
-<table cellpadding='4'>
-<tr><td><b>Measure / Arrow / Text / ROI / Polygon</b></td><td>툴바 또는 Annotation 메뉴에서 선택 후 영상 위에 작성<br><span style='color:#888;'>저장되어 다음에 열 때도 나옵니다. 지우려면 우클릭</span></td></tr>
-<tr><td><b>Polygon</b></td><td>윤곽을 끌어서 따라 그리거나, 한 점씩 클릭<br><span style='color:#888;'>닫기: 더블클릭, 첫 점 클릭, 우클릭, Enter · 한 점 취소: Backspace · 그만두기: Esc</span></td></tr>
-<tr><td><b>ESC</b></td><td>현재 annotation tool 종료</td></tr>
-<tr><td><b>기존 annotation 드래그</b></td><td>툴 선택 없이도 위치 수정<br><span style='color:#888;'>ROI/선/화살표/text를 잡아 이동, ROI는 이동 후 통계 재계산</span></td></tr>
-<tr><td><b>측정값 박스 드래그</b></td><td>ROI 통계나 length 라벨 박스 위치만 이동</td></tr>
-<tr><td><b>Delete</b></td><td>마지막 annotation 삭제</td></tr>
-<tr><td><b>Ctrl+Z</b></td><td>annotation 되돌리기</td></tr>
-<tr><td><b>CLR Ann / CLR All Ann</b></td><td>활성 패널의 시리즈 또는 이 탭 전체의 annotation 삭제</td></tr>
-<tr><td><b>K</b></td><td>대표 영상으로 표시 / 해제</td></tr>
-<tr><td><b>Shift+K</b></td><td>대표 영상만 보기 / 원래 시리즈로</td></tr>
-</table>
-<h3>⌨ Navigation</h3>
-<table cellpadding='4'>
-<tr><td><b>↑ / ←</b></td><td>이전 슬라이스</td></tr>
-<tr><td><b>↓ / →</b></td><td>다음 슬라이스</td></tr>
-</table>
-</td></tr></table>
-""",
-    'en': """
-<h2 style='margin-bottom:4px;'>Keyboard &amp; Mouse Shortcuts</h2>
-<table width='100%' cellspacing='0' cellpadding='0'><tr>
-<td width='50%' valign='top' style='padding-right:20px;'>
-<h3>📂 File</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+O</b></td><td>Open file</td></tr>
-<tr><td><b>Ctrl+Shift+O</b></td><td>Open folder</td></tr>
-<tr><td><b>Ctrl+S</b></td><td>Save active panel</td></tr>
-<tr><td><b>Ctrl+Shift+S</b></td><td>Save all panels</td></tr>
-<tr><td><b>Ctrl+Alt+S</b></td><td>Save an area</td></tr>
-<tr><td><b>Ctrl+Q</b></td><td>Quit</td></tr>
-</table>
-<h3>📋 Clipboard</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+C</b></td><td>Copy active panel</td></tr>
-<tr><td><b>Ctrl+Shift+C</b></td><td>Copy full screen<br><span style='color:#888;'>Active border, sidebar &amp; toolbar excluded</span></td></tr>
-<tr><td><b>Ctrl+Alt+C</b></td><td>Area copy<br><span style='color:#888;'>Drag to select, Esc to cancel</span></td></tr>
-</table>
-<h3>⇔ Image Offset (for PPT — overlap allowed)</h3>
-<table cellpadding='4'>
-<tr><td><b>Shift + left-drag</b></td><td>Move panel inward/outward<br>
-<span style='color:#888;'>One axis at a time (H or V)<br>
-Right/down = inward (overlap)<br>
-Left/up = outward (gap increase)<br>
-Smooth: 1px per 4px mouse</span></td></tr>
-<tr><td><b>Ctrl+G</b></td><td>Reset Position — Gap / Zoom / Pan / W/L</td></tr>
-<tr><td colspan='2' style='color:#888;'>Manual input: View → Image Offset...</td></tr>
-</table>
-<h3>🖱️ Mouse</h3>
-<table cellpadding='4'>
-<tr><td><b>Scroll wheel</b></td><td>Navigate slices</td></tr>
-<tr><td><b>Ctrl + scroll</b></td><td>Zoom in / out</td></tr>
-<tr><td><b>Middle button drag ↕</b></td><td>Zoom (up = in)</td></tr>
-<tr><td><b>Left-drag ↕</b></td><td>Navigate slices (10px = 1)</td></tr>
-<tr><td><b>Left-drag (Panning ON)</b></td><td>Move image</td></tr>
-<tr><td><b>Right-drag</b></td><td>W/L (↕) &amp; W/W (↔)</td></tr>
-<tr><td><b>Left-click (Cross-ref ON)</b></td><td>Set cross position</td></tr>
-</table>
-</td><td width='50%' valign='top' style='padding-left:20px; border-left:1px solid #444;'>
-<h3>⊞ Layout</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+1</b></td><td>1 × 1 (single panel)</td></tr>
-<tr><td><b>Ctrl+2</b></td><td>2 × 2</td></tr>
-<tr><td><b>Ctrl+3</b></td><td>3 × 3</td></tr>
-<tr><td colspan='2' style='color:#888;'>Others: 1×2, 1×3, 2×1, 2×3, 3×1, 3×2 — View → Layout</td></tr>
-<tr><td><b>Space</b></td><td>Toggle active panel 1×1 ↔ multi</td></tr>
-<tr><td><b>S</b></td><td>Play / stop a clip (multi-frame image)</td></tr>
-<tr><td><b>PgUp / PgDn</b></td><td>Previous / next image (a clip counts as one)</td></tr>
-</table>
-<h3>🖼️ Display</h3>
-<table cellpadding='4'>
-<tr><td><b>W</b></td><td>Switch between the library and the viewer</td></tr>
-<tr><td><b>Ctrl+W</b></td><td>Close the current study tab</td></tr>
-<tr><td><b>C</b></td><td>Close…: C again (or Enter) = this patient only, A = all patients, Esc = cancel</td></tr>
-<tr><td><b>Ctrl+Tab</b></td><td>Next tab (Ctrl+Shift+Tab: previous tab)</td></tr>
-<tr><td><b>T</b></td><td>3-step display cycle<br><span style='color:#888;'>Tags+annotations → annotations only → hide both</span></td></tr>
-<tr><td><b>R</b></td><td>Reset W/L of active panel (zoom/pan preserved)</td></tr>
-<tr><td><b>Ctrl+G</b></td><td>Reset Position — all panels Gap / Zoom / Pan / W/L</td></tr>
-<tr><td><b>X</b></td><td>Cross-reference ON/OFF</td></tr>
-<tr><td><b>P</b></td><td>Panning ON/OFF<br><span style='color:#888;'>Left-drag moves image<br>Use after zoom or gap reduction</span></td></tr>
-</table>
-<h3>✏️ Annotation</h3>
-<table cellpadding='4'>
-<tr><td><b>Measure / Arrow / Text / ROI / Polygon</b></td><td>Select from toolbar or Annotation menu, then draw on the image<br><span style='color:#888;'>Kept, and there again when the study is opened. Right-click to delete one</span></td></tr>
-<tr><td><b>Polygon</b></td><td>Drag along the outline, or click point by point<br><span style='color:#888;'>Close it: double-click, click the first point, right-click, Enter · One point back: Backspace · Cancel: Esc</span></td></tr>
-<tr><td><b>ESC</b></td><td>Exit the current annotation tool</td></tr>
-<tr><td><b>Drag existing annotation</b></td><td>Edit position without selecting a tool<br><span style='color:#888;'>Move ROI, line, arrow, or text directly; ROI statistics are recalculated after move</span></td></tr>
-<tr><td><b>Drag value box</b></td><td>Move only the ROI statistics or length label box</td></tr>
-<tr><td><b>Delete</b></td><td>Delete the last annotation</td></tr>
-<tr><td><b>Ctrl+Z</b></td><td>Undo the last change to the annotations</td></tr>
-<tr><td><b>CLR Ann / CLR All Ann</b></td><td>Delete the annotations in the series of the active panel, or in the whole tab</td></tr>
-<tr><td><b>K</b></td><td>Mark as a key image / unmark</td></tr>
-<tr><td><b>Shift+K</b></td><td>Key images only / back to the series</td></tr>
-</table>
-<h3>⌨ Navigation</h3>
-<table cellpadding='4'>
-<tr><td><b>↑ / ←</b></td><td>Previous slice</td></tr>
-<tr><td><b>↓ / →</b></td><td>Next slice</td></tr>
-</table>
-</td></tr></table>
-""",
-    'es': """
-<h2 style='margin-bottom:4px;'>Keyboard &amp; Mouse Shortcuts</h2>
-<table width='100%' cellspacing='0' cellpadding='0'><tr>
-<td width='50%' valign='top' style='padding-right:20px;'>
-<h3>📂 File</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+O</b></td><td>Abrir archivo</td></tr>
-<tr><td><b>Ctrl+Shift+O</b></td><td>Abrir carpeta</td></tr>
-<tr><td><b>Ctrl+S</b></td><td>Guardar panel activo</td></tr>
-<tr><td><b>Ctrl+Shift+S</b></td><td>Guardar todos los paneles</td></tr>
-<tr><td><b>Ctrl+Alt+S</b></td><td>Guardar un área</td></tr>
-<tr><td><b>Ctrl+Q</b></td><td>Salir</td></tr>
-</table>
-<h3>📋 Clipboard</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+C</b></td><td>Copiar panel activo</td></tr>
-<tr><td><b>Ctrl+Shift+C</b></td><td>Copiar pantalla completa<br><span style='color:#888;'>Borde activo, barra lateral y herramientas excluidos</span></td></tr>
-<tr><td><b>Ctrl+Alt+C</b></td><td>Copiar área<br><span style='color:#888;'>Arrastrar para seleccionar, Esc para cancelar</span></td></tr>
-</table>
-<h3>⇔ Desplazamiento de imagen (para PPT — superposición permitida)</h3>
-<table cellpadding='4'>
-<tr><td><b>Shift + arrastrar izq.</b></td><td>Mover panel hacia adentro/afuera<br>
-<span style='color:#888;'>Un eje a la vez (H o V)<br>
-Derecha/abajo = adentro (superposición)<br>
-Izquierda/arriba = afuera (aumenta espacio)<br>
-Suave: 1px por cada 4px de ratón</span></td></tr>
-<tr><td><b>Ctrl+G</b></td><td>Reset Position — Gap / Zoom / Pan / W/L</td></tr>
-<tr><td colspan='2' style='color:#888;'>Entrada manual: View → Ajuste de imagen...</td></tr>
-</table>
-</td><td width='50%' valign='top' style='padding-left:20px; border-left:1px solid #444;'>
-<h3>⊞ Layout</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+1</b></td><td>1 × 1 (panel único)</td></tr>
-<tr><td><b>Ctrl+2</b></td><td>2 × 2</td></tr>
-<tr><td><b>Ctrl+3</b></td><td>3 × 3</td></tr>
-<tr><td colspan='2' style='color:#888;'>Otros: 1×2, 1×3, 2×1, 2×3, 3×1, 3×2 — View → Layout</td></tr>
-<tr><td><b>Space</b></td><td>Alternar panel activo 1×1 ↔ multi</td></tr>
-<tr><td><b>S</b></td><td>Reproducir / detener un clip (imagen multicuadro)</td></tr>
-<tr><td><b>PgUp / PgDn</b></td><td>Imagen anterior / siguiente (un clip cuenta como una)</td></tr>
-</table>
-<h3>🖼️ Display</h3>
-<table cellpadding='4'>
-<tr><td><b>W</b></td><td>Cambiar entre la biblioteca y el visor</td></tr>
-<tr><td><b>Ctrl+W</b></td><td>Cerrar la pestaña del estudio actual</td></tr>
-<tr><td><b>C</b></td><td>Cerrar…: C otra vez (o Enter) = solo este paciente, A = todos, Esc = cancelar</td></tr>
-<tr><td><b>Ctrl+Tab</b></td><td>Pestaña siguiente (Ctrl+Shift+Tab: anterior)</td></tr>
-<tr><td><b>T</b></td><td>Superposición DICOM ON/OFF (incluye WL/WW)</td></tr>
-<tr><td><b>R</b></td><td>Reset W/L del panel activo (zoom/pan preservados)</td></tr>
-<tr><td><b>Ctrl+G</b></td><td>Reset Position — todos los paneles Gap / Zoom / Pan / W/L</td></tr>
-<tr><td><b>X</b></td><td>Cross-reference ON/OFF</td></tr>
-<tr><td><b>P</b></td><td>Paneo ON/OFF<br><span style='color:#888;'>Arrastrar mueve la imagen<br>Usar tras zoom o reducción de espacio</span></td></tr>
-</table>
-<h3>🖱️ Mouse</h3>
-<table cellpadding='4'>
-<tr><td><b>Rueda</b></td><td>Navegar cortes</td></tr>
-<tr><td><b>Ctrl + rueda</b></td><td>Zoom + / -</td></tr>
-<tr><td><b>Botón central arrastrar ↕</b></td><td>Zoom (arriba = acercar)</td></tr>
-<tr><td><b>Arrastrar izq. ↕</b></td><td>Navegar cortes (10px = 1)</td></tr>
-<tr><td><b>Arrastrar izq. (Paneo ON)</b></td><td>Mover imagen</td></tr>
-<tr><td><b>Arrastrar der.</b></td><td>W/L (↕) &amp; W/W (↔)</td></tr>
-<tr><td><b>Clic izq. (Cross-ref ON)</b></td><td>Establecer posición cruzada</td></tr>
-</table>
-<h3>✏️ Annotation</h3>
-<table cellpadding='4'>
-<tr><td><b>Measure / Arrow / Text / ROI / Polygon</b></td><td>Elegir en la barra o en el menú Annotation y dibujar sobre la imagen<br><span style='color:#888;'>Se guardan y aparecen al volver a abrir el estudio. Clic derecho para eliminar una</span></td></tr>
-<tr><td><b>Polygon</b></td><td>Arrastrar siguiendo el contorno, o hacer clic punto por punto<br><span style='color:#888;'>Cerrar: doble clic, clic en el primer punto, clic derecho, Intro · Un punto atrás: Retroceso · Cancelar: Esc</span></td></tr>
-<tr><td><b>ESC</b></td><td>Salir de la herramienta actual</td></tr>
-<tr><td><b>Arrastrar una anotación</b></td><td>Moverla sin elegir herramienta; las estadísticas se recalculan</td></tr>
-<tr><td><b>Arrastrar el cuadro de valores</b></td><td>Mover solo el cuadro</td></tr>
-<tr><td><b>Supr</b></td><td>Eliminar la última anotación</td></tr>
-<tr><td><b>Ctrl+Z</b></td><td>Deshacer el último cambio en las anotaciones</td></tr>
-<tr><td><b>CLR Ann / CLR All Ann</b></td><td>Eliminar las anotaciones de la serie del panel activo o de toda la pestaña</td></tr>
-<tr><td><b>K</b></td><td>Marcar como imagen clave / desmarcar</td></tr>
-<tr><td><b>Mayús+K</b></td><td>Solo imágenes clave / volver a la serie</td></tr>
-</table>
-<h3>⌨ Navigation</h3>
-<table cellpadding='4'>
-<tr><td><b>↑ / ←</b></td><td>Corte anterior</td></tr>
-<tr><td><b>↓ / →</b></td><td>Corte siguiente</td></tr>
-</table>
-</td></tr></table>
-""",
-    'ja': """
-<h2 style='margin-bottom:4px;'>Keyboard &amp; Mouse Shortcuts</h2>
-<table width='100%' cellspacing='0' cellpadding='0'><tr>
-<td width='50%' valign='top' style='padding-right:20px;'>
-<h3>📂 File</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+O</b></td><td>ファイルを開く</td></tr>
-<tr><td><b>Ctrl+Shift+O</b></td><td>フォルダを開く</td></tr>
-<tr><td><b>Ctrl+S</b></td><td>アクティブパネルを保存</td></tr>
-<tr><td><b>Ctrl+Shift+S</b></td><td>全パネルを保存</td></tr>
-<tr><td><b>Ctrl+Alt+S</b></td><td>領域を保存</td></tr>
-<tr><td><b>Ctrl+Q</b></td><td>終了</td></tr>
-</table>
-<h3>📋 Clipboard</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+C</b></td><td>アクティブパネルをコピー</td></tr>
-<tr><td><b>Ctrl+Shift+C</b></td><td>全画面コピー<br><span style='color:#888;'>アクティブ枠・サイドバー・ツールバーを除外</span></td></tr>
-<tr><td><b>Ctrl+Alt+C</b></td><td>領域コピー<br><span style='color:#888;'>ドラッグで選択、Escでキャンセル</span></td></tr>
-</table>
-<h3>⇔ 画像オフセット (PPT用 — オーバーラップ可)</h3>
-<table cellpadding='4'>
-<tr><td><b>Shift + 左ドラッグ</b></td><td>パネルを内側/外側に移動<br>
-<span style='color:#888;'>一度に1軸のみ (水平または垂直)<br>
-右/下 = 内側 (オーバーラップ)<br>
-左/上 = 外側 (ギャップ増加)<br>
-スムーズ: マウス4px = 1px移動</span></td></tr>
-<tr><td><b>Ctrl+G</b></td><td>Reset Position — Gap / Zoom / Pan / W/L</td></tr>
-<tr><td colspan='2' style='color:#888;'>手動入力: View → 画像オフセット設定...</td></tr>
-</table>
-</td><td width='50%' valign='top' style='padding-left:20px; border-left:1px solid #444;'>
-<h3>⊞ Layout</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+1</b></td><td>1 × 1 (単一パネル)</td></tr>
-<tr><td><b>Ctrl+2</b></td><td>2 × 2</td></tr>
-<tr><td><b>Ctrl+3</b></td><td>3 × 3</td></tr>
-<tr><td colspan='2' style='color:#888;'>その他: 1×2, 1×3, 2×1, 2×3, 3×1, 3×2 — View → Layout</td></tr>
-<tr><td><b>Space</b></td><td>アクティブパネル 1×1 ↔ マルチ 切替</td></tr>
-<tr><td><b>S</b></td><td>クリップ（マルチフレーム画像）の再生 / 停止</td></tr>
-<tr><td><b>PgUp / PgDn</b></td><td>前 / 次の画像（クリップは 1 枚と数える）</td></tr>
-</table>
-<h3>🖼️ Display</h3>
-<table cellpadding='4'>
-<tr><td><b>W</b></td><td>ライブラリ ↔ ビューア切り替え</td></tr>
-<tr><td><b>Ctrl+W</b></td><td>現在の検査タブを閉じる</td></tr>
-<tr><td><b>C</b></td><td>閉じる対象を選択: もう一度 C (または Enter) = この患者だけ、A = すべての患者、Esc = キャンセル</td></tr>
-<tr><td><b>Ctrl+Tab</b></td><td>次のタブ (Ctrl+Shift+Tab: 前のタブ)</td></tr>
-<tr><td><b>T</b></td><td>DICOMタグオーバーレイ ON/OFF (WL/WW含む)</td></tr>
-<tr><td><b>R</b></td><td>アクティブパネルのW/Lリセット (zoom/pan保持)</td></tr>
-<tr><td><b>Ctrl+G</b></td><td>Reset Position — 全パネルのGap / Zoom / Pan / W/L</td></tr>
-<tr><td><b>X</b></td><td>Cross-reference ON/OFF</td></tr>
-<tr><td><b>P</b></td><td>パンモード ON/OFF<br><span style='color:#888;'>左ドラッグで画像移動<br>ズームやギャップ縮小後の位置調整用</span></td></tr>
-</table>
-<h3>🖱️ Mouse</h3>
-<table cellpadding='4'>
-<tr><td><b>ホイール</b></td><td>スライスナビゲーション</td></tr>
-<tr><td><b>Ctrl + ホイール</b></td><td>ズーム + / -</td></tr>
-<tr><td><b>中ボタンドラッグ ↕</b></td><td>ズーム (上 = 拡大)</td></tr>
-<tr><td><b>左ドラッグ ↕</b></td><td>スライスナビゲーション (10px = 1枚)</td></tr>
-<tr><td><b>左ドラッグ (パンON)</b></td><td>画像移動</td></tr>
-<tr><td><b>右ドラッグ</b></td><td>W/L (↕) &amp; W/W (↔)</td></tr>
-<tr><td><b>左クリック (Cross-ref ON)</b></td><td>クロス位置を指定</td></tr>
-</table>
-<h3>✏️ Annotation</h3>
-<table cellpadding='4'>
-<tr><td><b>Measure / Arrow / Text / ROI / Polygon</b></td><td>ツールバーまたは Annotation メニューで選び、画像の上に描く<br><span style='color:#888;'>保存され、次に開いたときも表示されます。右クリックで削除</span></td></tr>
-<tr><td><b>Polygon</b></td><td>輪郭をドラッグしてなぞるか、1点ずつクリック<br><span style='color:#888;'>閉じる: ダブルクリック、最初の点をクリック、右クリック、Enter · 1点戻す: Backspace · 中止: Esc</span></td></tr>
-<tr><td><b>ESC</b></td><td>現在のツールを終了</td></tr>
-<tr><td><b>注釈をドラッグ</b></td><td>ツールを選ばずに移動 (統計は再計算)</td></tr>
-<tr><td><b>計測値の枠をドラッグ</b></td><td>枠だけを移動</td></tr>
-<tr><td><b>Delete</b></td><td>最後の注釈を削除</td></tr>
-<tr><td><b>Ctrl+Z</b></td><td>注釈の変更を元に戻す</td></tr>
-<tr><td><b>CLR Ann / CLR All Ann</b></td><td>アクティブパネルのシリーズ、またはタブ全体の注釈を削除</td></tr>
-<tr><td><b>K</b></td><td>代表画像にする / 外す</td></tr>
-<tr><td><b>Shift+K</b></td><td>代表画像だけを表示 / 元のシリーズへ</td></tr>
-</table>
-<h3>⌨ Navigation</h3>
-<table cellpadding='4'>
-<tr><td><b>↑ / ←</b></td><td>前のスライス</td></tr>
-<tr><td><b>↓ / →</b></td><td>次のスライス</td></tr>
-</table>
-</td></tr></table>
-""",
-    'zh': """
-<h2 style='margin-bottom:4px;'>Keyboard &amp; Mouse Shortcuts</h2>
-<table width='100%' cellspacing='0' cellpadding='0'><tr>
-<td width='50%' valign='top' style='padding-right:20px;'>
-<h3>📂 File</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+O</b></td><td>打开文件</td></tr>
-<tr><td><b>Ctrl+Shift+O</b></td><td>打开文件夹</td></tr>
-<tr><td><b>Ctrl+S</b></td><td>保存活动面板</td></tr>
-<tr><td><b>Ctrl+Shift+S</b></td><td>保存所有面板</td></tr>
-<tr><td><b>Ctrl+Alt+S</b></td><td>保存区域</td></tr>
-<tr><td><b>Ctrl+Q</b></td><td>退出</td></tr>
-</table>
-<h3>📋 Clipboard</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+C</b></td><td>复制活动面板</td></tr>
-<tr><td><b>Ctrl+Shift+C</b></td><td>复制全屏<br><span style='color:#888;'>自动排除活动边框、侧边栏和工具栏</span></td></tr>
-<tr><td><b>Ctrl+Alt+C</b></td><td>区域复制<br><span style='color:#888;'>拖动选择矩形，Esc取消</span></td></tr>
-</table>
-<h3>⇔ 图像偏移 (PPT截图用 — 允许重叠)</h3>
-<table cellpadding='4'>
-<tr><td><b>Shift + 左键拖动</b></td><td>向内/向外移动面板<br>
-<span style='color:#888;'>每次仅操作一个轴 (水平或垂直)<br>
-右/下 = 向内 (重叠)<br>
-左/上 = 向外 (增大间距)<br>
-平滑: 鼠标4px = 1px移动</span></td></tr>
-<tr><td><b>Ctrl+G</b></td><td>Reset Position — Gap / Zoom / Pan / W/L</td></tr>
-<tr><td colspan='2' style='color:#888;'>手动输入: View → 图像偏移设置...</td></tr>
-</table>
-</td><td width='50%' valign='top' style='padding-left:20px; border-left:1px solid #444;'>
-<h3>⊞ Layout</h3>
-<table cellpadding='4'>
-<tr><td><b>Ctrl+1</b></td><td>1 × 1 (单面板)</td></tr>
-<tr><td><b>Ctrl+2</b></td><td>2 × 2</td></tr>
-<tr><td><b>Ctrl+3</b></td><td>3 × 3</td></tr>
-<tr><td colspan='2' style='color:#888;'>其他: 1×2, 1×3, 2×1, 2×3, 3×1, 3×2 — View → Layout</td></tr>
-<tr><td><b>Space</b></td><td>切换活动面板 1×1 ↔ 多面板</td></tr>
-<tr><td><b>S</b></td><td>播放 / 停止片段（多帧图像）</td></tr>
-<tr><td><b>PgUp / PgDn</b></td><td>上一幅 / 下一幅图像（片段算作一幅）</td></tr>
-</table>
-<h3>🖼️ Display</h3>
-<table cellpadding='4'>
-<tr><td><b>W</b></td><td>在资料库与查看器之间切换</td></tr>
-<tr><td><b>Ctrl+W</b></td><td>关闭当前检查标签页</td></tr>
-<tr><td><b>C</b></td><td>选择关闭范围：再按 C（或 Enter）= 仅此患者，A = 所有患者，Esc = 取消</td></tr>
-<tr><td><b>Ctrl+Tab</b></td><td>下一个标签页（Ctrl+Shift+Tab：上一个）</td></tr>
-<tr><td><b>T</b></td><td>DICOM标签叠加 ON/OFF (含WL/WW)</td></tr>
-<tr><td><b>R</b></td><td>重置活动面板W/L (保留zoom/pan)</td></tr>
-<tr><td><b>Ctrl+G</b></td><td>Reset Position — 所有面板的Gap / Zoom / Pan / W/L</td></tr>
-<tr><td><b>X</b></td><td>交叉参考 ON/OFF</td></tr>
-<tr><td><b>P</b></td><td>平移模式 ON/OFF<br><span style='color:#888;'>左键拖动移动图像<br>缩放或缩小间距后用于位置调整</span></td></tr>
-</table>
-<h3>🖱️ Mouse</h3>
-<table cellpadding='4'>
-<tr><td><b>滚轮</b></td><td>切换层面</td></tr>
-<tr><td><b>Ctrl + 滚轮</b></td><td>放大 / 缩小</td></tr>
-<tr><td><b>中键拖动 ↕</b></td><td>缩放 (向上 = 放大)</td></tr>
-<tr><td><b>左键拖动 ↕</b></td><td>切换层面 (10px = 1层)</td></tr>
-<tr><td><b>左键拖动 (平移ON)</b></td><td>移动图像</td></tr>
-<tr><td><b>右键拖动</b></td><td>W/L (↕) &amp; W/W (↔)</td></tr>
-<tr><td><b>左键单击 (交叉参考ON)</b></td><td>设置交叉位置</td></tr>
-</table>
-<h3>✏️ Annotation</h3>
-<table cellpadding='4'>
-<tr><td><b>Measure / Arrow / Text / ROI / Polygon</b></td><td>在工具栏或 Annotation 菜单中选择后在图像上绘制<br><span style='color:#888;'>会保存，下次打开时仍然显示。右键可删除</span></td></tr>
-<tr><td><b>Polygon</b></td><td>沿轮廓拖动描绘，或逐点单击<br><span style='color:#888;'>闭合: 双击、单击第一个点、右键、Enter · 退回一点: Backspace · 取消: Esc</span></td></tr>
-<tr><td><b>ESC</b></td><td>退出当前工具</td></tr>
-<tr><td><b>拖动已有标注</b></td><td>无需选择工具即可移动 (统计值会重新计算)</td></tr>
-<tr><td><b>拖动数值框</b></td><td>仅移动数值框</td></tr>
-<tr><td><b>Delete</b></td><td>删除最后一个标注</td></tr>
-<tr><td><b>Ctrl+Z</b></td><td>撤销标注的更改</td></tr>
-<tr><td><b>CLR Ann / CLR All Ann</b></td><td>删除当前面板序列或整个标签页的标注</td></tr>
-<tr><td><b>K</b></td><td>标记为关键图像 / 取消</td></tr>
-<tr><td><b>Shift+K</b></td><td>仅看关键图像 / 返回原序列</td></tr>
-</table>
-<h3>⌨ Navigation</h3>
-<table cellpadding='4'>
-<tr><td><b>↑ / ←</b></td><td>上一层面</td></tr>
-<tr><td><b>↓ / →</b></td><td>下一层面</td></tr>
-</table>
-</td></tr></table>
-""",
-}
 
 _TRANSLATIONS = {
     'ko': {
@@ -5532,6 +5120,17 @@ class DicomViewer(QMainWindow):
         if shown is not shown_before:
             self._tell('shown', shown)
 
+    def _show_working(self, short, full):
+        """A copy or an export goes on, also while a study is read or another program is in
+        front: next to the tabs, and in the title for the taskbar."""
+        if short and self._work_btn.isHidden():
+            widest = self._work_btn.fontMetrics().horizontalAdvance(short) + 40
+            self._work_btn.setMinimumWidth(widest)      # the tabs do not move with each number
+        self._work_btn.setText(short)
+        self._work_btn.setToolTip(full)
+        self._work_btn.setVisible(bool(short))
+        self.set_note('(copy)', short)             # (no module has such a name)
+
     def shows_library(self):
         return self.library_page is not None and self._stack.currentWidget() is self.library_page
 
@@ -5613,6 +5212,19 @@ class DicomViewer(QMainWindow):
         strip_box = QHBoxLayout(strip)
         strip_box.setContentsMargins(6, 0, 6, 0)
         strip_box.addWidget(self._tabs, 1)
+        self._help = None                       # its window, once it was opened
+        self._help_btn = QToolButton()
+        self._help_btn.setObjectName('help')
+        self._help_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._help_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._help_btn.clicked.connect(self._show_help)
+        self._work_btn = QToolButton()          # how far a copy is; a click goes where it can be stopped
+        self._work_btn.setObjectName('working')
+        self._work_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._work_btn.clicked.connect(lambda: self._show_library(True))
+        self._work_btn.hide()
+        strip_box.addWidget(self._work_btn)
+        strip_box.addWidget(self._help_btn)
         self._tab_strip = strip
         self._stack = QStackedWidget()
         vbox.addWidget(strip)
@@ -5634,6 +5246,7 @@ class DicomViewer(QMainWindow):
             self.library_page.copies_leaving.connect(self._close_sources)
             self.library_page.hiding_changed.connect(self._on_hiding_changed)
             self.library_page.marks_changed.connect(self._reload_marks)
+            self.library_page.working.connect(self._show_working)
             self.library_page.message.connect(
                 lambda m: self.statusBar().showMessage(m, 8000))
             self._stack.addWidget(self.library_page)
@@ -5659,6 +5272,10 @@ class DicomViewer(QMainWindow):
         self._progress.hide()
         self.statusBar().addWidget(self._progress)
 
+        # An open help window follows from the library to the viewer and back.
+        self._stack.currentChanged.connect(
+            lambda _i: self._help is not None and self._help.turn_to(self._help_page()))
+        self._name_help()
         self.statusBar().showMessage(tr('status_initial'))
         self.setStyleSheet(self._app_stylesheet(self._toolbar_params()))
 
@@ -5742,7 +5359,7 @@ class DicomViewer(QMainWindow):
         self._always_actions = keep
 
         hm = self._help_menu = mb.addMenu("Help")
-        self._act(hm, "Keyboard & Mouse Shortcuts...", "F1", self._show_shortcuts)
+        self._act(hm, "Shortcuts && How to Use...", "F1", self._show_help)
         hm.addSeparator()
         self._act(hm, "About...", "", self._show_about)
         hm.addSeparator()
@@ -5939,6 +5556,9 @@ class DicomViewer(QMainWindow):
     def retranslate(self):
         self._act_img_offset.setText(tr('menu_img_offset'))
         self._update_lang_marks()
+        self._name_help()
+        if self._help is not None:
+            self._help.retranslate()
         for session in self._sessions:
             session.sidebar.retranslate()
             self._refresh_tab(session)
@@ -6222,6 +5842,8 @@ class DicomViewer(QMainWindow):
             QTabBar::scroller {{ width:{round(56 * sc)}px; }}      /* when not even the names fit */
             QTabBar QToolButton {{ background:#3a3a3a; border:1px solid #7a7a7a; margin-top:4px; }}
             QTabBar QToolButton:hover {{ background:#004a8f; }}
+            QToolButton#help {{ color:#9a9a9a; padding:{pv}px {ph}px; font-size:{fs_u}px; }}
+            QToolButton#working {{ color:#6cb6ff; padding:{pv}px {ph}px; font-size:{fs_u}px; }}
             QToolButton#tabClose {{
                 color:#b0b0b0; background:transparent; border:none; padding:0px 4px; margin:0px 0px 0px 6px;
                 border-radius:3px; font-size:{fs_u}px;
@@ -7178,40 +6800,19 @@ class DicomViewer(QMainWindow):
             msg = "Overlay: DICOM headers and annotations hidden"
         self.statusBar().showMessage(msg)
 
-    def _show_shortcuts(self):
-        """?꾩껜 ?⑥텞??/ 留덉슦??議곗옉 媛?대뱶"""
-        lang = LocaleManager.instance().lang()
-        html = _SHORTCUTS_HTML.get(lang, _SHORTCUTS_HTML['ko'])
+    def _name_help(self):
+        at = LANGS.index(LocaleManager.instance().lang())
+        self._help_btn.setText('?  ' + TITLE[at])
+        self._help_btn.setToolTip(TIP[at])
 
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Keyboard & Mouse Shortcuts")
-        dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+    def _show_help(self):
+        """The help, at the page for what is on the screen."""
+        if self._help is None:
+            self._help = HelpWindow(tr, LocaleManager.instance().lang, self)
+        self._help.open_at(self._help_page())
 
-        screen = self.screen() or QApplication.primaryScreen()
-        if screen:
-            sg = screen.availableGeometry()
-            dlg.resize(min(int(sg.width() * 0.82), 1400),
-                       min(int(sg.height() * 0.88), 1000))
-        else:
-            dlg.resize(1100, 800)
-
-        layout = QVBoxLayout(dlg)
-        layout.setContentsMargins(12, 12, 12, 8)
-
-        browser = QTextBrowser()
-        browser.setOpenExternalLinks(False)
-        browser.setHtml(html)
-        browser.setStyleSheet(
-            "QTextBrowser { background:#1e1e1e; color:#ddd; "
-            "font-size:13px; border:1px solid #444; }"
-        )
-        layout.addWidget(browser)
-
-        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
-        btns.accepted.connect(dlg.accept)
-        layout.addWidget(btns)
-
-        dlg.exec()
+    def _help_page(self):
+        return 'library' if self._stack.currentWidget() is self.library_page else 'viewer'
 
     def _show_about(self):
         """Show application information."""
@@ -7624,6 +7225,7 @@ def main():
         sys.exit(1)
 
     _install_crash_logging()
+    full_speed()
 
     app = QApplication(sys.argv)
     app.setApplicationName("Hwang Viewer for Radiologic Presentation")

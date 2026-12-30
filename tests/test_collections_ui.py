@@ -294,7 +294,7 @@ class CollectionPageTests(Waits, unittest.TestCase):
         self.select(self.kim)
         targets, out = self.page._collection_actions(QMenu(self.page))
         self.assertEqual([(x.text(), t) for x, t in targets.items()],
-                         [('a && b', a), ('b', b), ('New collection…', None)])
+                         [('a && b', (a, '')), ('b', (b, '')), ('New collection…', None)])
         self.assertIsNone(out)                                  # a folder is shown, not a collection
         self.show(a)
         targets, out = self.page._collection_actions(QMenu(self.page))
@@ -802,7 +802,7 @@ class CollectionPageTests(Waits, unittest.TestCase):
         self.assertFalse(self.drag(mime, on_folder, QDragMoveEvent).isAccepted())
         self.assertFalse(self.drag(mime, on_folder, QDropEvent).isAccepted())
         self.assertTrue(self.drag(mime, on_it, QDragMoveEvent).isAccepted())
-        self.assertEqual(tree._target, rid)
+        self.assertEqual(tree._target, (rid, ''))
         self.page.reload()                                      # a scan rebuilds the tree meanwhile
         tree.grab()                                             # ...and it is drawn
         self.assertEqual(self.drag(mime, on_it, QDropEvent).dropAction(), Qt.DropAction.CopyAction)
@@ -825,12 +825,13 @@ class CollectionPageTests(Waits, unittest.TestCase):
                             (line.bottom() + 3 * line.height() + 2, None), (tree.viewport().height() - 2, None)):
             for x in (1, tree.viewport().width() - 2):
                 ev = self.drag(mime, QPoint(x, y), QDragMoveEvent)
-                self.assertEqual((tree._target, ev.isAccepted()), (expected, expected is not None), y)
+                self.assertEqual((tree._target, ev.isAccepted()),
+                                 ((expected, '') if expected else None, expected is not None), y)
         asked = []
         tree.studies_dropped.disconnect()
-        tree.studies_dropped.connect(lambda uids, to: asked.append((len(uids), to)))
+        tree.studies_dropped.connect(lambda uids, *to: asked.append((len(uids), *to)))
         self.drag(mime, QPoint(30, line.bottom() + 40), QDropEvent)
-        self.assertEqual(asked, [(2, last)])
+        self.assertEqual(asked, [(2, last, '')])
 
         # Folders from Explorer still belong to the page.
         files = QMimeData()
@@ -1269,7 +1270,7 @@ class CollectionPageTests(Waits, unittest.TestCase):
             started.set()
             gate.wait(10)
             return real(*args)
-        with mock.patch.object(hvc, 'copy_file', slow):
+        with mock.patch.object(hvc, 'copy_file', slow), mock.patch.object(hvc, '_COPIERS', 1):
             self.page.add_to_collection([self.kim], rid)
             self.page.add_to_collection([self.kim], other)
             started.wait(5)

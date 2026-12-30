@@ -32,6 +32,22 @@ def call(port):
     _line.recv(1)              # when all have called: until then none of them gets a second one of these
 
 
+def throttling():
+    """What this process has asked Windows about its speed: (what it decides itself, what of that is on),
+    or () on Windows 10, which can be asked but does not tell."""
+    import ctypes
+    kernel = ctypes.WinDLL('kernel32')
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel.GetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    state = (ctypes.c_uint32 * 3)(1, 0, 0)
+    if not kernel.GetProcessInformation(kernel.GetCurrentProcess(), 4, state, ctypes.sizeof(state)):
+        failed = ctypes.WinError()
+        if failed.winerror == 87:           # the parameter is incorrect
+            return ()
+        raise failed
+    return state[1], state[2]
+
+
 def program(port):
     """Stands for the program: its workers, some at work and some not, and nothing else."""
     import dicom_viewer as dv
@@ -69,6 +85,23 @@ class Workers(unittest.TestCase):
             done = subprocess.run([sys.executable, '-c', code], cwd=os.path.dirname(HERE), env=env,
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(done.stdout.split(), [wanted, wanted], done.stderr)     # here, and in a worker
+
+    @unittest.skipUnless(sys.platform == 'win32', "a matter of Windows")
+    def test_windows_does_not_slow_them_down_in_the_background(self):
+        code = ("import test_workers as t, dicom_viewer as dv\n"
+                "dv.full_speed()\n"
+                "print(*t.throttling(), *dv._get_pool().submit(t.throttling).result(60), flush=True)\n"
+                "dv._shutdown_pools()\n")
+        tmp = tempfile.mkdtemp(prefix='hvwork-')
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        done = subprocess.run([sys.executable, '-c', code], cwd=HERE, capture_output=True, text=True, timeout=120,
+                              env={**os.environ, 'LOCALAPPDATA': tmp, 'APPDATA': tmp, 'QT_QPA_PLATFORM': 'offscreen'})
+        asked = [int(x) for x in done.stdout.split()]
+        if not asked and not done.returncode:
+            self.skipTest("this Windows does not tell")
+        self.assertEqual(len(asked), 4, done.stderr)
+        for own, on in (asked[:2], asked[2:]):              # here, and in a worker
+            self.assertEqual((own & 1, on), (1, 0))         # the speed is ours to say, and it is not held down
 
     def test_they_end_when_the_program_is_ended_by_force(self):
         """Or they stay for good, and keep the EXE from being replaced."""

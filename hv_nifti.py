@@ -26,11 +26,12 @@ import numpy as np
 import pydicom
 from pydicom.pixels import pixel_array
 
+import hv_anonymize as hva
 import hv_collection as hvc
 
 # Why images are left out.
 LEFT_OUT = ('unreadable', 'noimage', 'color', 'position', 'localizer', 'mosaic', 'single',
-            'incomplete', 'gaps', 'tilt')
+            'incomplete', 'gaps', 'tilt', 'original')
 
 _SAME_PLACE = 0.01        # mm along the normal
 _GZIP_LEVEL = 4           # a third of the time of 9, a few percent larger
@@ -596,7 +597,8 @@ def _teller(job, n_files):
 
 def convert_series(job, items):
     """One worker task.  items: series, as (paths, where its files go without
-    '.nii.gz').  job: 'stop' (a file that exists once the user wants to stop),
+    '.nii.gz', optionally whether they have to be de-identified copies).
+    job: 'stop' (a file that exists once the user wants to stop),
     'run' (hv_collection.RUN of the program),
     'pace' (optional: a path; this process writes to it, with its number at the
     end, how many files of the series under way are done).
@@ -608,9 +610,9 @@ def convert_series(job, items):
     out = []
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')       # pydicom quotes values in its warnings
-        for paths, base in items:
+        for paths, base, *is_copy in items:
             try:
-                out.append(_one_series(paths, base, job))
+                out.append(_one_series(paths, base, job, *is_copy))
             except Stopped:
                 return out, None
             except OSError as exc:
@@ -621,7 +623,7 @@ def convert_series(job, items):
     return out, None
 
 
-def _one_series(paths, base, job):
+def _one_series(paths, base, job, is_copy=False):
     images, left, head = [], {}, None
     tell = _teller(job, len(paths))
 
@@ -633,6 +635,8 @@ def _one_series(paths, base, job):
         tell()
         try:
             ds = pydicom.dcmread(path, stop_before_pixels=True, force=True)
+            if is_copy and not hva.is_a_copy(ds):
+                raise _No('original')
             images += _images_of(path, ds)
         except _No as exc:
             leave(exc.args[0], 1)
