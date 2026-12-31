@@ -5,9 +5,12 @@ in a temporary folder.  Needs PyQt6; no display.
 """
 
 import csv
+import io
+import itertools
 import os
 import shutil
 import sqlite3
+import struct
 import sys
 import tempfile
 import time
@@ -32,6 +35,7 @@ except ImportError:
 
 import pydicom                                                      # noqa: E402
 from pydicom.uid import generate_uid                                # noqa: E402
+import hv_anonymize as hva                                          # noqa: E402
 import hv_library                                                   # noqa: E402
 import hv_marks as hvm                                              # noqa: E402
 from qt_cleanup import close_viewer                                 # noqa: E402
@@ -901,7 +905,7 @@ class Shared(Case):
         rows = []
         with mock.patch.object(self.win.library_page, 'measured_dialog', lambda source, found: rows.extend(found)):
             self.win._save_measurements()
-        self.assertEqual([(m['study'], str(ds.PatientID)) for m, ds in rows], [(uid, '999')])
+        self.assertEqual([(m['study'], str(ds.PatientID)) for m, (ds,) in rows], [(uid, '999')])
         for _ in range(2):
             self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
         self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)             # nothing left to undo here
@@ -1328,15 +1332,15 @@ class Shared(Case):
             self.assertEqual({who: [name for name, _mean in rows] for who, rows in self.tables(save).items()},
                              {'123': ['KIM MIN'], '': ['KIM MIN', '김민']})
 
-    def copies(self, folder, first, same_image=True):
+    def copies(self, folder, first, same_image=True, code='CODE-002'):
         """An image, and one of a program that de-identified it and left all its UIDs, with other
-        pixels.  first: which comes first -> {ID: path}"""
+        pixels.  first: which comes first; code: its name and its number there -> {ID: path}"""
         study, series, sop = generate_uid(), generate_uid(), generate_uid()
         paths = {}
-        for n, pid in enumerate((first, 'P1' if first == 'CODE-002' else 'CODE-002')):
+        for n, pid in enumerate((first, code if first == 'P1' else 'P1')):
             path = paths[pid] = os.path.join(self.data, folder, str(n), '1.dcm')
             write_file(path, study_uid=study, series_uid=series, sop_uid=sop if same_image else None, patient_id=pid,
-                       patient_name='ONE^PATIENT' if pid == 'P1' else pid)
+                       patient_name='ONE^PATIENT' if pid == 'P1' else pid, birth_date='19700101' if pid else '')
             if pid != 'P1':
                 ds = pydicom.dcmread(path)
                 ds.PatientIdentityRemoved = 'YES'
@@ -1422,6 +1426,206 @@ class Shared(Case):
                         for panel in there.values():
                             self.assertTrue(panel.delete_last_annotation())
                         self.library.remove_root(rid)
+                        win._close_session(win._session)
+
+    def test_a_table_does_not_take_a_name_from_the_list(self):
+        """A copy with the UIDs of its original, which is the one that the list names.  What was
+        measured in the copy is not the original's, though the copy says nobody, or has gone."""
+        win, page = self.win, self.win.library_page
+        for code in ('CODE-002', '', '000'):
+            for first in ('P1', code):
+                folder = f'{code or "nobody"} {first or "nobody"}'
+                study, paths = self.copies(folder, first, code=code)
+                rid = self.library.add_root(os.path.join(self.data, folder))[0]
+
+                def table():
+                    self.library.scan_root(rid)
+                    page.reload()
+                    told = []
+                    with mock.patch.object(page, '_tell', lambda text, *_a: told.append(text)):
+                        found = self.tables(lambda: page.measurements_dialog([study]))
+                    self.assertEqual(told, [self.unknown] * 2 if told else [])
+                    return {who: [name for name, _mean in rows] for who, rows in found.items()}, bool(told)
+                self.unknown = page._tr('lib_ms_unknown').format(n=1)
+                self.open(folder)
+                self.tool('roi')
+                self.drag(next(p for p in win.viewer_grid.panels if p.series and p.series[0][1].PatientID == code),
+                          (10, 10), (20, 20), (30, 30))
+                self.tool('none')
+                with self.subTest(folder):
+                    self.assertEqual({who: [name for name, _mean in rows] for who, rows in
+                                      self.tables(win._save_measurements).items()}, {code: [code]})
+                    self.assertEqual(table(), ({code: [code]}, False))
+                    win._close_session(win._session)
+                    away = shutil.move(paths[code], os.path.join(self.tmp, 'away.dcm'))
+                    self.assertEqual(table(), ({'': ['']}, True))
+                    shutil.move(away, paths[code])
+                    self.assertEqual(table(), ({code: [code]}, False))
+                self.library.remove_root(rid)
+
+    def test_a_table_does_not_say_what_a_copy_leaves_out(self):
+        """The name or the number, though the original beside it in the library has it."""
+        win, page, code = self.win, self.win.library_page, 'CODE-002'
+        for n, (tags, viewer, library) in enumerate((
+                (dict(PatientName='', PatientID='P1'), {'P1': ['']}, {'P1': ['']}),
+                (dict(PatientName='ONE^PATIENT', PatientID=''), {'': ['ONE PATIENT']}, {'': ['ONE PATIENT']}),
+                (dict(PatientName='CODE', PatientID='P1'), {'P1': ['CODE']}, {'P1': ['']}))):
+            for first in ('P1', code):
+                with self.subTest(tags, first=first):
+                    folder = f'{n} {first}'
+                    study, paths = self.copies(folder, first)
+                    ds = pydicom.dcmread(paths[code])
+                    for tag, value in tags.items():
+                        setattr(ds, tag, value)
+                    ds.PatientBirthDate = '19700101'
+                    ds.save_as(paths[code])
+                    for path in paths.values():         # the first is registered first
+                        self.library.scan_root(self.library.add_root(os.path.dirname(path))[0])
+                    page.reload()
+                    panel = self.open(os.path.relpath(os.path.dirname(paths[code]), self.data))[0]
+                    self.tool('roi')
+                    self.drag(panel, (10, 10), (20, 20), (30, 30))
+                    self.tool('none')
+                    told = []
+                    with mock.patch.object(page, '_tell', lambda text, *_a: told.append(text)):
+                        for save, wanted in ((win._save_measurements, viewer),
+                                             (lambda: page.measurements_dialog([study]), library)):
+                            self.assertEqual(told, [])
+                            self.assertEqual({who: [name for name, _mean in rows]
+                                              for who, rows in self.tables(save).items()}, wanted)
+                    self.assertEqual(told, [page._tr('lib_ms_unknown').format(n=1)] * 2)
+                    win._close_session(win._session)
+
+    KIM = dict(patient_id='7', patient_name='KIM^MIN', birth_date='19700101', study_date='20261201', series_number=2)
+
+    def test_a_header_that_cannot_be_read_is_no_other_file(self):
+        """Without a study.  The rest of the folder opens, and what is drawn is on this one only."""
+        for n, (tag, bad) in enumerate(((0x00100010, (1, 2)), (0x00100020, (1, 2)), (0x00100030, (1, 2)),
+                                        (0x00120062, (1, 2)), (0x00100020, (0, 1, 2)), (0x00100020, ()))):
+            with self.subTest(hex(tag), bad=bad):
+                self.win._close_all_sessions()
+                folder, series, sop = os.path.join(self.data, f'bad{n}'), generate_uid(), generate_uid()
+                for k in (0, 1, 2):
+                    path = Path(folder, str(k), '1.dcm')
+                    write_file(str(path), study_uid='', series_uid=series, sop_uid=sop, **self.KIM)
+                    ds = pydicom.dcmread(path)
+                    ds.PatientIdentityRemoved = 'NO'
+                    ds.PixelData = (ds.pixel_array // (k + 1)).astype('<u2').tobytes()
+                    ds.save_as(path)
+                    if k in bad:
+                        data = path.read_bytes()
+                        at = data.index(struct.pack('<HH', tag >> 16, tag & 0xffff))
+                        length, = struct.unpack('<H', data[at + 6:at + 8])
+                        path.write_bytes(data[:at + 4] + b'US\x03\x00abc' + data[at + 8 + length:])
+                self.open(f'bad{n}')
+                images = [(p, k) for p in self.win.viewer_grid.panels if p.series for k in range(len(p.series))]
+                self.assertEqual(len(images), 3)
+                panel, k = images[0]
+                self.win.viewer_grid._activate(panel)
+                panel.show_frame(k)
+                self.tool('roi')
+                self.drag(panel, (10, 10), (20, 20), (30, 30))
+                self.tool('none')
+                shown = []
+                for p, k in images:
+                    p.show_frame(k)
+                    shown.append(len(p.annotations()))
+                self.assertEqual(sorted(shown), [0, 0, 1] if bad else [1, 1, 1])
+                images[0][0].show_frame(images[0][1])
+                self.assertTrue(images[0][0].delete_last_annotation())
+
+    def test_which_files_with_one_uid_are_one_image(self):
+        """Copies of a file say the same.  What was measured in another image is not said of this one,
+        nor what one of them has and the other leaves out."""
+        page = self.win.library_page
+        differ = [('birth_date', ''), ('patient_id', ''), ('patient_id', '8'), ('patient_id', '07'), ('patient_name', ''),
+                  ('patient_name', '김민'), ('study_date', '20261202'), ('study_date', ''), ('series_number', 3), None]
+        # one patient written in two ways is one, where the files say themselves that they are of one study
+        one_with_uids = [('birth_date', ''), ('patient_id', ''), ('patient_id', '07'), ('patient_name', ''), ('patient_name', '김민'),
+                         ('series_number', 3), None]
+        for n, (uids, change, order) in enumerate(itertools.product((False, True), differ, ((0, 1), (1, 0)))):
+            with self.subTest(change, uids=uids, order=order):
+                self.win._close_all_sessions()                  # (one that failed leaves its tab)
+                other = {**self.KIM, **dict([change] if change else [])}
+                one = change in one_with_uids if uids else change is None
+                study, series = (generate_uid(), generate_uid()) if uids else ('', '')
+                sop, means, where = generate_uid(), [], os.path.join(self.data, f'way{n}')
+                for k, tags in zip(order, (self.KIM, other)):
+                    path = os.path.join(where, str(k), '1.dcm')
+                    write_file(path, study_uid=study, series_uid=series, sop_uid=sop, **tags)
+                    ds = pydicom.dcmread(path)
+                    if tags is other and not one:
+                        ds.PixelData = (4095 - ds.pixel_array).astype('<u2').tobytes()
+                        ds.save_as(path)
+                rid = self.library.add_root(where)[0]
+                self.library.scan_root(rid)
+                page.reload()
+                self.open(f'way{n}')
+
+                def of(ds):
+                    return tuple(str(ds.get(tag) or '') for tag in
+                                 ('PatientID', 'PatientName', 'PatientBirthDate', 'StudyDate', 'SeriesNumber'))
+                panels = sorted((p for p in self.win.viewer_grid.panels if p.series),
+                                key=lambda p: of(p.series[0][1]) != tuple(map(str, self.KIM.values())))
+                images = [(p, k) for p in panels for k in range(len(p.series))]         # (one series if both say the same)
+                self.assertEqual(len(images), 2)
+                for drawn in (0, 1):
+                    panel, k = images[drawn]
+                    self.win.viewer_grid._activate(panel)
+                    panel.show_frame(k)
+                    self.tool('roi')
+                    self.drag(panel, (10, 10), (20, 20), (30, 30))
+                    self.tool('none')
+                    mark, = panel.annotations()
+                    shown = []
+                    for p, i in images:
+                        p.show_frame(i)
+                        shown.append(p.annotations())
+                    self.assertEqual(shown, [[mark] if one or i == drawn else [] for i in (0, 1)])
+                    means.append(round(mark['value']['mean'], 1))
+                    said = [self.KIM, other] if one else [(self.KIM, other)[drawn]]
+                    name, pid = ({s[tag].replace('^', ' ') for s in said} for tag in ('patient_name', 'patient_id'))
+                    wanted = {pid.pop() if len(pid) == 1 else '': [(name.pop() if len(name) == 1 else '', means[-1])]}
+                    told = []
+                    with mock.patch.object(page, '_tell', lambda text, *_a: told.append(text)):
+                        self.assertEqual(self.tables(self.win._save_measurements), wanted)
+                        self.assertEqual(told, [page._tr('lib_ms_unknown').format(n=1)] * 2 * (len(name) + len(pid) > 0))
+                        if uids and change and change[0] == 'study_date':       # (the index has no day of a file)
+                            wanted = {'': [('', means[-1])]}
+                        self.assertEqual(self.tables(lambda: page.measurements_dialog([mark['study']])), wanted)
+                    panel.show_frame(k)
+                    self.assertTrue(panel.delete_last_annotation())
+                self.assertEqual(means[0] == means[1], one)
+                self.library.remove_root(rid)
+
+    def test_files_without_a_study_in_two_folders_that_have_the_same_uids(self):
+        """Of two patients: there is nothing but the folder that tells their images apart."""
+        win, page = self.win, self.win.library_page
+        for series in ('', generate_uid()):
+            for registered in (False, True):
+                folder, sop = f'{bool(series)} {registered}', generate_uid()
+                for pid, name in (('A1', 'ALPHA'), ('B2', 'BETA')):
+                    write_file(os.path.join(self.data, folder, pid, '1.dcm'), study_uid='', series_uid=series,
+                               sop_uid=sop, patient_id=pid, patient_name=name)
+                if registered:
+                    self.library.scan_root(self.library.add_root(os.path.join(self.data, folder))[0])
+                    page.reload()
+                for drawn, name in (('A1', 'ALPHA'), ('B2', 'BETA')):
+                    with self.subTest(folder, drawn=drawn):
+                        self.open(folder)
+                        there = {str(p.series[0][1].PatientID): p for p in win.viewer_grid.panels if p.series}
+                        self.assertEqual(set(there), {'A1', 'B2'})
+                        self.tool('roi')
+                        self.drag(there[drawn], (10, 10), (20, 20), (30, 30))
+                        self.tool('none')
+                        self.assertEqual({who: len(p.annotations()) for who, p in there.items()},
+                                         {'A1': drawn == 'A1', 'B2': drawn == 'B2'})
+                        table = self.tables(win._save_measurements)
+                        self.assertEqual({who: [n for n, _mean in rows] for who, rows in table.items()}, {drawn: [name]})
+                        if registered:
+                            study = there[drawn].annotations()[0]['study']
+                            self.assertEqual(self.tables(lambda: page.measurements_dialog([study])), table)
+                        self.assertTrue(there[drawn].delete_last_annotation())
                         win._close_session(win._session)
 
     def test_annotations_of_which_nobody_knows_whose_they_are(self):
@@ -2093,7 +2297,8 @@ class Tables(Case):
         self.assertEqual(len(panel.annotations()), 1)
 
     def test_a_tab_of_a_collection_that_is_gone(self):
-        """The one its tab was opened from may have the number of a de-identified one now."""
+        """The one its tab was opened from may have the number of a de-identified one now (up to
+        v4.9.4 they were given again).  No names are written then, and none are taken for numbers."""
         page = self.win.library_page
         page.add_folders([self.data])
         self.pump_until(lambda: not page.scanner.busy())
@@ -2104,16 +2309,101 @@ class Tables(Case):
         self.pump(0.1)
         source = f'study:{self.uid}@{rid}'
         record = [(hvm.new('measure', self.uid, '1.2', 0, points=[[1, 1], [2, 2]],
-                           value={'length': 1.0, 'unit': 'mm'}), self.open()[0]._get_ds())]
+                           value={'length': 1.0, 'unit': 'mm'}), [self.open()[0]._get_ds()])]
         name, (head, _row), names = self.table(lambda: page.measured_dialog(source, record))
         self.assertEqual((names, '대상자 번호' in head), (True, True))
         page.remove_folder(rid)
         numbers_again(self.library)
         again, _ = page.new_collection('Anon', home, ('AN', 'shift'))
         self.assertEqual(again, rid)
-        name, (head, row), names = self.table(lambda: page.measured_dialog(source, record))
-        self.assertEqual((names, name), (True, '측정값'))
-        self.assertIn('12345678', row)
+        with mock.patch.object(page, '_tell') as told:
+            self.assertIsNone(self.table(lambda: page.measured_dialog(source, record)))
+        self.assertEqual(told.call_args[0][0], page._tr('lib_ms_elsewhere').format(n=1))
+
+    def test_a_copy_that_is_not_what_was_measured(self):
+        """It was open when another file took its place, with its UIDs; and files elsewhere have them, too."""
+        win, page, lib = self.win, self.win.library_page, self.library
+        page.add_folders([self.data])
+        self.pump_until(lambda: not page.scanner.busy())
+        rid, _ = page.new_collection('HCC', os.path.join(self.tmp, 'home'), ('HCC', 'shift'))
+        page.add_to_collection([self.uid], rid)
+        self.pump_until(lambda: not (page.copier.busy() or page.scanner.busy()))
+        self.pump(0.1)
+        uid = next(r['study_uid'] for r in lib.studies() if r['patient_id'] == 'HCC-001')
+
+        def draw():
+            win._show_library(True)
+            page.open_study(uid, root_id=rid)
+            self.pump(0.1)
+            self.assertEqual(win._session.source, f'study:{uid}@{rid}')
+            panel = next(p for p in win.viewer_grid.panels if p.series)
+            for mark in panel.annotations():
+                win.marks.put([hvm.deleted(mark)])
+            self.tool('roi')
+            self.drag(panel, (10, 10), (20, 20), (30, 30))
+            self.tool('none')
+            return panel.series[panel.idx][0]
+
+        def saved():
+            """Whether each menu writes it, and is silent"""
+            page.reload()
+            out = []
+            for save in (win._save_measurements, lambda: page.measurements_dialog([uid], rid)):
+                with mock.patch.object(page, '_tell') as told:
+                    table = self.table(save)
+                self.assertEqual([c[0][0] for c in told.call_args_list],
+                                 [] if table else [page._tr('lib_ms_elsewhere').format(n=1)])
+                out.append(table and table[1][1][0])
+            return out
+        path = draw()
+        self.assertEqual(saved(), ['HCC-001'] * 2)
+        with open(path, 'rb') as f:
+            whole = f.read()
+        stat = os.stat(path)
+
+        def put(as_before=False, **tags):
+            ds = pydicom.dcmread(io.BytesIO(whole))
+            for tag, value in tags.items():
+                setattr(ds, tag, value)
+            ds.save_as(path)
+            os.utime(path, ns=(0, stat.st_mtime_ns if as_before else stat.st_mtime_ns + 10 ** 9))
+        for tags in (dict(PatientName='HCC-999', PatientID='HCC-999'), dict(SeriesInstanceUID='2.25.5'),
+                     dict(InstanceNumber=77), dict(StudyDate='19990101'), dict(StudyDescription='Other')):
+            with self.subTest(tags):
+                put(**tags)
+                self.assertTrue(hva.is_a_copy(pydicom.dcmread(path)))
+                self.assertEqual(saved(), [None, None])
+                lib.scan_root(rid)                      # what it is now is known; the tab has that before
+                self.assertEqual(saved()[0], None)
+                put(as_before=True)
+                lib.scan_root(rid)
+                self.assertEqual(saved(), ['HCC-001'] * 2)
+        method = pydicom.dcmread(path).DeidentificationMethod
+        for tags in (dict(PatientName='HCC-999', PatientID='HCC-999'), dict(DeidentificationMethod=method[::-1])):
+            put(as_before=True, **tags)                 # of the same size and time
+            self.assertEqual(os.stat(path).st_size, stat.st_size)
+            self.assertEqual(saved(), [None, None])
+        put(as_before=True)
+
+        # an original with these UIDs: the study is not listed in the collection up to its next scan
+        folder = os.path.join(self.tmp, 'pacs')
+        os.makedirs(folder)
+        ds = pydicom.dcmread(path)
+        ds.PatientName, ds.PatientID, ds.PatientIdentityRemoved = 'PRIVATE^SYNTH', 'RAW999', None
+        ds.PixelData = bytes(len(ds.PixelData))
+        ds.save_as(os.path.join(folder, '1.dcm'))
+        other = lib.add_root(folder)[0]
+        lib.scan_root(other)
+        page.reload()
+        self.assertNotIn(rid, dict(page.model.rows[page.model.row_of(uid)]['locations']))
+        with mock.patch.object(page, '_tell') as told:
+            self.assertIsNone(self.table(win._save_measurements))
+        self.assertEqual(told.call_args[0][0], page._tr('lib_ms_elsewhere').format(n=1))
+        lib.scan_root(rid)
+        self.assertEqual(saved(), [None, None])
+        lib.remove_root(other)
+        lib.scan_root(rid)
+        self.assertEqual(saved(), ['HCC-001'] * 2)
 
     def test_nothing_was_measured(self):
         self.open()

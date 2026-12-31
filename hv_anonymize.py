@@ -66,8 +66,8 @@ _HOW_DATES = 'Dates removed', 'Dates moved, per patient'
 SHIFT, REMOVE = 'shift', 'remove'      # what happens to dates
 
 # Why an image is left out.
-(R_MARKED, R_CAPTURE, R_KIND, R_COLOUR, R_OVERLAY, R_NO_IMAGE, R_REGIONS, R_REFUSED, R_NUMBERED) = SKIPPED = (
-    'marked', 'capture', 'kind', 'colour', 'overlay', 'no_image', 'regions', 'refused', 'numbered')
+(R_MARKED, R_CAPTURE, R_KIND, R_COLOUR, R_OVERLAY, R_NO_IMAGE, R_REGIONS, R_REFUSED, R_NUMBERED, R_UNREAD) = SKIPPED = (
+    'marked', 'capture', 'kind', 'colour', 'overlay', 'no_image', 'regions', 'refused', 'numbered', 'unread')
 REVIEW = 'review'                      # an ultrasound image that somebody has to look at first
 
 
@@ -406,6 +406,24 @@ def _stored(args):
     return hvd._read_pixel_array(path, frame, source, (1.0, 0.0), without_qt=True)
 
 
+def same_pixels(original, other, is_copy=False):
+    """Whether two images or frames, as from hv_dicom.images_of(), show the same: what is
+    measured on one holds for the other.  None if that cannot be told, because one cannot be
+    read.  is_copy: `other` is a de-identified one; what is black in it may have been erased,
+    if it is of an ultrasound screen."""
+    if hvd._rescale(original[1]) != hvd._rescale(other[1]):
+        return False
+    old, new = _stored(hvd._pixel_args(original)), _stored(hvd._pixel_args(other))
+    if old is None or new is None:
+        return None
+    if old.shape != new.shape:
+        return False
+    same = old == new
+    if is_copy and is_ultrasound(getattr(other[1], 'ds', other[1])):       # (of a frame: the file's)
+        same = same | ~(new.any(axis=2, keepdims=True) if new.ndim == 3 else new != 0)
+    return bool(same.all())
+
+
 def erased_frame(args, keep):
     """One image or frame (args: hv_dicom._pixel_args) as it is in the copy, but
     for what the user blackens besides: uint8, black outside `keep`, a list of
@@ -610,6 +628,20 @@ def _identifiers(ds):
             for value in _values(elem):
                 out.update(_date_forms(value, tag in (_BIRTH_DATE, 0x00080020)))
     return frozenset(out)
+
+
+NOBODY = frozenset(('', 'anonymous', 'anonymized', 'anonymised', 'anon', 'unknown', 'none',
+                    'noname', 'no name', 'patient', 'test'))        # in place of a name
+
+
+def patient_identifiers(ds):
+    """Those of the patient alone.  For the other images of the study: one may lack
+    the name that is in its series description."""
+    about = Dataset()
+    for tag in (_PATIENT_NAME, _PATIENT_ID, _BIRTH_DATE, 0x00101000, 0x00101001, 0x00101002):    # others of them
+        if tag in ds:
+            about[tag] = ds[tag]
+    return _identifiers(about) - NOBODY
 
 
 # Whatever the original holds: resident registration, mobile phone, e-mail
@@ -966,8 +998,9 @@ def anonymize(ds, job, series_uid, sop_uid):
     not be found in it.
 
     job: 'secret', 'code' (the patient's new name and number), 'days' (how far
-    dates move; None removes them), 'study_uid'.  The UIDs are the original's."""
-    pattern = _pattern(_identifiers(ds))
+    dates move; None removes them), 'study_uid'; 'names': the patient_identifiers of
+    all images of the study.  The UIDs are the original's."""
+    pattern = _pattern(_identifiers(ds) | job.get('names', frozenset()))
     age = _age(ds)
     sex = ''.join(_texts(ds, _SEX)[:1]).upper()
     secret, days = job['secret'], job['days']
@@ -1090,6 +1123,8 @@ def _one_file(path, sop_uid, series_uid, job):
         own = ''.join(_texts(ds, 0x00080018)[:1])
         if (uid and uid != job['study_uid']) or (sop_uid and own != sop_uid) or _is_cut_short(ds, path):
             return 'failed'
+        if 'names' in job and not patient_identifiers(ds) <= job['names']:
+            return R_UNREAD                   # changed, or there again, since the names were looked for
         if reason == REVIEW:
             if look is None:
                 return _about_review(ds, path)
@@ -1164,10 +1199,12 @@ def anonymize_files(job, items):
     return out, None
 
 
-def anonymize_studies(root, plans, start, undo, run, is_cancelled=lambda: False, progress=None,
+def anonymize_studies(root, plans, look, start, undo, run, is_cancelled=lambda: False, progress=None,
                       stop_file='', same=lambda path, file: True):
     """Like hv_collection.copy_studies, for an anonymised collection.
 
+    look(plan) comes first for each study that has something to add: it fills in 'names',
+    for anonymize().  False: it was stopped.
     start(plan) is called before a study's first file: it gives the patient a
     number and makes the study's folder, and fills in 'code', 'days' and 'dir'.
     Or it returns one of SKIPPED, and none of the study goes in.
@@ -1199,7 +1236,7 @@ def anonymize_studies(root, plans, start, undo, run, is_cancelled=lambda: False,
         for plan, files in todo:
             if not files:
                 continue
-            if is_cancelled():
+            if is_cancelled() or not look(plan):
                 res['cancelled'] = True
                 return res
             why = start(plan)
@@ -1210,6 +1247,7 @@ def anonymize_studies(root, plans, start, undo, run, is_cancelled=lambda: False,
                 continue
             job = {'folder': os.path.join(root, plan['dir']), 'study_uid': plan['source_uid'],
                    'code': plan['code'], 'days': plan['days'], 'secret': plan['secret'],
+                   'names': plan['names'],
                    'run': hvc.RUN, 'reviewed': plan.get('reviewed', {}), 'stop': stop_file}
             items = [(f['path'], f['source_sop'], f['series']) for f in files]
             copied, left_out, seen, troubles = 0, {}, 0, []

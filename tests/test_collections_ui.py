@@ -23,19 +23,21 @@ try:
     from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
     from PyQt6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QFontDatabase
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
+    from PyQt6.QtWidgets import QApplication, QLabel, QMenu, QMessageBox
     import hv_library_ui
     from hv_library_ui import LibraryPage, _LeftOutDialog, _NewCollectionDialog
     HAVE_QT = True
 except ImportError:
     HAVE_QT = False
 import pydicom                                      # noqa: E402
+from pydicom.uid import generate_uid                # noqa: E402
 import hv_anonymize as hva                          # noqa: E402
 import hv_collection as hvc                         # noqa: E402
+import hv_library                                   # noqa: E402
 import hv_marks as hvm                              # noqa: E402
 import hv_xlsx                                      # noqa: E402
 from hv_library import Library                      # noqa: E402
-from make_dicom import write_study, write_twins     # noqa: E402
+from make_dicom import write_file, write_study, write_twins     # noqa: E402
 from test_library import as_version                 # noqa: E402
 from qt_cleanup import close_page, stop_timer       # noqa: E402
 from qt_wait import Waits, at_once, show_now        # noqa: E402
@@ -707,6 +709,99 @@ class CollectionPageTests(Waits, unittest.TestCase):
         self.assertFalse(self.page.save_measurements(inside, rows))
         self.assertFalse(os.path.exists(inside))
 
+    def test_the_table_of_deidentified_copies_has_nothing_from_elsewhere(self):
+        """A file in another folder can have the UID of the copy's study, and a name in it: one that
+        went to a PACS and was given a name there."""
+        rid, _ = self.page.new_collection('copies', self.home, ('HCC', hva.SHIFT))
+        self.page.add_to_collection([self.kim], rid)
+        self.wait()
+        row, = self.rows_in(rid)
+        uid, (copy, *_rest) = row['study_uid'], self.lib.study_files(row['study_uid'], rid)
+        copied = str(pydicom.dcmread(copy).SOPInstanceUID)
+        folder, away = os.path.join(self.tmp, 'pacs'), os.path.join(self.tmp, 'away')
+        for n, sop in enumerate((generate_uid(), copied)):
+            write_file(os.path.join(folder, f'{n}.dcm'), study_uid=uid, series_uid=generate_uid(), sop_uid=sop,
+                       patient_id='RAW999', patient_name='PRIVATE^SYNTH', series_description='PRIVATE SERIES')
+        elsewhere = str(pydicom.dcmread(os.path.join(folder, '0.dcm')).SOPInstanceUID)
+        other = self.lib.add_root(folder)[0]
+        for k in (other, rid):
+            self.lib.scan_root(k)
+        self.lib.sync_collection(rid)
+        self.page.reload()
+
+        def saved(save=lambda: self.page.measurements_dialog([uid], rid)):
+            """What the menu of the collection saves: (its rows, what the user is told)"""
+            out = []
+            for name in ('m.csv', 'm.xlsx'):
+                path, told = os.path.join(self.lib.root_path(rid), name), []            # goes with the folder
+                with mock.patch.object(self.page, '_ask_table', return_value=path), \
+                        mock.patch.object(self.page, '_tell', lambda text, *_a: told.append(text)):
+                    save()
+                if os.path.exists(path):
+                    head, *rows = cells(path) if name.endswith('x') else csv.reader(open(path, encoding='utf-8-sig'))
+                    self.assertNotIn('PRIVATE', str(rows))
+                    self.assertNotIn('RAW999', str(rows))
+                    self.assertEqual(len(rows), self.messages[-1].startswith('1 '))
+                    os.remove(path)
+                    rows = [(r[0], r[-1]) for r in rows]
+                else:
+                    rows = None
+                out.append((rows, told))
+            self.assertEqual(*out)
+            return out[0]
+
+        def left(n):
+            return [self.page._tr('lib_ms_elsewhere').format(n=n)]
+        value = {'value': {'length': 7.0, 'unit': 'mm'}}
+        there = hvm.new('measure', uid, elsewhere, 0, points=[[1, 1], [2, 2]], **value)
+        self.lib.put_marks([there])
+        self.page.reload()
+        self.assertEqual(saved(), (None, left(1)))                  # nothing to save
+        good = next(str(ds.SOPInstanceUID) for ds in map(pydicom.dcmread, _rest) if str(ds.SOPInstanceUID) != copied)
+        self.lib.put_marks([hvm.new('measure', uid, good, 0, points=[[1, 1], [2, 2]], **value)])
+        self.page.reload()
+        self.assertEqual(saved(), ([('HCC-001', good)], left(1)))
+        self.lib.put_marks([hvm.new('measure', uid, copied, 0, points=[[1, 1], [2, 2]], **value)])
+        self.assertEqual(saved(), ([('HCC-001', good)], left(2)))   # that one may be of the other file
+        # the viewer does not take what is open for what is in the collection
+        opened, own = pydicom.dcmread(os.path.join(folder, '1.dcm')), next(
+            ds for ds in map(pydicom.dcmread, _rest) if ds.SOPInstanceUID == good)
+
+        def of(*headers, only=None, source=f'study:{uid}@{rid}'):
+            return saved(lambda: self.page.measured_dialog(source, [
+                (m, [*headers]) for m in self.lib.marks_of(uid) if only in (None, m['image'])]))
+        self.assertEqual(of(own), ([('HCC-001', good)], left(2)))
+        self.assertEqual(of(own, only=good), ([('HCC-001', good)], []))         # of what is open there, and no more
+        self.assertEqual(of(own, only=copied), (None, left(1)))
+        self.assertEqual(of(opened), (None, left(3)))
+        self.assertEqual(of(own, opened, only=good), (None, left(1)))
+        own.StudyDescription += ' as it was'                        # the file is another by now
+        self.assertEqual(of(own, only=good), (None, left(1)))
+        self.assertEqual(of(only='9.9'), (None, [self.page._tr('lib_ms_none')]))
+        own = pydicom.dcmread(next(path for path in _rest if pydicom.dcmread(path).SOPInstanceUID == good))
+        with mock.patch.object(self.page, '_measured_dialog') as dialog:        # a folder's own is with names, and has all
+            self.page.measurements_dialog([uid], other)
+        (rows, _rid), _ = dialog.call_args
+        self.assertEqual(sorted(where['patient'] for _study, _mark, where in rows if where['patient'][0]),
+                         [('HCC-001', 'HCC-001'), ('PRIVATE SYNTH', 'RAW999')])
+        self.assertEqual(len(rows), 3)
+        os.rename(folder, away)
+        self.lib.refresh_online()
+        self.assertEqual(saved(), ([('HCC-001', good)], left(2)))
+        self.lib.remove_root(other)
+        self.page.reload()
+        self.lib.put_marks([hvm.deleted(m) for m in self.lib.marks_of(uid) if m['image'] == copied])
+        self.assertEqual(saved(), ([('HCC-001', good)], left(1)))
+        self.lib.put_marks([hvm.deleted(there)])
+        self.assertEqual(saved(), ([('HCC-001', good)], []))
+        self.lib.remove_root(rid)                                   # still open in the viewer
+        self.page.reload()
+        self.assertEqual(self.page.model.row_of(uid), -1)
+        with mock.patch.object(self.page, '_measured_dialog') as dialog:
+            self.page.measured_dialog(f'study:{uid}@{rid}', [(m, [own]) for m in self.lib.marks_of(uid)])
+        ((_study, _mark, where),), _rid = dialog.call_args[0]
+        self.assertIsNone(where)
+
     def test_measurements_from_the_menus(self):
         rid = self.make()
         self.page.add_to_collection([self.kim, self.lee], rid)
@@ -735,6 +830,48 @@ class CollectionPageTests(Waits, unittest.TestCase):
     def test_both_rounds_of_a_copy_count(self):
         res = {'new': 1, 'old': 0, 'failed': 0, 'carried': 1, 'marks': 2, 'skipped': [], 'held_back': [], 'error': ''}
         self.assertEqual(self.page._together(res, res)['marks'], 4)
+        self.assertEqual(self.page._together({**res, 'unsure': [1]}, {**res, 'unsure': [2]})['unsure'], [1, 2])
+
+    def test_a_study_with_a_file_that_cannot_be_read_is_listed(self):
+        """The images that are left go in when it is off the list, and the texts when it is there again."""
+        self.draw(self.kim, ('text', {'text': '김영희 님'}), ('text', {'text': 'S7'}))
+        rid, path = self.make_anonymous(), self.lib.study_files(self.kim, self.src)[2]
+        os.rename(path, path + '.x')
+        with mock.patch.object(hv_library, '_READ_AGAIN', ()):
+            self.page.add_to_collection([self.kim, self.lee], rid)
+            self.wait()
+        dlg, = self.page.findChildren(_LeftOutDialog)
+        left, = dlg.lists
+        rows = [left.topLevelItem(k) for k in range(left.topLevelItemCount())]
+        self.assertEqual({(r.text(0).startswith('김영희'), r.text(3)) for r in rows},
+                         {(True, self.page._tr('lib_an_r_unread'))})
+        self.assertEqual(sum(int(r.text(2)) for r in rows), 7)
+        self.assertEqual([r['n_images'] for r in self.rows_in(rid)], [5])
+        self.assertIn(self.page._tr('lib_an_unread'), [x.text() for x in dlg.findChildren(QLabel)])
+        dlg.accept()
+        self.assertEqual(len(self.lib.study_files(self.kim, self.src)), 7)      # it may have the only name
+        self.page.rescan()
+        self.wait()
+        self.page.add_to_collection([self.kim], rid)
+        self.wait()
+        self.assertEqual([r['n_images'] for r in self.rows_in(rid)], [5, 6])
+
+        def told():
+            dlg, = (x for x in self.page.findChildren(_LeftOutDialog) if x.isVisible())
+            texts = [x.text() for x in dlg.findChildren(QLabel)]
+            words = [dlg.lists[0].topLevelItem(k).text(3) for k in range(dlg.lists[0].topLevelItemCount())]
+            dlg.accept()
+            uid = next(r['study_uid'] for r in self.rows_in(rid) if r['n_images'] > 5)
+            return words, self.page._tr('lib_an_unread') in texts, [m['text'] for m in self.lib.marks_of(uid)]
+        self.assertEqual(told(), ([self.page._tr('lib_an_kept_unread')], True, []))
+        os.rename(path + '.x', path)
+        self.page.rescan()
+        self.wait()
+        self.page.add_to_collection([self.kim], rid)
+        self.wait()
+        self.assertEqual(told(), (['김영희'], False, ['S7']))
+        self.assertEqual([r['n_images'] for r in self.rows_in(rid)], [5, 7])
+        self.assertEqual(self.warnings, [])
 
     def test_texts_on_images_that_stay_behind_are_listed(self):
         self.draw(self.kim, ('text', {'text': '김영희 님'}), ('text', {'text': 'S7'}), ('key', {}))
@@ -747,6 +884,31 @@ class CollectionPageTests(Waits, unittest.TestCase):
         self.assertEqual((kept.topLevelItemCount(), item.text(0), item.text(2)), (1, 'HCC-001', 'Text on an image'))
         self.assertIn('김영희', item.text(1))
         self.assertTrue(any('2 annotations, 1 fields held back' in x for x in self.logged), self.logged)
+        self.assertFalse([x for x in self.logged if '김' in x])
+        dlg.accept()
+
+    def test_annotations_that_may_be_on_another_file_are_listed(self):
+        self.draw(self.kim, ('measure', {}), ('key', {}))
+        self.draw(self.lee, ('measure', {}))
+        other = os.path.join(self.tmp, 'other')
+        for i, path in enumerate(self.lib.study_files(self.kim, self.src)):
+            ds = pydicom.dcmread(path)
+            ds.PixelData = bytes(len(ds.PixelData))
+            os.makedirs(other, exist_ok=True)
+            ds.save_as(os.path.join(other, f'{i}.dcm'))
+        self.lib.scan_root(self.lib.add_root(other)[0])
+        self.page.reload()
+        rid = self.make_anonymous()
+        self.page.add_to_collection([self.kim, self.lee], rid, self.src)
+        self.wait()
+        dlg, = self.page.findChildren(_LeftOutDialog)
+        table, = dlg.lists
+        item = table.topLevelItem(0)
+        self.assertEqual((table.topLevelItemCount(), item.text(0), item.text(2)), (1, 'HCC-001', '2'))
+        self.assertIn('김영희', item.text(1))
+        said = [w.text() for w in dlg.findChildren(hv_library_ui.QLabel)]
+        self.assertTrue(any(t.startswith("2 annotation(s)") and "'HCC'" in t for t in said), said)
+        self.assertTrue(any('1 annotations, 2 annotations left behind' in x for x in self.logged), self.logged)
         self.assertFalse([x for x in self.logged if '김' in x])
         dlg.accept()
 

@@ -30,8 +30,9 @@ try:
 except ImportError:
     HAVE_QT = False
 import hv_collection as hvc                         # noqa: E402
+import hv_library                                   # noqa: E402
 from hv_library import Library                      # noqa: E402
-from make_dicom import numbers_again, write_file, write_study      # noqa: E402
+from make_dicom import change, in_one_image, numbers_again, write_file, write_study      # noqa: E402
 from qt_cleanup import close_page                   # noqa: E402
 from qt_wait import Waits, at_once, show_now        # noqa: E402
 
@@ -317,6 +318,72 @@ class CarriedTests(unittest.TestCase):
         self.assertEqual([(f, w) for _p, f, w in self.add(rid, two)['held_back']],
                          [('title', ['방사선사']), ('history', ['40567'])])
 
+    def test_every_folder_is_asked_for_names(self):
+        """That of the collection has a copy without the name."""
+        for folder, _dirs, names in os.walk(self.lib.root_path(self.src)):
+            for path in (os.path.join(folder, n) for n in names if n.endswith('.dcm')):
+                ds = pydicom.dcmread(path)
+                if ds.StudyInstanceUID == self.kim:
+                    ds.PatientName = ''
+                    ds.save_as(path)
+        self.lib.scan_root(self.src)
+        self.lib.set_fields(self.src, [self.kim], {'title': '김영희 님', 'findings': '2.4 cm 종괴'})
+        for name, online in (('there', True), ('away', False)):
+            with self.subTest(name):
+                self.lib._online[self.folder] = online
+                rid = self.anonymous(name=name)
+                self.assertEqual([(f, w) for _p, f, w in self.add(rid, self.kim)['held_back']],
+                                 [('title', ['김영희'])])
+                self.assertEqual(self.copies(rid), {'HCC-001': {'findings': '2.4 cm 종괴'}})
+
+    def test_what_one_image_tells_about_the_patient(self):
+        """There is only the title, and nothing on an image."""
+        name, those = in_one_image()
+        for n, (tag, value, word) in enumerate(those):
+            uids = []
+            for k in range(3):
+                folder = os.path.join(self.lib.root_path(self.src), f'{n}{k}')
+                uid = write_study(folder, series=[(2, 'T2', 3)], patient_name=name, patient_id=f'1234{n}{k}',
+                                  birth_date='')[0]
+                paths = sorted(os.path.join(d, x) for d, _dirs, names in os.walk(folder) for x in names)
+                change(paths[k], **{tag: value})
+                uids.append(uid)
+            self.lib.scan_root(self.src)
+            self.lib.set_fields(self.src, uids, {'title': word, 'findings': '2.4 cm 종괴'})
+            with self.subTest(word):
+                rid = self.anonymous(name=str(n))
+                self.assertEqual([(f, w) for _p, f, w in self.add(rid, *uids)['held_back']],
+                                 [('title', [word])] * 3)
+                self.assertEqual(list(self.copies(rid).values()), [{'findings': '2.4 cm 종괴'}] * 3)
+
+    def test_a_study_without_uids(self):
+        folder = os.path.join(self.lib.root_path(self.src), 'bare')
+        write_study(folder, series=[(2, 'T2', 3)], patient_name='', patient_id='', birth_date='')
+        for k, path in enumerate(sorted(os.path.join(d, x) for d, _dirs, names in os.walk(folder) for x in names)):
+            ds = pydicom.dcmread(path)
+            del ds.StudyInstanceUID, ds.SeriesInstanceUID, ds.SOPInstanceUID
+            ds.PatientName = 'HONG^GILDONG' if k == 1 else ''
+            ds.save_as(path)
+        self.lib.scan_root(self.src)
+        uid, = {s['study_uid'] for s in self.lib.studies()} - {self.kim, self.lee}
+        self.lib.set_fields(self.src, [uid], {'title': 'HONG GILDONG', 'findings': '2.4 cm 종괴'})
+        rid = self.anonymous()
+        self.assertEqual([(f, w) for _p, f, w in self.add(rid, uid)['held_back']], [('title', ['HONG GILDONG'])])
+        self.assertEqual(self.copies(rid), {'HCC-001': {'findings': '2.4 cm 종괴'}})
+
+    def test_stopped_while_it_looks_who_it_is(self):
+        """What was not looked at waits for the next time."""
+        rid = self.anonymous()
+        self.add(rid, self.kim)
+        self.lib.set_fields(self.src, [self.kim], {'title': '김영희 님', 'level': 'primary'})
+        res = self.add(rid, self.kim, is_cancelled=lambda: True)
+        self.assertEqual((res['cancelled'], res['carried'], res['held_back']), (True, 0, []))
+        self.assertEqual(self.copies(rid), {'HCC-001': {}})
+        res = self.add(rid, self.kim)
+        self.assertEqual((res['cancelled'], res['carried'], [w for *_x, w in res['held_back']]),
+                         (False, 1, [['김영희']]))
+        self.assertEqual(self.copies(rid), {'HCC-001': {'level': 'primary'}})
+
     def test_told_once(self):
         self.lib.set_fields(self.src, [self.kim], {'title': '김영희'})
         rid = self.anonymous()
@@ -393,16 +460,62 @@ class CarriedTests(unittest.TestCase):
         self.assertEqual(self.copies(rid), {'HCC-001': {'title': 'late'}})
 
     def test_nothing_is_carried_unchecked(self):
+        """It waits until the originals can be read."""
         rid = self.anonymous()
         self.add(rid, self.kim)
-        self.lib.set_fields(self.src, [self.kim], {'title': 'harmless', 'level': 'primary'})
-        for folder, _dirs, names in os.walk(self.lib.root_path(self.src)):
-            for name in names:
-                if name.endswith('.dcm'):
-                    os.remove(os.path.join(folder, name))
+        self.lib.set_fields(self.src, [self.kim], {'title': 'harmless', 'history': '김영희 님', 'level': 'primary'})
+        folder = self.lib.root_path(self.src)
+        moved = [(os.path.join(folder, name), os.path.join(self.lib.root_path(rid), f'.{name}'))
+                 for name in os.listdir(folder) if os.path.isdir(os.path.join(folder, name))]
+        for there, aside in moved:
+            os.replace(there, aside)
+        with mock.patch.object(hv_library, '_READ_AGAIN', ()):
+            for _ in range(2):
+                res = self.add(rid, self.kim)
+                self.assertEqual({f: words for _p, f, words in res['held_back']},
+                                 {'title': [], 'history': [], 'level': []})
+                self.assertEqual((res['carried'], self.copies(rid)), (0, {'HCC-001': {}}))
+        for there, aside in moved:
+            os.replace(aside, there)
         res = self.add(rid, self.kim)
-        self.assertEqual([(f, words) for _p, f, words in res['held_back']], [('title', [])])
-        self.assertEqual(self.copies(rid), {'HCC-001': {'level': 'primary'}})
+        self.assertEqual([(f, words) for _p, f, words in res['held_back']], [('history', ['김영희'])])
+        self.assertEqual((res['carried'], self.copies(rid)), (1, {'HCC-001': {'title': 'harmless', 'level': 'primary'}}))
+
+    def test_what_a_file_that_is_off_the_list_may_have_told(self):
+        """The only one with the name: gone and scanned without it, or empty for a while."""
+        names = [os.path.join(d, n) for d, _s, files in os.walk(self.data) for n in files]
+        mine = self.lib.study_files(self.kim, self.src)
+        for path in names + mine[:1]:
+            change(path, PatientName='')
+        for rid in (self.folder, self.src):
+            self.lib.scan_root(rid)
+        self.lib.set_fields(self.src, [self.kim], {'title': 'KIM YOUNGHEE', 'findings': 'S7'})
+        aside = os.path.join(self.tmp, 'aside')
+        for case in ('gone', 'empty'):
+            with self.subTest(case), mock.patch.object(hv_library, '_READ_AGAIN', ()):
+                rid, lost = self.anonymous(name=case), mine[1:] if case == 'gone' else mine
+                kept = {p: shutil.copy2(p, f'{aside}{k}') for k, p in enumerate(lost)}
+                if case == 'empty':                     # (its images are there already)
+                    self.lib.copy_into(rid, [self.lib.copy_plan(rid, self.kim, self.src)])
+                    self.lib.scan_root(rid)
+                for path in lost:
+                    os.remove(path)
+                    if case == 'empty':
+                        open(path, 'wb').close()
+                self.add(rid, self.kim)
+                for _ in range(2 if case == 'gone' else 1):
+                    self.lib.scan_root(self.src)
+                    if case == 'gone':
+                        res = self.add(rid, self.kim)
+                        self.assertEqual({f: words for _p, f, words in res['held_back']}, {'title': [], 'findings': []})
+                    self.assertNotIn('YOUNGHEE', self.written(rid))
+                for path, copy in kept.items():
+                    os.replace(copy, path)
+                self.lib.scan_root(self.src)
+                res = self.add(rid, self.kim)
+                self.assertEqual([(f, words) for _p, f, words in res['held_back']], [('title', ['KIM YOUNGHEE'])])
+                self.assertEqual(self.copies(rid)['HCC-001'], {'findings': 'S7'})
+                self.assertNotIn('YOUNGHEE', self.written(rid))
 
     def test_studies_that_did_not_go_in_leave_nothing(self):
         us = write_study(os.path.join(self.data, 'us'), series=[(3, 'US', 1)], modality='US',
@@ -1161,7 +1274,7 @@ class FieldsPageTests(Waits, unittest.TestCase):
         texts = [w.text() for w in dlg.findChildren(ui.QLabel)]
         self.assertTrue(any('room' in t or 'space' in t for t in texts), texts)
         self.assertEqual(dlg.lists[0].topLevelItem(0).text(3),
-                         '(could not be checked: the original files cannot be read)')
+                         self.page._tr('lib_an_kept_unread'))
         dlg.accept()
         self.assertEqual(warned, [])                             # one window, not two
         self.page._on_copied(copies, {**res, 'held_back': []})

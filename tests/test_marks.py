@@ -1,6 +1,7 @@
 """Annotations and key images outside the viewer: what is measured, the library,
 collections, de-identified copies.  python -m unittest discover -s tests"""
 
+import contextlib
 import json
 import math
 import os
@@ -10,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from unittest import mock
 
 import numpy as np
@@ -19,13 +21,16 @@ from pydicom.uid import generate_uid
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import hv_anonymize as hva                                         # noqa: E402
 import hv_collection as hvc                                        # noqa: E402
 import hv_dicom as hd                                              # noqa: E402
 import hv_library                                                  # noqa: E402
 import hv_marks as hvm                                             # noqa: E402
 from hv_library import Library                                     # noqa: E402
-from make_dicom import write_file, write_study, write_us            # noqa: E402
+from make_dicom import change, in_one_image, region, write_file, write_study, write_us    # noqa: E402
 import test_anon_collections                                       # noqa: E402
+from test_anonymize import look_at                                 # noqa: E402
+from test_library import as_version                                # noqa: E402
 
 SQUARE = [[10, 20], [10, 30], [20, 30], [20, 20]]
 
@@ -313,23 +318,210 @@ class InTheLibrary(Case):
         self.assertEqual(self.lib.mark_counts(b), {})
         got = self.lib.measurements(a)
         self.assertEqual(ids(m for m, _w in got), ids([early, late, nowhere]))
-        self.assertEqual([(w['number'], w['series'], w['modality'], w['image']) for _m, w in got],
-                         [(1, 'Axial', 'CT', 3), (2, 'HBP', 'CT', 2), (None, '', '', None)])
+        self.assertEqual([(w['number'], w['series'], w['modality'], w['image'], w['patient']) for _m, w in got],
+                         [(1, 'Axial', 'CT', 3, ('HONG GILDONG', '12345678')),
+                          (2, 'HBP', 'CT', 2, ('HONG GILDONG', '12345678')), (None, '', '', None, (None, None))])
+
+    LENGTH = {'length': 12.34, 'unit': 'mm'}
+
+    def twins(self, folder, *whose, same_number=True):
+        """Files that have the same UIDs, each in a folder of its own -> the UIDs of the study and
+        the image, the paths"""
+        study, series, sop, paths = generate_uid(), generate_uid(), generate_uid(), []
+        for k, (pid, name) in enumerate(whose):
+            paths.append(os.path.join(self.src, folder, str(k), '1.dcm'))
+            write_file(paths[-1], study_uid=study, series_uid=series, sop_uid=sop, patient_id=pid, patient_name=name,
+                       instance_number=1 if same_number else k + 1)
+        return study, sop, paths
+
+    def whose(self, study, m):
+        """What the table of measurements has of the patient of one: (name, ID)"""
+        return next(where['patient'] for other, where in self.lib.measurements(study) if other['id'] == m['id'])
+
+    def measure(self, study, image):
+        m = mark('measure', study, image, value=self.LENGTH)
+        self.lib.put_marks([m])
+        return m
 
     def test_whose_a_measurement_is_when_two_files_have_its_uid(self):
-        value = {'length': 12.34, 'unit': 'mm'}
+        """Only what both say: nothing tells on which of them it was made."""
         for n, (one, other, patient) in enumerate((
-                (('7', 'A^B'), ('7', 'A^B'), ('A B', '7')), (('0', 'A^B'), ('00', 'A^B'), None),
-                (('000', 'ANONYMOUS'), ('ANONYMOUS', 'ANONYMOUS'), None), (('', 'A^B'), ('', 'C^D'), None))):
-            with self.subTest(one, other=other):
-                study, series, sop = generate_uid(), generate_uid(), generate_uid()
-                for k, (pid, name) in enumerate((one, other)):
-                    write_file(os.path.join(self.src, str(n), str(k), '1.dcm'), study_uid=study, series_uid=series,
-                               sop_uid=sop, patient_id=pid, patient_name=name)
-                self.scan()
-                self.lib.put_marks([mark('measure', study, sop, value=value)])
-                (_mark, place), = self.lib.measurements(study)
-                self.assertEqual(place['patient'], patient)
+                (('7', 'A^B'), ('7', 'A^B'), ('A B', '7')), (('', ''), ('', ''), ('', '')),
+                (('P1', 'A^B'), ('CODE', 'CODE'), (None, None)), (('P1', 'A^B'), ('', ''), (None, None)),
+                (('P1', 'A^B'), ('', 'A^B'), ('A B', None)), (('P1', 'A^B'), ('P1', ''), (None, 'P1')),
+                (('P1', 'A^B'), ('P1', 'CODE'), (None, 'P1')), (('P1', 'A^B'), ('000', 'ANONYMOUS'), (None, None)),
+                (('7', 'KIM^MIN'), ('7', '김민'), (None, '7')), (('0', 'A^B'), ('00', 'A^B'), ('A B', None)))):
+            for k, pair in enumerate(((one, other), (other, one))):
+                with self.subTest(pair):
+                    study, sop, paths = self.twins(f'{n}-{k}', *pair)
+                    self.scan()
+                    self.assertEqual(self.whose(study, self.measure(study, sop)), patient)
+                    if one != other:                # what was drawn on one of them, with both there
+                        for path, (pid, name) in zip(paths, pair):
+                            m = self.measure(study, hvm.content_id(path))
+                            self.assertEqual(self.whose(study, m), (name.replace('^', ' '), pid))
+
+    def test_whose_a_measurement_is_when_they_are_in_two_registered_folders(self):
+        """Whichever was registered first."""
+        for n, order in enumerate(((0, 1), (1, 0))):
+            study, sop, paths = self.twins(f'{n}', ('P1', 'A^B'), ('P1', ''))
+            for k in order:
+                self.lib.scan_root(self.lib.add_root(os.path.dirname(paths[k]))[0])
+            self.assertEqual(self.whose(study, self.measure(study, sop)), (None, 'P1'))
+
+    def test_whose_a_measurement_is_when_the_file_has_gone(self):
+        study, sop, (_one, other) = self.twins('t', ('P1', 'A^B'), ('CODE', 'CODE'))
+        self.scan()
+        by_uid, by_content = (self.measure(study, image) for image in (sop, hvm.content_id(other)))
+
+        def names():
+            self.scan()
+            return self.whose(study, by_uid), self.whose(study, by_content)
+        self.assertEqual(names(), ((None, None), ('CODE', 'CODE')))
+        away = shutil.move(other, os.path.join(self.dir, 'away.dcm'))
+        self.assertEqual(names(), (('A B', 'P1'), (None, None)))
+        shutil.move(away, other)
+        self.assertEqual(names(), ((None, None), ('CODE', 'CODE')))
+
+    def test_whose_a_measurement_is_when_the_folder_is_away(self):
+        """What the index has; and no file is asked for: a dead network drive takes its time over each."""
+        study, sop, (_one, other) = self.twins('t', ('P1', 'A^B'), ('P1', ''))
+        self.scan()
+        by_uid, by_content = (self.measure(study, image) for image in (sop, hvm.content_id(other)))
+        away = shutil.move(self.src, self.src + '-away')
+        self.lib.refresh_online()
+        with mock.patch.object(hv_library.os, 'stat', side_effect=AssertionError), \
+                mock.patch.object(hvm, 'content_id', side_effect=AssertionError):
+            self.assertEqual((self.whose(study, by_uid), self.whose(study, by_content)), ((None, 'P1'), (None, None)))
+        shutil.move(away, self.src)
+        self.lib.refresh_online()
+        self.assertEqual((self.whose(study, by_uid), self.whose(study, by_content)), ((None, 'P1'), ('', 'P1')))
+
+    def test_whose_a_measurement_is_when_many_images_have_its_uid(self):
+        """Which image it is on nobody knows; whose it is only if all of them are of one patient."""
+        for whose, patient in (((('7', 'A^B'), ('7', 'A^B')), ('A B', '7')), ((('7', 'A^B'), ('8', 'A^B')), ('A B', None))):
+            study, sop, _paths = self.twins(whose[1][0], *whose, same_number=False)
+            self.scan()
+            self.lib.put_marks([mark('measure', study, sop, value=self.LENGTH)])
+            (_mark, place), = self.lib.measurements(study)
+            self.assertEqual((place['patient'], place['image'], place['number']), (patient, None, None))
+
+    def test_whose_a_measurement_is_when_its_file_has_no_uid(self):
+        study, _sop, paths = self.twins('t', ('7', 'A^B'), ('7', 'A^B'))
+        for n, path in enumerate(paths):
+            ds = pydicom.dcmread(path)
+            del ds.SOPInstanceUID
+            ds.PixelData = bytes([n]) * len(ds.PixelData)
+            ds.save_as(path)
+        self.scan()
+        self.lib.put_marks([mark('measure', study, hvm.content_id(paths[1]), value=self.LENGTH)])
+        (_mark, place), = self.lib.measurements(study)
+        self.assertEqual((place['patient'], place['image']), (('A B', '7'), 1))
+
+    def test_whose_a_measurement_is_when_the_files_were_changed_after_the_scan(self):
+        """What the index has of a path may be said of another file by now."""
+        for same_stat in (False, True):
+            study, sop, paths = self.twins(f't{same_stat}', ('P1', 'A^BC'), ('Q2', 'CODE'))
+            for path in paths if same_stat else ():
+                os.utime(path, ns=(5 * 10 ** 17,) * 2)
+            self.assertEqual(*map(os.path.getsize, paths))
+            self.scan()
+            m = self.measure(study, hvm.content_id(paths[1]))
+            self.assertEqual(self.whose(study, m), ('CODE', 'Q2'))
+            folders, aside = [os.path.dirname(p) for p in paths], os.path.join(self.dir, 'aside')
+            for a, b in ((folders[0], aside), (folders[1], folders[0]), (aside, folders[1])):
+                os.rename(a, b)
+            self.assertEqual(self.whose(study, m), (None, None))
+        self.lib.close()
+        os.remove(self.lib.db_path)
+        self.lib = Library(self.lib.db_path)
+        self.addCleanup(self.lib.close)
+        self.scan()
+        self.lib.put_marks([m])
+        self.assertEqual(self.whose(study, m), ('CODE', 'Q2'))
+        # one in the place of another
+        study, sop, (path,) = self.twins('u', ('P1', 'A^B'))
+        self.scan()
+        m, there = self.measure(study, sop), os.stat(path)
+        os.utime(path, ns=(5 * 10 ** 17,) * 2)                          # it says the same as before
+        self.assertEqual(self.whose(study, m), ('A B', 'P1'))
+        ds = pydicom.dcmread(path)
+        ds.PatientID, ds.PatientName = 'CODE', 'CODE'
+        ds.save_as(path)
+        self.assertEqual(self.whose(study, m), (None, None))
+        os.utime(path, ns=(there.st_atime_ns, there.st_mtime_ns))       # (many programs keep the time)
+        self.assertEqual(self.whose(study, m), (None, None))
+        self.scan()
+        self.assertEqual(self.whose(study, m), ('CODE', 'CODE'))
+        size, ds.PatientName = os.path.getsize(path), 'EDOC'            # as long as before, at another time
+        ds.save_as(path)
+        os.utime(path, ns=(6 * 10 ** 17,) * 2)
+        self.assertEqual((os.path.getsize(path), self.whose(study, m)), (size, (None, None)))
+        self.scan()
+        self.assertEqual(self.whose(study, m), ('EDOC', 'CODE'))
+        shutil.rmtree(os.path.dirname(path))                            # a drive that is not there
+        self.assertEqual(self.whose(study, m), ('EDOC', 'CODE'))
+
+    def test_whose_a_measurement_is_when_the_files_say_no_study(self):
+        path = os.path.join(self.src, 'bare', '1.dcm')
+        write_file(path, study_uid='', series_uid='', patient_id='7', patient_name='A^B')
+        self.scan()
+        study, = {r['study_uid'] for r in self.lib.studies()}
+        m = self.measure(study, hvm.content_id(path))
+        self.assertEqual(self.whose(study, m), ('A B', '7'))
+
+    def test_whose_a_measurement_is_in_an_index_of_version_2(self):
+        """It has the patient of one file of each series.  The others are looked at, and have to be
+        those that it has."""
+        study, series, sop = generate_uid(), generate_uid(), generate_uid()
+        first, path = (os.path.join(self.src, 'old', name) for name in ('1.dcm', '2.dcm'))
+
+        def write(path, study=study, series=series, sop=sop, number=2, pid='P1', name='A^B'):
+            write_file(path, study_uid=study, series_uid=series, sop_uid=sop, instance_number=number, patient_id=pid,
+                       patient_name=name)
+        write(first, sop=generate_uid(), number=1)
+        write(path)
+        self.scan()
+        m, of_first = (self.measure(study, str(pydicom.dcmread(p).SOPInstanceUID)) for p in (path, first))
+        self.lib.close()
+        as_version(2, self.lib.db_path)
+        self.lib = Library(self.lib.db_path)
+        self.addCleanup(self.lib.close)
+        # the first is to be read again: until then nobody knows whether it is the one that was there
+        self.assertEqual((self.whose(study, m), self.whose(study, of_first)), (('A B', 'P1'), (None, None)))
+        self.scan()
+        self.assertEqual((self.whose(study, m), self.whose(study, of_first)), (('A B', 'P1'),) * 2)
+        known = dict(self.lib._conn().execute("SELECT f.instance_number, f.patient FROM file f JOIN series se "
+                                              "ON se.id = f.series_id WHERE se.study_uid=?", (study,)))
+        self.assertIsNone(known[2])
+        self.assertIsNotNone(known[1])
+        there = os.stat(path)
+        with open(path, 'rb') as f:
+            data = f.read()
+        for change in (dict(study=generate_uid(), series=generate_uid()), dict(study=generate_uid()),
+                       dict(series=generate_uid()), dict(study=''), dict(series=''), dict(sop=generate_uid()),
+                       dict(number=3), None):
+            for same_stat in (False, True):
+                with self.subTest(change, same_stat=same_stat):
+                    if change is None:                  # but it is of another patient
+                        write(path, pid='B2', name='BETA')
+                    else:
+                        write(path, **{**dict(pid='B2', name='BETA'), **change})
+                    if same_stat:                       # (as if it had been like that at the time of the scan)
+                        now = os.stat(path)
+                        with self.lib._conn() as conn:
+                            conn.execute("UPDATE file SET size=?, mtime_ns=? WHERE relpath='old/2.dcm'",
+                                         (now.st_size, now.st_mtime_ns))
+                    self.assertEqual(self.whose(study, m), ('BETA', 'B2') if same_stat and change is None else (None, None))
+                    with self.lib._conn() as conn:
+                        conn.execute("UPDATE file SET size=?, mtime_ns=? WHERE relpath='old/2.dcm'",
+                                     (there.st_size, there.st_mtime_ns))
+        with open(path, 'wb') as f:
+            f.write(data)
+        os.utime(path, ns=(there.st_atime_ns, there.st_mtime_ns))
+        self.assertEqual(self.whose(study, m), ('A B', 'P1'))
+        os.remove(path)
+        self.assertEqual(self.whose(study, m), (None, None))
 
     def test_another_library_is_brought_in(self):
         a = self.study('a')
@@ -699,7 +891,329 @@ class InDeidentifiedCopies(Case):
                             mark(study=self.uid, image=sop)])
         with mock.patch.object(hv_library.pydicom, 'dcmread', side_effect=OSError):
             plan = self.lib.copy_plan(self.col, self.uid, self.src_id)
-            self.assertEqual(hv_library._look_for_identity(plan, {'x': 'S7 HCC'}), {'x': []})
+            self.assertEqual(self.lib._look_for_identity(plan, {'x': 'S7 HCC'}, self.lib._identities), {'x': None})
+
+    def names(self, folder, names):
+        """Write these names into the files of a folder, in the order of their paths"""
+        paths = [os.path.join(folder, p) for p in sorted(self.files(folder)) if p.endswith('.dcm')]
+        for path, name in zip(paths, names, strict=True):
+            ds = pydicom.dcmread(path)
+            ds.PatientName = name
+            ds.save_as(path)
+
+    def said(self, col, source, words=('HONG GILDONG', 'S7 HCC'), on=range(5)):
+        """Write texts on each image, or on some, and copy the study -> (the texts of the copy, the
+        words found, _is_on)"""
+        self.lib.put_marks([hvm.deleted(m) for m in self.lib.marks_of(self.uid)])
+        images = [sop for sops in self.sops_a.values() for sop in sops]
+        self.lib.put_marks([mark('text', self.uid, images[k], points=[(1, 1)], text=w) for k in on for w in words])
+        res = self.add(col, [self.uid], source)
+        new = self.lib.marks_of(self.rows(col)[0]['study_uid'])
+        text = '\n'.join(test_anon_collections.read(os.path.join(d, n)).decode('utf-8') for d, _s, names
+                         in os.walk(self.lib.root_path(col)) for n in names if n.endswith('.json'))
+        self.assertEqual({w for w in words if w in text}, {m['text'] for m in new})
+        return Counter(m['text'] for m in new), [w for *_x, words in res['held_back'] for w in words], res['unsure']
+
+    def test_a_name_that_only_some_of_the_images_have(self):
+        """HONG is written in one of the five, or in none of the folder that is copied."""
+        for k in range(5):
+            with self.subTest(k):
+                self.names(os.path.join(self.src, 'a'), ['HONG^GILDONG' if n == k else '' for n in range(5)])
+                self.lib.scan_root(self.src_id)
+                col = self.lib.create_anonymous(f'C{k}', self.home, 'HCC')
+                self.assertEqual(self.said(col, self.src_id), ({'S7 HCC': 5}, ['HONG GILDONG'], []))
+
+    def test_a_name_that_only_another_folder_has(self):
+        """A study that came twice, once without the name.  Whichever is copied."""
+        there = self.twin()
+        self.names(os.path.join(self.src, 'a'), [''] * 5)
+        self.lib.scan_root(self.src_id)
+        for source, name in ((self.src_id, 'A'), (self.register(there), 'B')):
+            with self.subTest(name):
+                col = self.lib.create_anonymous(name, self.home, name)
+                self.assertEqual(self.said(col, source), ({'S7 HCC': 5}, ['HONG GILDONG'], []))
+
+    def other_images(self):
+        """More of the study in a folder of their own, with the name that the first one lacks"""
+        there = os.path.join(self.dir, 'more')
+        self.study('../more', study_uid=self.uid)
+        self.names(os.path.join(self.src, 'a'), [''] * 5)
+        self.lib.scan_root(self.src_id)
+        return there, self.register(there)
+
+    def test_a_name_in_a_folder_that_is_away(self):
+        """The index knows it."""
+        _there, rid = self.other_images()
+        self.lib._online[rid] = False
+        self.assertEqual(self.said(self.col, self.src_id), ({'S7 HCC': 5}, ['HONG GILDONG'], []))
+
+    def test_a_name_that_the_index_does_not_know(self):
+        """That of version 2 did not have the names of the files.  All of them are read, and as long
+        as they cannot be read it is not known what to look for."""
+        there, rid = self.other_images()
+        self.names(there, ['', '', 'HONG^GILDONG', '', ''])
+        self.lib.scan_root(rid)
+        with contextlib.closing(sqlite3.connect(self.lib.db_path)) as db, db:
+            db.execute("UPDATE file SET patient=NULL")
+        self.assertEqual(self.said(self.col, self.src_id), ({'S7 HCC': 5}, ['HONG GILDONG'], []))
+        self.lib._online[rid] = False
+        self.lib.put_marks([hvm.deleted(m) for m in self.lib.marks_of(self.uid)])
+        self.add(self.lib.create_anonymous('no texts', self.home, 'N'), [self.uid], self.src_id)
+        self.assertEqual(self.lib.setting(f'unread:{self.uid}'), '')            # they were not needed
+        col = self.lib.create_anonymous('away', self.home, 'away')
+        for _ in range(2):
+            self.assertEqual(self.said(col, self.src_id), ({}, [], []))
+        self.lib._online[rid] = True                             # they have waited for this
+        res = self.add(col, [self.uid], self.src_id)
+        self.assertEqual((res['marks'], [w for *_x, w in res['held_back']]), (5, [['HONG GILDONG']]))
+        with open(os.path.join(there, self.files(there)[2]), 'wb') as f:         # nobody will know
+            f.write(b'\0' * 200)
+        self.assertEqual(self.said(self.lib.create_anonymous('gone', self.home, 'G'), self.src_id), ({}, [], []))
+
+    def test_a_name_that_cannot_be_read_for_a_moment(self):
+        """The image that has it can be read again when it is copied, and could be before when the names
+        for the headers were looked for."""
+        self.names(os.path.join(self.src, 'a'), [''] * 4 + ['HONG^GILDONG'])
+        self.lib.scan_root(self.src_id)
+        path = os.path.join(self.src, 'a', sorted(self.files(os.path.join(self.src, 'a')))[-1])
+        images = [sop for sops in self.sops_a.values() for sop in sops]
+        self.lib.put_marks([mark('text', self.uid, images[0], points=[(1, 1)], text=w) for w in ('HONG GILDONG', 'S7')])
+        for first in (1, 2):
+            with self.subTest(first), self.away(path, first):
+                res = self.add(self.col, [self.uid], self.src_id)
+                self.assertEqual((res['new'], res['marks'], res['held_back'], [x[2:] for x in res['skipped']]),
+                                 (0, 0, [], [(hva.R_UNREAD, 3), (hva.R_UNREAD, 2)]))
+        res = self.add(self.col, [self.uid], self.src_id)
+        self.assertEqual((res['new'], res['marks'], [w for *_x, w in res['held_back']]), (5, 1, [['HONG GILDONG']]))
+        # the copies are there, and only the texts are looked at
+        self.lib.put_marks([mark('text', self.uid, images[1], points=[(1, 1)], text=w) for w in ('GILDONG HONG', 'S8')])
+        self.lib.put_marks([mark('arrow', self.uid, images[1])])
+        with self.away(path):
+            res = self.add(self.col, [self.uid], self.src_id)
+            self.assertEqual((res['marks'], [w for *_x, w in res['held_back']]), (1, [[]]))
+        res = self.add(self.col, [self.uid], self.src_id)
+        self.assertEqual((res['marks'], [w for *_x, w in res['held_back']]), (1, [['GILDONG HONG']]))
+        # one more image, but not now: nor is anything said about the texts
+        write_file(os.path.join(self.src, 'a', 'more.dcm'), study_uid=self.uid, series_uid='1.2.3', patient_id='12345678')
+        self.lib.scan_root(self.src_id)
+        self.lib.put_marks([mark('text', self.uid, images[1], points=[(1, 1)], text='S9')])
+        with self.away(path):
+            res = self.add(self.col, [self.uid], self.src_id)
+        self.assertEqual((res['marks'], res['held_back'], [x[2:] for x in res['skipped']]), (0, [], [(hva.R_UNREAD, 1)]))
+        res = self.add(self.col, [self.uid], self.src_id)
+        self.assertEqual((res['new'], res['marks'], res['held_back']), (1, 1, []))
+        self.assertNotIn('HONG', self.text())
+
+    def told(self, col):
+        folder = self.lib.root_path(col)
+        return b''.join(test_anon_collections.read(os.path.join(folder, p)) + p.encode() for p in self.files(folder))
+
+    def test_a_name_in_a_file_that_is_off_the_list_by_now(self):
+        """It could not be read, and then the folder was scanned without it.  The images that are left
+        go in.  Nobody knows what else was in the file, so the texts wait until it is there again."""
+        folder, aside = os.path.join(self.src, 'a'), os.path.join(self.dir, 'aside')
+        for path in (os.path.join(folder, p) for p in self.files(folder)):
+            change(path, SeriesDescription='T1 HONG')
+        self.names(folder, [''] * 4 + ['HONG^GILDONG'])
+        self.lib.scan_root(self.src_id)
+        path, image = os.path.join(folder, sorted(self.files(folder))[-1]), self.sops_a[1][0]
+        for case in ('new', 'there', 'changed', 'elsewhere'):
+            with self.subTest(case), mock.patch.object(hv_library, '_READ_AGAIN', ()):
+                self.lib.put_marks([hvm.deleted(m) for m in self.lib.marks_of(self.uid)])
+                col = self.lib.create_anonymous(case, self.home, 'HCC')
+                if case == 'there':
+                    self.add(col, [self.uid], self.src_id)
+                self.lib.put_marks([mark('text', self.uid, image, points=[(1, 1)], text=w) for w in ('HONG GILDONG', 'S7')])
+                os.replace(path, aside)
+                res = self.add(col, [self.uid], self.src_id)
+                self.assertEqual((res['new'], sum(x[3] for x in res['skipped'])), (0, 0 if case == 'there' else 5))
+                for _ in range(2):
+                    self.lib.scan_root(self.src_id)
+                    res = self.add(col, [self.uid], self.src_id)
+                    self.assertEqual((res['marks'], [w for *_x, w in res['held_back']], res['skipped']), (0, [[]], []))
+                    self.assertEqual(self.rows(col)[0]['n_images'], 5 if case == 'there' else 4)
+                    self.assertNotIn(b'HONG', self.told(col))
+                back = path
+                if case == 'changed':           # another program was still writing it
+                    change(aside, ImageComments='longer than it was')
+                if case == 'elsewhere':
+                    back = os.path.join(self.src, 'b', os.path.basename(path))
+                    os.makedirs(os.path.dirname(back))
+                os.replace(aside, back)
+                self.lib.scan_root(self.src_id)
+                res = self.add(col, [self.uid], self.src_id)
+                self.assertEqual((res['marks'], [w for *_x, w in res['held_back']]), (1, [['HONG GILDONG']]))
+                self.assertEqual(self.rows(col)[0]['n_images'], 5)
+                told = self.told(col)
+                self.assertEqual((b'HONG' in told, b'"S7"' in told), (False, True))
+                self.assertEqual(self.lib.setting(f'unread:{self.uid}'), '')
+
+    def test_a_name_in_a_file_whose_folder_is_off_the_list_by_now(self):
+        """Its name goes with the folder, but not that there was a file."""
+        there, rid = self.other_images()
+        self.names(there, [''] * 4 + ['HONG^GILDONG'])
+        self.lib.scan_root(rid)
+        path = os.path.join(there, sorted(self.files(there))[-1])
+        self.lib.put_marks([mark('text', self.uid, self.sops_a[1][0], points=[(1, 1)], text=w) for w in ('HONG GILDONG', 'S7')])
+        with self.away(path):
+            res = self.add(self.col, [self.uid], self.src_id)
+        self.assertEqual((res['new'], res['held_back']), (0, []))
+        noted = self.lib.setting(f'unread:{self.uid}')
+        self.assertIn('HONG', noted)
+        self.lib.remove_root(rid)
+        noted = self.lib.setting(f'unread:{self.uid}')
+        self.assertEqual((len(json.loads(noted)), 'HONG' in noted), (1, False))
+        for _ in range(2):
+            res = self.add(self.col, [self.uid], self.src_id)
+            self.assertEqual((res['marks'], [w for *_x, w in res['held_back']]), (0, [[]]))
+        self.assertNotIn(b'HONG', self.told(self.col))
+        self.register(there)                                    # with another number
+        res = self.add(self.col, [self.uid], self.src_id)
+        self.assertEqual((res['marks'], [w for *_x, w in res['held_back']]), (1, [['HONG GILDONG']]))
+
+    def test_a_file_that_was_there_again_for_a_moment_only(self):
+        """It was back while another one could not be read, and nothing could go in.  Then it goes again."""
+        folder, aside = os.path.join(self.src, 'a'), os.path.join(self.dir, 'aside')
+        self.names(folder, [''] * 3 + ['HONG^GILDONG', 'KIM^CHULSOO'])
+        self.lib.scan_root(self.src_id)
+        first, other = (os.path.join(folder, p) for p in sorted(self.files(folder))[-2:])
+        self.lib.put_marks([mark('text', self.uid, self.sops_a[1][0], points=[(1, 1)], text=w) for w in ('HONG GILDONG', 'S7')])
+        for path in (first, other):
+            with self.away(path):
+                res = self.add(self.col, [self.uid], self.src_id)
+            self.assertEqual((res['new'], res['marks'], {x[2] for x in res['skipped']}), (0, 0, {hva.R_UNREAD}))
+        os.replace(first, aside)
+        self.lib.scan_root(self.src_id)
+        res = self.add(self.col, [self.uid], self.src_id)
+        self.assertEqual((res['new'], res['marks'], [w for *_x, w in res['held_back']]), (4, 0, [[]]))
+        self.assertNotIn(b'HONG', self.told(self.col))
+        os.replace(aside, first)
+        self.lib.scan_root(self.src_id)
+        res = self.add(self.col, [self.uid], self.src_id)
+        self.assertEqual((res['new'], res['marks'], [w for *_x, w in res['held_back']]), (1, 1, [['HONG GILDONG']]))
+        self.assertNotIn(b'HONG', self.told(self.col))
+
+    def test_a_name_in_a_file_that_another_image_has_replaced(self):
+        folder = os.path.join(self.src, 'a')
+        path = os.path.join(folder, sorted(self.files(folder))[-1])
+        self.lib.put_marks([mark('text', self.uid, self.sops_a[1][0], points=[(1, 1)], text=w) for w in ('KIM YOUNGHEE', 'S7')])
+        with self.away(path):
+            self.add(self.col, [self.uid], self.src_id)
+        change(path, SOPInstanceUID=generate_uid())
+        self.lib.scan_root(self.src_id)
+        res = self.add(self.col, [self.uid], self.src_id)
+        self.assertEqual((res['new'], res['marks'], [w for *_x, w in res['held_back']]), (5, 0, [[]]))
+
+    def test_nothing_is_noted_when_the_folder_goes_while_it_is_read(self):
+        path = os.path.join(self.src, 'a', sorted(self.files(os.path.join(self.src, 'a')))[-1])
+        plan, read = self.lib.copy_plan(self.col, self.uid, self.src_id), hv_library.read_identifiers
+
+        def late(*args):
+            self.lib.remove_root(self.src_id)
+            return read(*args)
+        os.remove(path)
+        with mock.patch.object(hv_library, 'read_identifiers', late), mock.patch.object(hv_library, '_READ_AGAIN', ()):
+            self.assertTrue(self.lib._identities(plan))
+        self.assertEqual((plan['unread'], plan['typed'], self.lib.setting(f'unread:{self.uid}')), (True, None, ''))
+
+    def test_a_name_that_only_the_folder_that_is_copied_has(self):
+        """Its files are of another study by now.  What the index has of them is one spelling, and those
+        in the other folder, which can be read, do not have the name."""
+        there, _rid = self.other_images()
+        self.names(there, [''] * 5)
+        folder = os.path.join(self.src, 'a')
+        self.names(folder, ['HONG^GILDONG=洪吉童=홍길동'] * 5)
+        self.lib.scan_root(self.src_id)
+        self.copy()
+        self.lib.put_marks([mark('text', self.uid, self.sops_a[1][0], points=[(1, 1)], text=w) for w in ('HONG GILDONG', 'S7')])
+        before = {p: test_anon_collections.read(os.path.join(folder, p)) for p in self.files(folder)}
+        for p in before:
+            change(os.path.join(folder, p), PatientName='OTHER', StudyInstanceUID=generate_uid())
+        res = self.copy()
+        self.assertEqual((res['marks'], [w for *_x, w in res['held_back']]), (0, [[]]))
+        for p, data in before.items():
+            with open(os.path.join(folder, p), 'wb') as f:
+                f.write(data)
+        res = self.copy()
+        self.assertEqual((res['marks'], [w for *_x, w in res['held_back']]), (1, [['HONG GILDONG']]))
+        self.assertNotIn('HONG', self.text())
+
+    def test_a_name_that_an_image_has_got_since_the_names_were_looked_for(self):
+        path = os.path.join(self.src, 'a', sorted(self.files(os.path.join(self.src, 'a')))[-1])
+        self.lib.put_marks([mark('text', self.uid, self.sops_a[1][0], points=[(1, 1)], text=w)
+                            for w in ('KIM YOUNGHEE', 'S7')])
+        start = self.lib.start_anonymous
+        with mock.patch.object(self.lib, 'start_anonymous', lambda *args: change(
+                path, PatientName='KIM^YOUNGHEE') or start(*args)):
+            res = self.add(self.col, [self.uid], self.src_id)
+        self.assertEqual((res['new'], res['marks'], [w for *_x, w in res['held_back']]), (4, 0, [[]]))
+        os.replace(path, path + '.x')                           # and has gone: nobody has read it
+        self.lib.scan_root(self.src_id)
+        res = self.add(self.col, [self.uid], self.src_id)
+        self.assertEqual((res['new'], res['marks'], [w for *_x, w in res['held_back']]), (0, 0, [[]]))
+        os.replace(path + '.x', path)
+        self.lib.scan_root(self.src_id)
+        res = self.add(self.col, [self.uid], self.src_id)
+        self.assertEqual((res['new'], res['marks'], [w for *_x, w in res['held_back']]), (1, 1, [['KIM YOUNGHEE']]))
+
+    def test_what_one_image_tells_about_the_patient(self):
+        """Another spelling, a former name, a second number, a doctor: whichever image has it, and
+        whichever the text is written on.  The index has one spelling of the name."""
+        folder = os.path.join(self.src, 'a')
+        name, those = in_one_image()
+        those += [('PerformingPhysicianName', 'DELTA^DOCTOR', 'DELTA DOCTOR'),
+                  ('InstitutionName', 'THETA MEDICAL CENTER', 'THETA MEDICAL CENTER')]
+        self.names(folder, [name] * 5)
+        paths = [os.path.join(folder, p) for p in sorted(self.files(folder))]
+        for n, (tag, value, word) in enumerate(those):
+            for k in (0, 1, 2, 4):
+                with self.subTest(word, k=k):
+                    before = test_anon_collections.read(paths[k])
+                    change(paths[k], **{tag: value})
+                    self.lib.scan_root(self.src_id)
+                    for on in (0, 2, 4):
+                        col = self.lib.create_anonymous(f'C{n}{k}{on}', self.home, 'HCC')
+                        self.assertEqual(self.said(col, self.src_id, (word, 'S7 HCC'), (on,)),
+                                         ({'S7 HCC': 1}, [word], []))
+                    with open(paths[k], 'wb') as f:
+                        f.write(before)
+
+    def test_stopped_when_one_study_is_in(self):
+        """That one has all, and the next one nothing yet."""
+        two, sops = self.study('b', pid='2'), self.sops('b')
+        self.lib.scan_root(self.src_id)
+        self.lib.put_marks([mark('text', uid, sop, points=[(1, 1)], text=w) for w in ('HONG', 'S7 HCC')
+                            for uid, sop in ((self.uid, self.sops_a[1][0]), (two, sops[1][0]))])
+        done = []
+        res = self.add(self.col, [self.uid, two], self.src_id, progress=lambda n, _of: done.append(n),
+                       is_cancelled=lambda: bool(done and done[-1]))
+        self.assertEqual((res['cancelled'], res['new'], res['marks'], [w for *_x, w in res['held_back']]),
+                         (True, 5, 1, [['HONG']]))
+        res = self.add(self.col, [self.uid, two], self.src_id)
+        self.assertEqual((res['cancelled'], res['new'], res['marks'], [w for *_x, w in res['held_back']]),
+                         (False, 5, 1, [['HONG']]))
+
+    def test_stopped_while_it_looks_who_it_is(self):
+        """The texts have not been looked at: they wait for the next time, with all of the study."""
+        self.add(self.col, [self.uid], self.src_id)
+        sop = self.sops_a[1][0]
+        self.lib.put_marks([mark('text', self.uid, sop, points=[(1, 1)], text='HONG GILDONG'),
+                            mark('text', self.uid, sop, points=[(1, 1)], text='S7 HCC'),
+                            mark(study=self.uid, image=sop)])
+        read = hv_library.read_identifiers
+        for what, look in ((self.lib, self.lib._identities), (hv_library, read)):        # before, and in the last batch
+            looks = []
+            with mock.patch.object(what, look.__name__, lambda *args, look=look: looks.append(1) or look(*args)):
+                res = self.add(self.col, [self.uid], self.src_id, is_cancelled=lambda: bool(looks))
+            self.assertEqual((res['cancelled'], res['marks'], res['held_back']), (True, 0, []))
+        res = self.add(self.col, [self.uid], self.src_id)
+        self.assertEqual((res['cancelled'], res['marks'], [w for *_x, w in res['held_back']]),
+                         (False, 2, [['HONG GILDONG']]))
+
+    def test_a_name_that_is_nobody_s(self):
+        self.names(os.path.join(self.src, 'a'), ['UNKNOWN'] * 5)
+        self.lib.scan_root(self.src_id)
+        self.assertEqual(self.said(self.col, self.src_id, ('primary unknown',)), ({'primary unknown': 5}, [], []))
 
     def test_each_goes_once(self):
         sop = self.sops_a[1][0]
@@ -756,6 +1270,219 @@ class InDeidentifiedCopies(Case):
         copied, = self.lib.marks_of(row['study_uid'])
         self.assertEqual(copied['image'], self.sops('', self.lib.root_path(self.col))[1][1])
         self.assertNotIn(image, self.text())
+
+    def twin(self, change=None, folder='twin', study='a', base=None):
+        """Another folder with the files of a study, each changed by change(dataset) -> its path"""
+        there = os.path.join(self.dir, folder)
+        shutil.copytree(os.path.join(base or self.src, study), there)
+        for path in self.files(there) if change else ():
+            ds = pydicom.dcmread(os.path.join(there, path))
+            change(ds)
+            ds.save_as(os.path.join(there, path))
+        return there
+
+    def register(self, folder):
+        rid = self.lib.add_root(folder)[0]
+        self.lib.scan_root(rid)
+        return rid
+
+    def left(self, res):
+        """What _carry_marks tells -> (how many went, [(number of the patient, how many are left)])"""
+        return res['marks'], [(plan['code'], n) for plan, n in res['unsure']]
+
+    @staticmethod
+    def negative(ds):
+        ds.PixelData = (4095 - ds.pixel_array).astype(np.uint16).tobytes()
+
+    def some_marks(self, sop=None):
+        sop = sop or self.sops_a[1][0]
+        value = dict(area=1.0, area_unit='mm2', mean=2143.8, sd=0.0, min=2143.8, max=2143.8, unit='HU')
+        marks = [mark('roi', self.uid, sop, value=value), mark('key', self.uid, sop),
+                 mark('text', self.uid, sop, points=[(1, 1)], text='S7')]
+        self.lib.put_marks(marks)
+        return marks
+
+    def test_not_when_another_file_with_the_uid_shows_something_else(self):
+        """Which of the two they were drawn on is not known.  The new UID would hide that there were two."""
+        other = self.register(self.twin(self.negative))
+        elsewhere = mark(study=self.uid, image=self.sops_a[1][1])
+        marks = self.some_marks()
+        both = [(self.src_id, self.col, 'HCC-001'), (other, self.lib.create_anonymous('LIV', self.home, 'LIV'), 'LIV-001')]
+        for source, col, number in both:
+            with self.subTest(number):
+                self.assertEqual(self.left(self.add(col, [self.uid], source)), (0, [(number, 3)]))
+                uid = self.rows(col)[0]['study_uid']
+                self.assertEqual(self.lib.marks_of(uid), [])
+                self.assertEqual(self.left(self.add(col, [self.uid], source)), (0, []))         # told once
+        self.assertEqual(self.lib.marks_of(self.uid), sorted(marks, key=lambda m: m['id']))    # still there
+        # taking the other one off the list makes them no more certain
+        self.lib.remove_root(other)
+        self.assertEqual(self.left(self.copy()), (0, []))
+        self.lib.put_marks([elsewhere])                         # but this one was drawn when there was only one
+        self.assertEqual(self.left(self.copy()), (1, []))
+        m, = self.lib.marks_of(self.rows(self.col)[0]['study_uid'])
+        self.assertEqual(m['type'], 'arrow')
+
+    def test_when_the_other_files_show_the_same(self):
+        """A study that is sent twice is not the same to the last byte."""
+        def sent_again(ds):
+            ds.PatientName, ds.InstitutionName, ds.RetrieveAETitle = 'HONG^GIL DONG', 'Other Hospital', 'PACS2'
+            ds.compress(pydicom.uid.RLELossless, generate_instance_uid=False)
+        self.register(self.twin())
+        self.register(self.twin(sent_again, 'again'))
+        self.collect([self.uid], self.src_id, 'plain')
+        self.some_marks()
+        self.assertEqual(self.left(self.copy()), (3, []))
+
+    def test_not_when_the_numbers_would_be_others(self):
+        sop, other = self.sops_a[1][:2]
+        for name, change, n in (('spacing', {'PixelSpacing': [0.5, 0.5]}, 1), ('rescale', {'RescaleSlope': 2}, 2),
+                                ('size', {'Rows': 32}, 2)):
+            with self.subTest(name):
+                there = self.twin(lambda ds: [setattr(ds, k, v) for k, v in change.items()], name)
+                rid = self.register(there)
+                self.lib.put_marks([mark('measure', self.uid, sop), mark('key', self.uid, other)])
+                col = self.lib.create_anonymous(name, self.home, 'X')
+                self.assertEqual(self.left(self.add(col, [self.uid], self.src_id)), (2 - n, [('X-001', n)]))
+                self.assertEqual(self.left(self.add(col, [self.uid], self.src_id)), (0, []))        # told once
+                self.lib.remove_root(rid)
+                self.lib.put_marks([hvm.deleted(m) for m in self.lib.marks_of(self.uid)])
+
+    def test_when_the_other_file_can_not_be_looked_at_now(self):
+        there = self.twin()
+        rid = self.register(there)
+        self.some_marks()
+        self.lib._online[rid] = False
+        with mock.patch.object(hv_library, '_read_dicom_header', wraps=hv_library._read_dicom_header) as looked:
+            for _ in range(2):                                  # it is told each time
+                self.assertEqual(self.left(self.copy()), (0, [('HCC-001', 3)]))
+        self.assertEqual([c.args[0] for c in looked.call_args_list if c.args[0] and there in c.args[0]],
+                         [])                                    # (each file on a dead network drive is waited for)
+        self.lib._online[rid] = True
+        for path in (os.path.join(there, p) for p in self.files(there)):        # gone, not scanned yet
+            os.rename(path, path + '.x')
+        self.assertEqual(self.left(self.copy()), (0, [('HCC-001', 3)]))
+        for path in (os.path.join(there, p) for p in self.files(there)):
+            with open(path[:-2], 'wb') as f:                                    # no image
+                f.write(b'x' * 500)
+        self.assertEqual(self.left(self.copy()), (0, [('HCC-001', 3)]))
+        for path in (os.path.join(there, p) for p in self.files(there) if p.endswith('.x')):
+            os.replace(path, path[:-2])
+        self.assertEqual(self.left(self.copy()), (3, []))
+        self.assertEqual(self.left(self.copy()), (0, []))
+
+    def test_a_header_that_makes_no_sense_does_not_stop_the_copy(self):
+        self.register(self.twin())
+        self.some_marks()
+        with mock.patch.object(hv_library, 'scale_between', side_effect=TypeError):
+            res = self.copy()
+        self.assertEqual((res['new'], res['error'], self.left(res)), (5, None, (1, [('HCC-001', 2)])))
+
+    def test_not_when_the_copy_that_is_there_is_of_another_file(self):
+        there = self.twin(self.negative)
+        self.assertEqual(self.left(self.copy()), (0, []))                       # from the first folder
+        self.lib.remove_root(self.src_id)
+        other = self.register(there)
+        self.some_marks()
+        for _ in range(2):
+            res = self.add(self.col, [self.uid], other)
+            self.assertEqual((res['new'], self.left(res)), (0, (0, [('HCC-001', 3)])))
+        self.assertEqual(self.lib.marks_of(self.rows(self.col)[0]['study_uid']), [])
+        # a copy of that file gets them
+        col = self.lib.create_anonymous('new', self.home, 'NEW')
+        self.assertEqual(self.left(self.add(col, [self.uid], other)), (3, []))
+
+    def test_only_the_frames_that_are_different(self):
+        path = os.path.join(self.src, 'many', '1.dcm')
+        uid, sop = generate_uid(), generate_uid()
+        write_file(path, study_uid=uid, series_uid=generate_uid(), sop_uid=sop, size=16)
+        ds = pydicom.dcmread(path)
+        ds.NumberOfFrames, ds.PixelData = 3, np.arange(3 * 256, dtype=np.uint16).tobytes()
+        ds.save_as(path)
+
+        def second(ds):
+            ds.PixelData = ds.PixelData[:512] + bytes(512) + ds.PixelData[1024:]
+
+        def shorter(ds):
+            ds.NumberOfFrames, ds.PixelData = 2, ds.PixelData[:1024]
+        self.lib.scan_root(self.src_id)
+        for change, n in ((second, 1), (shorter, 1)):
+            rid = self.register(self.twin(change, change.__name__, 'many'))
+            self.lib.put_marks([mark(study=uid, image=sop, frame=k) for k in (1, 2, 3)])
+            col = self.lib.create_anonymous(change.__name__, self.home, 'X')
+            self.assertEqual(self.left(self.add(col, [uid], self.src_id)), (3 - n, [('X-001', n)]))
+            self.assertEqual({m['frame'] for m in self.lib.marks_of(self.rows(col)[0]['study_uid'])},
+                             {1, 3} if change is second else {1, 2})
+            self.lib.remove_root(rid)
+            self.lib.put_marks([hvm.deleted(m) for m in self.lib.marks_of(uid)])
+
+    def test_large_files_that_are_different_in_the_middle(self):
+        """They have no UID of their own, and content_id is the same."""
+        uid, series, sop = generate_uid(), generate_uid(), generate_uid()
+        paths = [os.path.join(self.src, 'large', f'{k}.dcm') for k in (1, 2)]
+        for path in paths:
+            write_file(path, study_uid=uid, series_uid=series, sop_uid=sop, size=1100, instance_number=1)
+        whole = test_anon_collections.read(paths[0])
+        middle = len(whole) // 2
+        with open(paths[1], 'wb') as f:
+            f.write(whole[:middle] + bytes([whole[middle] ^ 1]) + whole[middle + 1:])
+        for path, series in zip(paths, 'ab'):
+            ds = pydicom.dcmread(path)
+            del ds.SOPInstanceUID
+            ds.save_as(path)
+        image, = {hvm.content_id(p) for p in paths}
+        self.lib.scan_root(self.src_id)
+        self.lib.put_marks([mark(study=uid, image=image)])
+        res = self.copy([uid])
+        self.assertEqual((res['new'], self.left(res)), (2, (0, [('HCC-001', 1)])))
+        os.remove(paths[1])
+        self.lib.scan_root(self.src_id)
+        self.lib.put_marks([mark(study=uid, image=image)])
+        self.assertEqual(self.left(self.copy([uid])), (1, []))
+
+    def test_on_ultrasound(self):
+        """The copy is black around the image, and compressed in another way."""
+        for k, (colour, frames, tags) in enumerate((
+                ('RGB', 1, {}), ('MONOCHROME2', 3, {}), ('PALETTE COLOR', 1, {}),
+                ('MONOCHROME2', 1, {'RescaleIntercept': 5, 'RescaleSlope': 2}))):
+            with self.subTest(colour, frames=frames, **tags):
+                uid, sop, name = generate_uid(), generate_uid(), f'us{k}'
+                path = os.path.join(self.src, name, '1.dcm')
+                write_us(path, study_uid=uid, sop_uid=sop, colour=colour, frames=frames, tags=tags,
+                         regions=[region(20, 10, 139, 99)], patient_id=name)
+                self.lib.scan_root(self.src_id)
+                last = 0 if frames == 1 else frames
+                self.lib.put_marks([mark('measure', uid, sop, last, points=[(30, 40), (50, 60)])])
+                col = self.lib.create_anonymous(name, self.home, 'US')
+
+                def add(source):
+                    plan = self.lib.copy_plan(col, uid, source)
+                    file, = plan['files']
+                    about = test_anon_collections.hva._about_review(pydicom.dcmread(file['path']), file['path'])
+                    plan['reviewed'] = {file['path']: look_at(about, file['path'])}
+                    return self.left(self.lib.copy_into(col, [plan]))
+                self.assertEqual(add(self.src_id), (1, []))
+                # one of another picture does not get what is on this one
+                there = self.twin(lambda ds: setattr(ds, 'PixelData', bytes([1]) * len(ds.PixelData)), 'x' + name, name)
+                self.lib.put_marks([mark('key', uid, sop, last)])
+                shutil.rmtree(os.path.dirname(path))
+                self.lib.scan_root(self.src_id)
+                self.assertEqual(add(self.register(there)), (0, [('US-001', 1)]))
+
+    def test_which_pixels_are_the_same(self):
+        hva, paths = test_anon_collections.hva, [os.path.join(self.dir, 'px', f'{k}.dcm') for k in range(3)]
+        for path, colour in zip(paths, ((9, 0, 0), (9, 5, 0), (0, 0, 0))):
+            write_us(path)
+            ds = pydicom.dcmread(path)
+            ds.PixelData = bytes(colour) * (len(ds.PixelData) // 3)
+            ds.save_as(path)
+        red, orange, black = ((p, hd._read_dicom_header(p)[1]) for p in paths)
+        for a, b, is_copy, same in ((red, red, False, True), (orange, red, False, False), (orange, red, True, False),
+                                    (red, black, False, False), (red, black, True, True), (black, red, True, False)):
+            self.assertIs(hva.same_pixels(a, b, is_copy), same)
+        with open(paths[2], 'wb'):
+            pass
+        self.assertIsNone(hva.same_pixels(red, black, True))
 
     def test_what_went_is_known_to_a_library_that_is_brought_in(self):
         self.lib.put_marks([mark(study=self.uid, image=self.sops_a[1][0])])

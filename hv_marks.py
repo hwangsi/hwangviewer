@@ -74,6 +74,9 @@ def shared_uids(images):
     return {uid for uid, *which in images if uid and first.setdefault(uid, which) != which}
 
 
+SEEN_WHOLE = 2 << 20                # of a larger file content_id does not see the middle
+
+
 def content_id(path):
     """What stands for the UID of a file that has none, or not one of its own:
     its size, its first and its last megabyte.  A copy of the file has the same."""

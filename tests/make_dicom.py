@@ -95,6 +95,24 @@ def write_file(path, *, study_uid, series_uid, sop_uid=None, modality='CT',
     return sop_uid
 
 
+def change(path, **tags):
+    """Write other values into a file"""
+    ds = pydicom.dcmread(path)
+    for tag, value in tags.items():
+        setattr(ds, tag, value)
+    ds.save_as(path)
+
+
+def in_one_image():
+    """What a single image of a study may tell about the patient, when all of them have this name
+    -> it, [(the tag, its value, how it is written in a text)]"""
+    number = Dataset()
+    number.PatientID = 'BETA423'
+    return '=洪吉童=홍길동', [
+        ('PatientName', 'HONG^GILDONG=洪吉童=홍길동', 'HONG GILDONG'), ('OtherPatientNames', 'BETA^UNIQUE', 'BETA UNIQUE'),
+        ('OtherPatientIDsSequence', [number], 'BETA423'), ('PatientBirthDate', '19930415', '19930415')]
+
+
 def us_frame(k, rows=120, columns=160):
     """The picture in frame k as RGB: four colours, and a white bar of 4 columns
     that is k columns further to the right in each frame."""

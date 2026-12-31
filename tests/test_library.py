@@ -511,6 +511,8 @@ class ScanTests(LibraryCase):
                      (('1', 'ONE', ''), ('', '', '', '1.1', 'YES'))):
             with self.subTest(a=a, b=b):
                 self.assertFalse(together(a, b))
+        one, two = (hv_library._Person([hv_library._as_who(pid, 'KIM MIN', '20000101')]) for pid in ('1', '000'))
+        self.assertTrue(one.is_not(two))
 
     def test_a_series_with_the_files_of_several_patients(self):
         one, two = ('1', 'KIM^MIN', '20000101'), ('2', 'LEE^TWO', '19820303')

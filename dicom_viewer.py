@@ -1516,6 +1516,15 @@ def _measure(kind, points, image, pixels):
     return hvm.region(kind, points, found, spacing, unit)
 
 
+def _who(image):
+    """What the header says of the patient, to the letter.  Of one that cannot be read: which file it is."""
+    try:
+        return [str(image[1].get(tag) or '')
+                for tag in ('PatientID', 'PatientName', 'PatientBirthDate', 'PatientIdentityRemoved')]
+    except Exception:
+        return str(image[0])
+
+
 class _Marks(QObject):
     """The annotations and key images on all images that are open (hv_marks).
 
@@ -1595,7 +1604,10 @@ class _Marks(QObject):
         for images in tabs:
             self._shared |= hvm.shared_uids(
                 ((hvm.image_of(image)[0], self._study_in(image[1])),
-                 image[1].get('SeriesInstanceUID'), image[1].get('InstanceNumber'), *image[1].whose[1:])
+                 image[1].get('SeriesInstanceUID') or image[1].get('SeriesNumber'), image[1].get('InstanceNumber'),
+                 image[1].get('StudyDate'), *image[1].whose[1:],
+                 # (without a study those of two folders are two, and '012' may not be who '12' is)
+                 not self._study_in(image[1]) and _who(image))
                 for image in dict(images).items() if image[1].get('SOPInstanceUID'))    # one frame of a file will do
         images = [image for images in tabs for image in images]
         shared = {}
@@ -7227,15 +7239,13 @@ class DicomViewer(QMainWindow):
 
     def _save_measurements(self):
         """What was measured in the study of this tab, as a table."""
-        rows, seen = [], set()                      # (the same image may be there twice)
+        there = {}                      # (the same image may be there twice, and say two names)
         for _label, pairs in self._series_list:
             for image in pairs:
-                key = self.marks.key(image)
-                if key and key not in seen:
-                    seen.add(key)
-                    rows += [(m, image[1]) for m in self.marks.on(key)
-                             if m['type'] in hvm.MEASURED and 'value' in m]
-        self.library_page.measured_dialog(self._session.source, rows)
+                there.setdefault(self.marks.key(image), []).append(image[1])
+        self.library_page.measured_dialog(self._session.source, [
+            (m, headers) for key, headers in there.items() for m in self.marks.on(key)
+            if m['type'] in hvm.MEASURED and 'value' in m])
 
     def _toggle_pan_mode(self):
         pan = not self._pan_mode
