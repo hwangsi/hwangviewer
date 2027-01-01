@@ -8,6 +8,7 @@ indexing threads.
 
 import contextlib
 import ctypes
+import functools
 import itertools
 import math
 import multiprocessing
@@ -111,11 +112,56 @@ def _is_image_header(ds):
     return 'Rows' in ds and 'Columns' in ds
 
 
+def stamp_of(path):
+    """What tells a file from another one that is put in its place, or written over it: (size, times).
+    Its size and time alone do not.  Many programs keep the time of what they copy, and some give all
+    files the same one.  But when it was last changed in any way cannot be put back."""
+    if sys.platform == 'win32':
+        with contextlib.suppress(OSError):          # (a drive that cannot say, or no such file)
+            return _stamp_on_windows(str(path))
+    there = os.stat(path)
+    return there.st_size, there.st_mtime_ns, there.st_ctime_ns
+
+
+@functools.lru_cache(1)
+def _files_of_windows():
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.restype = ctypes.c_void_p
+    return kernel
+
+
+def _stamp_on_windows(path):
+    """os.stat does not tell there when a file was changed: what it has for that is when it was made,
+    and that stays as it was when another one is written over it."""
+    kernel = _files_of_windows()
+    file = ctypes.c_void_p(kernel.CreateFileW(      # only to ask about it; whoever has it open can go on
+        ctypes.c_wchar_p(path), 0x80, 7, None, 3, 0x02000000, None))
+    if file.value in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        times, sizes = (ctypes.c_int64 * 5)(), (ctypes.c_int64 * 3)()       # FILE_BASIC_INFO, FILE_STANDARD_INFO
+        for what, answer in enumerate((times, sizes)):
+            if not kernel.GetFileInformationByHandleEx(file, what, answer, ctypes.sizeof(answer)):
+                raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(file)
+    return sizes[1], times[2], times[0], times[3]   # the end; written, made, changed
+
+
+def _without_damage(ds):
+    """Take out what is of a kind that there is not: to ask for such an element is an
+    error, each time, and one damaged file would keep a whole folder from opening."""
+    from pydicom.values import converters
+    for tag in [tag for tag, e in ds.items() if e.VR is not None and e.VR not in converters]:
+        del ds[tag]
+
+
 def _read_dicom_header(path_str: str):
     """Header-only read of one file -> (path_str, ds) or None."""
     try:
         with open(path_str, 'rb') as f:
             ds = pydicom.dcmread(f, stop_before_pixels=True, force=True)
+            _without_damage(ds)
             if not _is_image_header(ds):
                 return None
             if frame_count(ds) > 1:
@@ -137,6 +183,21 @@ def _read_dicom_headers(path_strs):
         if r:
             out.append(r)
     return len(path_strs), out
+
+
+def is_lost(path_str):
+    """Whether a file of which _read_dicom_header made nothing was to have been an image:
+    it is damaged or cannot be read, not one of those that are no DICOM at all."""
+    try:
+        with open(path_str, 'rb') as f:
+            if f.read(132)[128:] != b'DICM' and not path_str.lower().endswith('.dcm'):
+                return False
+            f.seek(0)
+            ds = pydicom.dcmread(f, stop_before_pixels=True, force=True, specific_tags=['SOPClassUID'])
+        kinds = ds.get('SOPClassUID'), ds.file_meta.get('MediaStorageSOPClassUID')
+        return _MEDIA_STORAGE_DIRECTORY not in map(str, kinds)
+    except Exception:
+        return True
 
 
 def _number(value):
@@ -279,7 +340,7 @@ _FRAME_VALUES = (
     ('PlanePositionSequence', ('ImagePositionPatient',)),
     ('PlaneOrientationSequence', ('ImageOrientationPatient',)),
     ('PixelMeasuresSequence', ('PixelSpacing', 'SliceThickness')),
-    ('FrameVOILUTSequence', ('WindowCenter', 'WindowWidth')),
+    ('FrameVOILUTSequence', ('WindowCenter', 'WindowWidth', 'VOILUTFunction')),
     ('PixelValueTransformationSequence', ('RescaleSlope', 'RescaleIntercept')),
     ('MRDiffusionSequence', ('DiffusionBValue',)),
 )
@@ -386,6 +447,38 @@ def _palette(ds):
     return first, table
 
 
+def _table(ds, item):
+    """(first value, bits, table) of a modality or VOI LUT.  Values of 8 bits are stored two to
+    a word or one to a word, and which of them it is only the length tells."""
+    n, first, bits = (int(v) for v in item.LUTDescriptor)
+    n, data = n or 65536, item.LUTData
+    if isinstance(data, bytes):
+        data = np.frombuffer(data, '>u2' if _transfer_syntax(ds) == pydicom.uid.ExplicitVRBigEndian else '<u2')
+    data = np.atleast_1d(np.asarray(data, np.int64)) & 0xFFFF
+    if bits <= 8 and len(data) == (n + 1) // 2 < n:
+        data = data.astype('<u2').view(np.uint8)
+    if len(data) < n:
+        raise ValueError("the table is cut short")
+    return first, bits, data[:n].astype(np.float32)
+
+
+def _modality_lut(ds):
+    """(first value, float32 table) of an image whose stored values are turned into those that
+    count by a table, as in some radiographs, not by a slope and an intercept; else None."""
+    if not ds.get('ModalityLUTSequence'):
+        return None
+    try:
+        first, _bits, table = _table(ds, ds.ModalityLUTSequence[0])
+        return first, table
+    except Exception:
+        return None
+
+
+def _look_up(arr, lut):
+    first, table = lut
+    return table[np.clip(arr.astype(np.int64) - first, 0, len(table) - 1)]
+
+
 def _pixel_source(ds):
     """What it takes to read single frames without going through the header
     again, which takes seconds when that describes thousands of frames."""
@@ -396,7 +489,7 @@ def _pixel_source(ds):
     except Exception:
         palette = None                  # (shown in grey)
     return {'syntax': str(_transfer_syntax(ds)), 'at': getattr(ds, 'pixels_at', None),
-            'options': options, 'palette': palette, 'rescale': _rescale(ds)}
+            'options': options, 'palette': palette, 'rescale': _rescale(ds), 'lut': _modality_lut(ds)}
 
 
 def _rescale(ds):
@@ -430,11 +523,10 @@ def _read_frame(path_str, frame, source, without_qt=False):
     return pixel_array(pydicom.dcmread(path_str, force=True), index=frame, **decoder)
 
 
-def _as_shown(arr, options, palette, rescale):
+def _as_shown(arr, options, palette, rescale, lut=None):
     """Decoded pixels of one image -> what _read_pixel_array returns."""
     if palette is not None:
-        first, table = palette
-        return table[np.clip(arr.astype(np.int64) - first, 0, len(table) - 1)]
+        return _look_up(arr, palette)
     if arr.ndim == 3:
         if 'PARTIAL' not in str(options.get('photometric_interpretation', '')).upper():
             arr = arr[..., :3]
@@ -442,6 +534,8 @@ def _as_shown(arr, options, palette, rescale):
                 arr = (arr >> max(0, int(options.get('bits_stored') or 8) - 8)).astype(np.uint8)
             return np.ascontiguousarray(arr)
         arr = arr[..., 0]              # a kind of colour that pydicom leaves as it is: how bright it is
+    if lut is not None:
+        return _look_up(arr, lut)
     slope, intercept = rescale
     return arr.astype(np.float32) * slope + intercept
 
@@ -474,7 +568,8 @@ def _read_pixel_array(path_str: str, frame=None, source=None, rescale=None, with
                 arr = pixel_array(ds, index=frame or 0, **decoder)
         else:
             arr = _read_frame(path_str, frame, source, without_qt)
-        return _as_shown(arr, source['options'], source['palette'], rescale or source['rescale'])
+        return _as_shown(arr, source['options'], source['palette'], rescale or source['rescale'],
+                         None if rescale else source['lut'])
     except Exception:
         return None
 
@@ -498,23 +593,86 @@ def header_window(ds):
         center, width = ds.WindowCenter, ds.WindowWidth
         if hasattr(center, '__iter__'):
             center, width = center[0], width[0]
-        return float(center), float(width)
+        center, width = _number(center), _number(width)
+        if center is not None and width and width > 0:
+            return center, width
     except Exception:
         pass
+    if ds.get('VOILUTSequence'):
+        try:
+            n, first = (int(v) for v in ds.VOILUTSequence[0].LUTDescriptor[:2])
+            return first + (n or 65536) / 2, float(n or 65536)         # all that the table is for
+        except Exception:
+            pass
     if str(ds.get('Modality', '')) in ('US', 'IVUS') and _number(ds.get('BitsStored')) == 8:
         return AS_STORED                # made for a screen, as the colour ones are
     return None
 
 
-def windowed(arr, center, width):
-    """Pixels -> what is on the screen: uint8, with or without colours."""
+def auto_window(arr):
+    """(center, width) for an image whose header has none."""
+    low, high = (float(v) for v in np.percentile(arr, [5, 95]))
+    if not high > low:                  # hardly anything on a plain background
+        low, high = float(np.min(arr)), float(np.max(arr))
+    if not (math.isfinite(low) and math.isfinite(high)):
+        return 0.5, 1.0
+    return (low + high) / 2, (high - low) or 1.0
+
+
+def own_curve(ds):
+    """How the file itself wants its values turned into shades of grey, where that is not along
+    a line: 'SIGMOID', a table (first value, uint8 for each), or None."""
+    try:
+        if ds.get('WindowWidth') not in (None, ''):
+            return 'SIGMOID' if str(ds.get('VOILUTFunction') or '').strip().upper() == 'SIGMOID' else None
+        if not ds.get('VOILUTSequence') or is_colour(ds):
+            return None
+        first, bits, table = _table(ds, ds.VOILUTSequence[0])
+        if bits == 16 and table.max() <= 4095:
+            bits = 12                   # (as some say who mean how they are stored)
+        most = max(float(table.max()), 2.0 ** bits - 1)
+        return first, np.rint(table / most * 255).astype(np.uint8)
+    except Exception:
+        return None
+
+
+def is_inverse(ds):
+    """MONOCHROME1: the lowest value is white."""
+    return str(ds.get('PhotometricInterpretation') or '').strip().upper() == 'MONOCHROME1'
+
+
+def windowed(arr, center, width, curve=None, inverse=False):
+    """Pixels -> what is on the screen: uint8, with or without colours.  curve: see own_curve"""
     lo, hi = center - width / 2, center + width / 2
     if arr.ndim == 3:
-        if (center, width) == AS_STORED:
-            return arr
-        table = np.rint((np.clip(np.arange(256), lo, hi) - lo) / (hi - lo) * 255).astype(np.uint8)
-        return table[arr]
-    return ((np.clip(arr, lo, hi) - lo) / (hi - lo) * 255).astype(np.uint8)
+        if (center, width) != AS_STORED:
+            table = np.rint((np.clip(np.arange(256), lo, hi) - lo) / (hi - lo) * 255).astype(np.uint8)
+            arr = table[arr]
+        return 255 - arr if inverse else arr
+    if isinstance(curve, tuple):
+        out = _look_up(arr, curve)
+    elif curve == 'SIGMOID':
+        out = (255 / (1 + np.exp(np.clip(-4 * (arr - center) / width, -50, 50)))).astype(np.uint8)
+    else:
+        out = ((np.clip(arr, lo, hi) - lo) / (hi - lo) * 255).astype(np.uint8)
+    return 255 - out if inverse else out
+
+
+def pixel_shape(ds):
+    """(height, width) of a pixel, the shorter side being 1.  Nearly always 1, 1."""
+    for name in ('PixelSpacing', 'PixelAspectRatio', 'ImagerPixelSpacing'):
+        if name == 'PixelSpacing' and ds.get('SequenceOfUltrasoundRegions'):
+            continue
+        value = ds.get(name)
+        if value is None or isinstance(value, (str, bytes)) or not hasattr(value, '__len__') or len(value) != 2:
+            continue
+        down, across = map(_number, value)
+        if down and across and down > 0 and across > 0:
+            ratio = down / across
+            # (the values are rounded: 0.683594\0.68359)
+            return (1.0, 1.0) if abs(ratio - 1) < 0.01 or not 0.1 <= ratio <= 10 else (
+                max(1.0, ratio), max(1.0, 1 / ratio))
+    return 1.0, 1.0
 
 
 def _thumbnail(path_str: str, *of_frame):
@@ -525,18 +683,25 @@ def _thumbnail(path_str: str, *of_frame):
     Runs in a worker process, so it stops at raw bytes; the QPixmap is built on
     the GUI thread (hv_library_ui.as_image)."""
     try:
+        ds = None
         if not of_frame:
             found = _read_dicom_header(path_str)
             images = images_of(path_str, found[1]) if found else []
-            if len(images) > 1:
+            if images:
+                ds = images[len(images) // 2][1]
                 path_str, *of_frame = _pixel_args(images[len(images) // 2])
+        else:                           # (not its header again: that can take seconds)
+            ds = {'PhotometricInterpretation': of_frame[1]['options'].get('photometric_interpretation')}
         arr = _read_pixel_array(path_str, *of_frame)
         if arr is None:
             return None
         if arr.ndim == 2:
             # auto W/L (5-95 percentile)
-            p5, p95 = np.percentile(arr, [5, 95])
-            arr = windowed(arr, (p5 + p95) / 2.0, max(1.0, float(p95 - p5)))
+            arr = windowed(arr, *auto_window(arr), inverse=ds is not None and is_inverse(ds))
+        for axis, size in enumerate(pixel_shape(ds) if ds is not None else ()):
+            if size > 1:                # a pixel that is not square
+                n = arr.shape[axis]
+                arr = np.take(arr, (np.arange(round(n * size)) / size).astype(int).clip(0, n - 1), axis)
         arr = np.ascontiguousarray(arr)
         return arr.shape[1], arr.shape[0], arr.tobytes()
     except Exception:
@@ -552,7 +717,7 @@ def scale_between(ds, *points):
     (None, None) if that is not certain."""
     regions = ds.get('SequenceOfUltrasoundRegions')
     if regions:
-        return _ultrasound_scale(regions, points, _number(ds.get('Rows')), _number(ds.get('Columns')))
+        return _ultrasound_scale(_areas(regions, _number(ds.get('Rows')), _number(ds.get('Columns'))), points)
     spacing = ds.get('PixelSpacing')
     if spacing is not None and not isinstance(spacing, (str, bytes)) and hasattr(spacing, '__len__') \
             and len(spacing) == 2:
@@ -562,22 +727,29 @@ def scale_between(ds, *points):
     return None, None
 
 
-def _ultrasound_scale(regions, points, rows, columns):
+def scales_of(ds):
+    """All that scale_between() goes by: two images with the same have one scale wherever it is measured.
+    (In which order the regions are written does not matter to it.)"""
+    regions = ds.get('SequenceOfUltrasoundRegions')
+    return (sorted(_areas(regions, _number(ds.get('Rows')), _number(ds.get('Columns'))),
+                   key=lambda area: (*area[:-1], area[-1] or ())) if regions
+            else scale_between(ds, (0, 0), (1, 1)))
+
+
+def _areas(regions, rows, columns):
     """An ultrasound image is a screen: the picture, a colour bar, perhaps a
-    second picture or a spectrum, each in a region with a scale of its own.
-    There is a distance only between points of one two-dimensional region
-    in centimetres.  Where regions overlap, the pixels are those of the regions
-    with priority; these have to agree, also with those that are passed or
-    enclosed.  Regions that reach out of the image are those of a larger one: it
+    second picture or a spectrum, each in a region with a scale of its own
+    -> [(low priority, top, left, bottom, right, scale or None)].
+    [] if one reaches out of the image.  They are those of a larger one: it
     was made smaller or cut when it was sent on, and nobody changed them."""
-    areas = []                                     # (low priority, top, left, bottom, right, scale)
+    areas = []
     for r in regions:
         box = [_number(r.get(f'RegionLocation{k}')) for k in ('MinX0', 'MinY0', 'MaxX1', 'MaxY1')]
         if None in box:
             continue
         x0, y0, x1, y1 = box
         if not (rows and columns and x1 <= columns and y1 <= rows):
-            return None, None
+            return []
         scale = None
         if (_number(r.get('RegionSpatialFormat')) == 1                    # 2D, not M-mode or a spectrum
                 and _number(r.get('PhysicalUnitsXDirection')) == 3
@@ -586,7 +758,14 @@ def _ultrasound_scale(regions, points, rows, columns):
             if dy and dx:
                 scale = abs(dy) * 10, abs(dx) * 10
         areas.append((bool(int(_number(r.get('RegionFlags')) or 0) & 1), y0, x0, y1 + 1, x1 + 1, scale))
+    return areas
 
+
+def _ultrasound_scale(areas, points):
+    """There is a distance only between points of one two-dimensional region
+    in centimetres.  Where regions overlap, the pixels are those of the regions
+    with priority; these have to agree, also with those that are passed or
+    enclosed."""
     def holds(area, point):
         _low, top, left, bottom, right, _scale = area
         return top <= point[0] <= bottom and left <= point[1] <= right
@@ -599,10 +778,10 @@ def _ultrasound_scale(regions, points, rows, columns):
     found = shown(*points)
     if not any(all(holds(a, p) for p in points) for a in found):
         return None, None
-    scales = list(dict.fromkeys(a[-1] for a in found + [a for p in _pieces(points, areas) for a in shown(p)]))
-    if None in scales or not np.allclose(scales, scales[0], rtol=1e-3, atol=0):
+    scales = {a[-1] for a in found + [a for p in _pieces(points, areas) for a in shown(p)]}
+    if None in scales or any(max(way) > min(way) * 1.001 for way in zip(*scales)):
         return None, None
-    return scales[0]
+    return min(scales)                          # (not the first: in which order they are written says nothing)
 
 
 def _pieces(points, areas):
@@ -641,14 +820,16 @@ _NON_DICOM_NAMES = frozenset({'dicomdir', 'thumbs.db', 'desktop.ini', 'autorun.i
 def _collect_dicom_candidates(p: Path):
     """Files to header-scan under p.
 
-    *.dcm files win if there are any, otherwise every file that is not obviously
-    something else.  Extensions are compared case-insensitively in a single walk:
-    the old rglob("*.dcm") + rglob("*.DCM") matched every file twice on Windows,
-    whose glob ignores case, doubling the scan and every slice in the stack."""
+    In each folder *.dcm files win if there are any, otherwise every file that is not
+    obviously something else, as in the library.  Extensions are compared
+    case-insensitively in a single walk: the old rglob("*.dcm") + rglob("*.DCM")
+    matched every file twice on Windows, whose glob ignores case, doubling the scan
+    and every slice in the stack."""
     if p.is_file():
         return [p]
-    dcm, other = [], []
+    found = []
     for root, _dirs, files in os.walk(p):
+        dcm, other = [], []
         for name in files:
             if name.startswith('.'):
                 continue
@@ -657,7 +838,8 @@ def _collect_dicom_candidates(p: Path):
                 dcm.append(Path(root, name))
             elif ext not in _NON_DICOM_EXTS and name.lower() not in _NON_DICOM_NAMES:
                 other.append(Path(root, name))
-    return sorted(dcm) if dcm else sorted(other)
+        found += dcm or other
+    return sorted(found)
 
 
 # ─────────────────────────────────────────────────────────────

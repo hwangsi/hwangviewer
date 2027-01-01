@@ -310,8 +310,8 @@ class ClipTests(Waits, unittest.TestCase):
         for k in (1, 2, 3):
             a._navigate_slice(1)
             self.assertEqual((a.idx, b.idx), (k, k))
-        b.set_crosshair_from_world(dv._pixel_to_world(a._get_ds(), 20, 20))      # cross-reference
-        self.assertEqual((b.idx, b._crosshair), (3, (20.0, 20.0)))
+        b.set_crosshair_from_world(dv.hv_look.plane_of(a._get_ds()).at(20.5, 20.5))      # cross-reference
+        self.assertEqual((b.idx, b._crosshair), (3, (20.5, 20.5)))               # the centre of that pixel
         b.sync_scroll_to_world(a._slice_centers[0])
         self.assertEqual(b.idx, 3)
 

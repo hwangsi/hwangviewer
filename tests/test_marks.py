@@ -1484,6 +1484,30 @@ class InDeidentifiedCopies(Case):
             pass
         self.assertIsNone(hva.same_pixels(red, black, True))
 
+    def test_which_tables_are_the_same(self):
+        """What is measured is what the Modality LUT says, not what is stored."""
+        path, images = os.path.join(self.dir, 'px', 'lut.dcm'), []
+        write_file(path, study_uid=generate_uid(), series_uid=generate_uid())
+        for first, values in (None, None), (0, [3, 2, 1, 0]), (0, [3, 2, 1, 0]), (0, [3, 2, 1, 1]), (1, [3, 2, 1, 0]):
+            ds = pydicom.dcmread(path)
+            if values is not None:
+                table = pydicom.Dataset()
+                table.LUTDescriptor, table.LUTData = [4, first, 16], np.array(values, np.uint16).tobytes()
+                ds.ModalityLUTSequence = [table]
+                del ds.RescaleSlope, ds.RescaleIntercept
+            name = os.path.join(self.dir, 'px', f'{len(images)}.dcm')
+            ds.save_as(name)
+            images.append((name, hd._read_dicom_header(name)[1]))
+        self.assertEqual([hva.same_pixels(images[1], other) for other in images], [False, True, True, False, False])
+        # a copy has the table of its original
+        uid, sop = generate_uid(), generate_uid()
+        path = os.path.join(self.src, 'lut', '1.dcm')
+        write_file(path, study_uid=uid, series_uid=generate_uid(), sop_uid=sop)
+        change(path, ModalityLUTSequence=pydicom.dcmread(images[1][0]).ModalityLUTSequence)
+        self.lib.scan_root(self.src_id)
+        self.lib.put_marks([mark(study=uid, image=sop)])
+        self.assertEqual(self.left(self.copy([uid])), (1, []))
+
     def test_what_went_is_known_to_a_library_that_is_brought_in(self):
         self.lib.put_marks([mark(study=self.uid, image=self.sops_a[1][0])])
         self.copy()

@@ -87,8 +87,9 @@ class HelpTests(Waits, unittest.TestCase):
         win = self.window()
         real = {key.toString() for a in win.findChildren(QAction) for key in a.shortcuts()} - {''}
         said = ' '.join(key if isinstance(key, str) else key[1] for page, key, _t in self.rows())
-        named = set()
-        for part in re.split(r' / |, | → ', said.replace('Ctrl+1 / 2 / 3', 'Ctrl+1 / Ctrl+2 / Ctrl+3')):
+        named = {'.', ','} if '. / ,' in said else set()
+        for part in re.split(r' / |, | → ', said.replace('Ctrl+1 / 2 / 3', 'Ctrl+1 / Ctrl+2 / Ctrl+3')
+                             .replace('1 … 7', ' / '.join('1234567'))):
             for word in part.split():
                 if re.fullmatch(r'(Ctrl\+|Shift\+|Alt\+)*([A-Z0-9]|F\d+|Tab|Space|Esc)', word):
                     named.add(word)
@@ -104,6 +105,7 @@ class HelpTests(Waits, unittest.TestCase):
         self.assertIn('도움말', win._help_btn.text())
         win._help_btn.click()
         window = win._help
+        self.assertIn('진단에 쓰지 마세요', window.notice.text())
         self.assertTrue(window.isVisible())
         self.assertFalse(window.isModal())
         self.assertEqual(window.page(), 'library')

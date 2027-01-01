@@ -26,6 +26,7 @@ import re
 import secrets
 import shutil
 import stat
+import sys
 import threading
 import time
 import unicodedata
@@ -602,6 +603,63 @@ def when_free(act, *args, waits=_HELD_WAITS):
         except PermissionError:
             time.sleep(pause)
     return act(*args)
+
+
+def there_now(path):
+    """What tells a file from another that has come to be in its place, or None: there is none."""
+    try:
+        now = os.stat(path)
+        return now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns
+    except OSError:
+        return None
+
+
+def give_name(part, path, was):
+    """A finished file gets its name -> what it is called.  was: there_now() when the user chose the
+    name, and agreed to replace what there was.  Anything else that is there by now stays, and this
+    one is called "name (2)"."""
+    (name, ending), n = os.path.splitext(path), 1
+
+    def put(goal):
+        """-> whether it has that name now.  Looks again each time: it can be waited for."""
+        now = there_now(goal)
+        if now is not None and not (n == 1 and now == was):
+            return False
+        try:
+            (_rename if now is None else os.replace)(part, goal)
+            return True
+        except FileExistsError:
+            return False
+    while True:
+        goal = path if n == 1 else f'{name} ({n}){ending}'
+        if when_free(put, goal):
+            return goal
+        n += 1
+
+
+def _rename(part, goal):
+    """os.rename, but FileExistsError everywhere, as on Windows, if the name has been taken."""
+    if sys.platform != 'win32':
+        try:
+            os.link(part, goal)
+            remove_quietly(part)
+            return
+        except FileExistsError:
+            raise
+        except OSError:                         # a file system without links
+            pass
+    os.rename(part, goal)
+
+
+def take_away(part):
+    """Delete a file that was not finished -> its path if another program does not let go of it, else ''."""
+    try:
+        when_free(os.remove, part)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return part
+    return ''
 
 
 def part_name(folder, run=RUN):

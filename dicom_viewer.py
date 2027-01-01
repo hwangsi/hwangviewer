@@ -20,6 +20,8 @@ import sys
 import os
 import re
 import contextlib
+import filecmp
+import hashlib
 import itertools
 import json
 import time
@@ -44,7 +46,7 @@ except ImportError:
     PYDICOM_OK = False
 
 APP_NAME    = "HwangViewer"
-APP_VERSION = "4.11.0"
+APP_VERSION = "4.12.0"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -56,8 +58,11 @@ from hv_dicom import (
     _read_dicom_header, _read_dicom_headers, _read_pixel_array, _pixel_args,
     _thumbnail, _collect_dicom_candidates, _tag, _fmt_date,
     _end_with_parent, full_speed, images_of, image_starts, image_key, still, is_clip, is_colour, is_slow, is_video,
-    header_window, windowed, luminance, scale_between, AS_STORED,
+    header_window, auto_window, own_curve, is_inverse, windowed, luminance, pixel_shape, scale_between, scales_of, AS_STORED,
+    Frame, _number, is_lost, stamp_of,
 )
+import hv_look
+from hv_nifti import _diffusion
 
 
 # ── Worker pool, started ahead of time ──────────────────────
@@ -320,13 +325,12 @@ _HEADER_CACHE_MAX = 6
 
 
 def _as_they_are(paths):
-    """-> [(path, (size, time) or None)].  Equal to that of before: the same files, and nothing
+    """-> [(path, hv_dicom.stamp_of() or None)].  Equal to that of before: the same files, and nothing
     was written over them.  The names alone do not tell: with those of another patient in their
     place, the headers that were read before would put the wrong name over the images."""
     def now(path):
         try:
-            there = os.stat(path)
-            return path, (there.st_size, there.st_mtime_ns)
+            return path, stamp_of(path)
         except OSError:
             return path, None
     with ThreadPoolExecutor(8) as pool:                 # several at a time: they can be on a slow drive
@@ -351,12 +355,15 @@ try:
         QFont, QFontMetrics, QPalette, QAction, QKeySequence, QCursor, QIcon, QImageWriter,
         QPolygonF, QDrag
     )
+    import hv_anonymize as hva
     import hv_marks as hvm
     import sqlite3
     from hv_library import Library, PORTABLE_NAME, _person_name, says_most, tell_apart
     from hv_library_ui import LibraryPage, as_image, STRINGS as _LIBRARY_STRINGS
     import hv_extend
     from hv_help import LANGS, TIP, TITLE, HelpWindow
+    from hv_tools import STRINGS as _TOOL_STRINGS, Tools
+    from hv_save import STRINGS as _SAVE_STRINGS, Saver
     PYQT_OK = True
 except ImportError:
     PYQT_OK = False
@@ -431,7 +438,9 @@ _TRANSLATIONS = {
         'tab_close_one':        "이 환자만 닫기",
         'tab_close_every':      "모든 환자 닫기 ({n})",
         'mark_deleted':         "주석을 지웠습니다. Ctrl+Z로 되돌립니다.",
-        'mark_left_out':        "다른 검사이거나 같은 검사인지 알 수 없는 영상 {n}개에는 넣지 않았습니다.",
+        'mark_left_out':        "다른 검사이거나, 같은 자리인지 알 수 없거나, 모양 그대로 들어가지 않는 영상 {n}개에는 넣지 않았습니다.",
+        'mark_replaced':        "연 뒤에 이 영상의 파일이 다른 것으로 바뀌어 주석을 저장하지 않았습니다. 검사를 다시 열어 주세요.",
+        'mark_unsure':          "UID가 같은 다른 영상과 구별할 수 없어, 이 영상에는 주석을 저장할 수 없습니다.",
         'marks_unclear':        "UID가 같은 다른 영상이 있어서, 어느 영상의 것인지 알 수 없는 주석 {n}개는 보이지 않습니다.",
         'series_of_several':    "이 시리즈에는 여러 환자의 영상이 있습니다. 왼쪽 목록에서 고르세요.",
         'mark_cleared':         "주석 {n}개를 지웠습니다. Ctrl+Z로 되돌립니다.",
@@ -445,7 +454,7 @@ _TRANSLATIONS = {
         'mark_no_undo':         "되돌릴 것이 없습니다.",
         'mark_not_saved':       "주석을 저장하지 못했습니다({error}). 다음에 주석을 고칠 때 다시 시도합니다.",
         'ext_failed':           "{name}에서 오류가 났습니다. 뷰어의 다른 기능은 그대로 쓸 수 있습니다.",
-        'mark_outline':         "윤곽을 끌어서 따라 그리거나, 한 점씩 클릭하고 더블클릭으로 닫습니다.  Backspace: 한 점 취소  Esc: 그만두기",
+        'mark_polygon':         "윤곽을 끌어서 따라 그리거나, 한 점씩 클릭하고 더블클릭으로 닫습니다.  Backspace: 한 점 취소  Esc: 그만두기",
         'key_on':               "대표 영상으로 표시했습니다.  Shift+K: 대표 영상만 보기",
         'key_off':              "대표 영상 표시를 지웠습니다.",
         'key_none':             "이 스터디에 대표 영상이 없습니다. 영상에서 K를 누르면 표시됩니다.",
@@ -523,7 +532,9 @@ _TRANSLATIONS = {
         'tab_close_one':        "Close this patient only",
         'tab_close_every':      "Close all patients ({n})",
         'mark_deleted':         "Annotation deleted. Ctrl+Z brings it back.",
-        'mark_left_out':        "Not put on {n} image(s) that are, or may be, of another study.",
+        'mark_left_out':        "Not put on {n} image(s): of another study, perhaps not in the same place, or it would not fit there as it is.",
+        'mark_replaced':        "Not kept: the file of this image has been replaced since it was opened. Please open the study again.",
+        'mark_unsure':          "Nothing can be drawn on this image: it cannot be told from another one with the same UID.",
         'marks_unclear':        "Other images have the same UIDs: {n} annotation(s) are not shown, as they may be of either.",
         'series_of_several':    "This series has images of several patients. Choose one in the list on the left.",
         'mark_cleared':         "Annotations deleted: {n}. Ctrl+Z brings them back.",
@@ -537,7 +548,7 @@ _TRANSLATIONS = {
         'mark_no_undo':         "There is nothing to undo.",
         'mark_not_saved':       "The annotations could not be saved ({error}). This is tried again with the next one.",
         'ext_failed':           "There was an error in {name}. The rest of the viewer works as before.",
-        'mark_outline':         "Drag along the outline, or click point by point and double-click to close it.  Backspace: one point back  Esc: cancel",
+        'mark_polygon':         "Drag along the outline, or click point by point and double-click to close it.  Backspace: one point back  Esc: cancel",
         'key_on':               "Marked as a key image.  Shift+K: key images only",
         'key_off':              "No longer a key image.",
         'key_none':             "This study has no key images. Press K on an image to mark it.",
@@ -615,7 +626,9 @@ _TRANSLATIONS = {
         'tab_close_one':        "Cerrar solo este paciente",
         'tab_close_every':      "Cerrar todos los pacientes ({n})",
         'mark_deleted':         "Anotación eliminada. Ctrl+Z la recupera.",
-        'mark_left_out':        "No se ha puesto en {n} imagen(es) que son, o pueden ser, de otro estudio.",
+        'mark_left_out':        "No se ha puesto en {n} imagen(es): son de otro estudio, quizá no del mismo lugar, o no cabe allí tal cual.",
+        'mark_replaced':        "No se ha guardado: el archivo de esta imagen se ha sustituido por otro desde que se abrió. Vuelva a abrir el estudio.",
+        'mark_unsure':          "No se puede anotar esta imagen: no se distingue de otra con el mismo UID.",
         'marks_unclear':        "Otras imágenes tienen los mismos UID: no se muestran {n} anotación(es), porque no se sabe de cuál son.",
         'series_of_several':    "Esta serie tiene imágenes de varios pacientes. Elija uno en la lista de la izquierda.",
         'mark_cleared':         "Anotaciones eliminadas: {n}. Ctrl+Z las recupera.",
@@ -629,7 +642,7 @@ _TRANSLATIONS = {
         'mark_no_undo':         "No hay nada que deshacer.",
         'mark_not_saved':       "No se pudieron guardar las anotaciones ({error}). Se intentará de nuevo con la próxima.",
         'ext_failed':           "Se produjo un error en {name}. El resto del visor funciona como antes.",
-        'mark_outline':         "Arrastre siguiendo el contorno, o haga clic punto por punto y doble clic para cerrarlo.  Retroceso: un punto atrás  Esc: cancelar",
+        'mark_polygon':         "Arrastre siguiendo el contorno, o haga clic punto por punto y doble clic para cerrarlo.  Retroceso: un punto atrás  Esc: cancelar",
         'key_on':               "Marcada como imagen clave.  Mayús+K: solo imágenes clave",
         'key_off':              "Ya no es una imagen clave.",
         'key_none':             "Este estudio no tiene imágenes clave. Pulse K en una imagen para marcarla.",
@@ -707,7 +720,9 @@ _TRANSLATIONS = {
         'tab_close_one':        "この患者だけ閉じる",
         'tab_close_every':      "すべての患者を閉じる ({n})",
         'mark_deleted':         "注釈を削除しました。Ctrl+Zで元に戻せます。",
-        'mark_left_out':        "別の検査の、または同じ検査か分からない画像{n}枚には入れませんでした。",
+        'mark_left_out':        "別の検査か、同じ位置か分からないか、形を保って入らない画像{n}枚には入れませんでした。",
+        'mark_replaced':        "開いた後にこの画像のファイルが別のものに変わったため、注釈を保存しませんでした。検査を開き直してください。",
+        'mark_unsure':          "UIDが同じ別の画像と区別できないため、この画像には注釈を保存できません。",
         'marks_unclear':        "UIDが同じ別の画像があり、どちらのものか分からない注釈{n}件は表示していません。",
         'series_of_several':    "このシリーズには複数の患者の画像があります。左の一覧から選んでください。",
         'mark_cleared':         "注釈{n}個を削除しました。Ctrl+Zで元に戻せます。",
@@ -721,7 +736,7 @@ _TRANSLATIONS = {
         'mark_no_undo':         "元に戻すものがありません。",
         'mark_not_saved':       "注釈を保存できませんでした({error})。次に注釈を変更したときに再試行します。",
         'ext_failed':           "{name}でエラーが発生しました。ビューアのほかの機能はそのまま使えます。",
-        'mark_outline':         "輪郭をドラッグしてなぞるか、1点ずつクリックしてダブルクリックで閉じます。  Backspace: 1点戻す  Esc: 中止",
+        'mark_polygon':         "輪郭をドラッグしてなぞるか、1点ずつクリックしてダブルクリックで閉じます。  Backspace: 1点戻す  Esc: 中止",
         'key_on':               "代表画像にしました。  Shift+K: 代表画像だけを表示",
         'key_off':              "代表画像の印を外しました。",
         'key_none':             "この検査に代表画像はありません。画像の上で K を押すと印が付きます。",
@@ -799,7 +814,9 @@ _TRANSLATIONS = {
         'tab_close_one':        "仅关闭此患者",
         'tab_close_every':      "关闭所有患者 ({n})",
         'mark_deleted':         "已删除标注。按 Ctrl+Z 恢复。",
-        'mark_left_out':        "有 {n} 幅图像属于或可能属于其他检查，未放入。",
+        'mark_left_out':        "有 {n} 幅图像属于其他检查、无法确定是否为同一位置，或无法按原形状放入，未放入。",
+        'mark_replaced':        "打开之后，此图像的文件已被换成别的文件，因此未保存标注。请重新打开该检查。",
+        'mark_unsure':          "无法与 UID 相同的另一幅图像区分，因此不能在此图像上保存标注。",
         'marks_unclear':        "有其他图像的 UID 相同，无法确定属于哪一幅的 {n} 个标注未显示。",
         'series_of_several':    "此序列包含多位患者的图像，请在左侧列表中选择。",
         'mark_cleared':         "已删除 {n} 个标注。按 Ctrl+Z 恢复。",
@@ -813,7 +830,7 @@ _TRANSLATIONS = {
         'mark_no_undo':         "没有可撤销的操作。",
         'mark_not_saved':       "无法保存标注（{error}）。下次修改标注时会再试。",
         'ext_failed':           "{name}发生错误。查看器的其他功能不受影响。",
-        'mark_outline':         "沿轮廓拖动描画，或逐点单击并双击闭合。  Backspace：退回一点  Esc：取消",
+        'mark_polygon':         "沿轮廓拖动描画，或逐点单击并双击闭合。  Backspace：退回一点  Esc：取消",
         'key_on':               "已标为关键图像。  Shift+K：只看关键图像",
         'key_off':              "已取消关键图像标记。",
         'key_none':             "此检查没有关键图像。在图像上按 K 即可标记。",
@@ -833,8 +850,9 @@ _TRANSLATIONS = {
 }
 
 if PYQT_OK:
-    for _lang, _strings in _LIBRARY_STRINGS.items():
-        _TRANSLATIONS.setdefault(_lang, {}).update(_strings)
+    for _strings in _LIBRARY_STRINGS, _TOOL_STRINGS, _SAVE_STRINGS:
+        for _lang in _strings:
+            _TRANSLATIONS[_lang].update(_strings[_lang])
 
 
 def _read_settings():
@@ -941,7 +959,7 @@ def build_overlay(ds, idx, total, hiding=False):
         bot_left.append(f"Frame {ds.frame+1} / {ds.frames}{rate}")
     sl = _tag(ds, 'SliceLocation', '')
     if sl:
-        bot_left.append(f"Loc {float(sl):.1f} mm")
+        bot_left.append(f"Loc {float(sl):.1f} mm" if _number(sl) is not None else f"Loc {sl}")
     st = _tag(ds, 'SliceThickness', '')
     if st:
         bot_left.append(f"Thick {st} mm")
@@ -976,38 +994,6 @@ def build_overlay(ds, idx, total, hiding=False):
 # ?????????????????????????????????????????????????????????????
 #  Cross-reference 醫뚰몴 怨꾩궛 ?ы띁
 # ?????????????????????????????????????????????????????????????
-def _has_position_tags(ds):
-    return (hasattr(ds, 'ImagePositionPatient') and
-            hasattr(ds, 'ImageOrientationPatient') and
-            hasattr(ds, 'PixelSpacing'))
-
-def _pixel_to_world(ds, row_f, col_f):
-    """?대?吏 ?쎌? (row, col) ??3D ?붾뱶 醫뚰몴 (mm)."""
-    try:
-        ipp     = np.array([float(x) for x in ds.ImagePositionPatient])
-        iop     = np.array([float(x) for x in ds.ImageOrientationPatient])
-        ps      = ds.PixelSpacing
-        row_dir = iop[:3]
-        col_dir = iop[3:]
-        return ipp + col_f * float(ps[1]) * row_dir + row_f * float(ps[0]) * col_dir
-    except Exception:
-        return None
-
-def _world_to_pixel(ds, world):
-    """3D ?붾뱶 醫뚰몴 ???대?吏 ?쎌? (row_f, col_f)."""
-    try:
-        ipp     = np.array([float(x) for x in ds.ImagePositionPatient])
-        iop     = np.array([float(x) for x in ds.ImageOrientationPatient])
-        ps      = ds.PixelSpacing
-        row_dir = iop[:3]
-        col_dir = iop[3:]
-        delta   = world - ipp
-        col_f   = np.dot(delta, row_dir) / float(ps[1])
-        row_f   = np.dot(delta, col_dir) / float(ps[0])
-        return row_f, col_f
-    except Exception:
-        return None
-
 def _find_best_slice(pairs, world):
     """?쒕━利덉뿉??world 醫뚰몴??媛??媛源뚯슫 ?щ씪?댁뒪 ?몃뜳??諛섑솚."""
     best_i, best_d = 0, float('inf')
@@ -1041,6 +1027,12 @@ def _get_bvalue(ds):
     """Return DiffusionBValue as int, or None if the slice has no b-value tag."""
     try:
         return int(round(float(ds.DiffusionBValue)))
+    except Exception:
+        pass
+    try:                                # where each maker keeps it
+        value = None if isinstance(ds, Frame) or ds.get('Modality') != 'MR' else _diffusion(ds)[0]
+        if value is not None and 0 <= value < 100000:
+            return int(round(value))
     except Exception:
         pass
     for attr in ('ImageComments', 'SequenceName'):
@@ -1091,6 +1083,7 @@ class GroupSyncManager:
         self._panels      = []       # all registered panels
         self._sync_set    = set()    # active sync subset
         self._propagating = False
+        self._origins     = {}       # panel: the point that is taken for the same height as those of the others
 
     @property
     def is_active(self):
@@ -1142,8 +1135,68 @@ class GroupSyncManager:
             self._sync_set.clear()
             self._refresh_all()
 
+    # Which heights go together.  In one study of one patient the positions say it.  In two
+    # studies (and where the patient was positioned again) they are counted from different points,
+    # and then it is what is on screen when a panel joins the group.  (Only panels that show the
+    # same plane go by their position.)
+    def _place(self, panel):
+        """Where the image of a panel is, or None: nowhere, or the positions are not what it is paged by."""
+        if not panel.series or panel._series_normal is None or is_clip(panel._get_ds()):
+            return None
+        return self._src_world(panel)
+
+    def _origin(self, panel, here):
+        group = [p for p in self._origins if p is not panel and self._same_plane(p, panel)]
+        image = panel.series[panel.idx]
+        for p in group:
+            if _in_one_space(image, p.series[p.idx]):
+                return self._origins[p]
+        for p in group:
+            there = self._place(p)
+            if there is not None:
+                return here - (there - self._origins[p])
+        return here
+
+    @staticmethod
+    def _same_plane(a, b):
+        return (a._series_normal is not None and b._series_normal is not None
+                and abs(float(np.dot(a._series_normal, b._series_normal))) > 0.9)
+
+    def _settle(self):
+        self._origins = {p: at for p, at in self._origins.items() if p in self._sync_set and p.series}
+        for p in self._panels:
+            if p in self._sync_set and p not in self._origins and (here := self._place(p)) is not None:
+                self._origins[p] = self._origin(p, here)
+
+    def changed(self, panel):
+        """Another series is in this panel."""
+        self._origins.pop(panel, None)
+        self._settle()
+
+    def shifted(self, panel):
+        """The user has moved this panel alone: from now on it goes with the others like this."""
+        here = self._place(panel)
+        for p in self._origins if here is not None and panel in self._origins else ():
+            there = self._place(p) if p is not panel and self._same_plane(p, panel) else None
+            if there is not None:
+                self._origins[panel] = here - (there - self._origins[p])
+                break
+
+    def links(self):
+        """[(number of a panel, its origin or None)] of the group, for link_again() when there are other
+        panels.  An empty one belongs to it, too: on the next page there is something in it."""
+        return [(i, self._origins.get(p)) for i, p in enumerate(self._panels) if p in self._sync_set]
+
+    def link_again(self, links):
+        links = [(i, at) for i, at in links if i < len(self._panels)]
+        if len(links) > 1:
+            self._sync_set = {self._panels[i] for i, _at in links}
+            self._origins = {self._panels[i]: at for i, at in links if at is not None}
+            self._refresh_all()
+
     def _refresh_all(self):
         """Update every panel's _sync_selected flag, badge style, and border."""
+        self._settle()
         for p in self._panels:
             in_set = p in self._sync_set
             p._sync_selected = in_set
@@ -1182,9 +1235,10 @@ class GroupSyncManager:
         """images: delta counts images (a clip is one), not slices and frames."""
         if not self.is_active or self._propagating or src not in self._sync_set:
             return
-        # The frames of a clip are all in one place: go by the number of steps.
-        world = None if is_clip(src._get_ds()) else self._src_world(src)
-        src_normal = src._series_normal
+        self._settle()
+        # (The frames of a clip are all in one place: go by the number of steps.)
+        here = self._place(src)
+        moved = here - self._origins[src] if here is not None and src in self._origins else None
         self._propagating = True
         try:
             for p in self._sync_set:
@@ -1192,17 +1246,16 @@ class GroupSyncManager:
                     continue
                 # Same orientation ??3-D projection sync (anatomically correct)
                 # Cross-plane     ??delta sync (scroll together step-for-step)
-                same_plane = (src_normal is not None
-                              and p._series_normal is not None
-                              and abs(float(np.dot(src_normal, p._series_normal))) > 0.9)
-                if same_plane and world is not None:
-                    p.sync_scroll_to_world(world)
+                if moved is not None and p in self._origins and self._same_plane(src, p):
+                    p.sync_scroll_to_world(self._origins[p] + moved)
                 elif delta:
                     p.sync_scroll_delta(delta, images)
         finally:
             self._propagating = False
 
     def broadcast_wl(self, src, wl, ww):
+        """The same window in CT and in the series itself; the same change in other images of
+        one kind.  In those of another kind the numbers mean something else."""
         if not self.is_active or self._propagating or src not in self._sync_set:
             return
         self._propagating = True
@@ -1210,7 +1263,12 @@ class GroupSyncManager:
             for p in self._sync_set:
                 if p is src or not p.series:
                     continue
-                p.sync_set_wl(wl, ww)
+                a, b = src._get_ds(), p._get_ds()
+                if str(a.get('Modality')) != str(b.get('Modality')) or None in (src.initial_ww, p.initial_ww):
+                    continue
+                p.sync_set_wl(*hv_look.carried_over(
+                    (wl, ww), (src.initial_wl, src.initial_ww), (p.initial_wl, p.initial_ww),
+                    (hv_look.is_ct(a) and hv_look.is_ct(b)) or src.series is p.series))
         finally:
             self._propagating = False
 
@@ -1507,13 +1565,37 @@ def _measure(kind, points, image, pixels):
     ds = image[1]
     if kind == 'measure':
         return hvm.length(*points, scale_between(ds, *points))
+    if kind == 'angle':
+        spacing = scale_between(ds, *points)        # (without one: what a pixel looks like is enough)
+        return hvm.angle(points, pixel_shape(ds) if None in spacing else spacing)
     rows, columns = zip(*points)
     spacing = scale_between(ds, *((r, c) for r in (min(rows), max(rows)) for c in (min(columns), max(columns))))
     found = luminance(pixels())
     if found is None:
         return None
-    unit = 'HU' if str(ds.get('Modality') or '').upper() == 'CT' else 'SI'
-    return hvm.region(kind, points, found, spacing, unit)
+    return hvm.region(kind, points, found, spacing, _unit(ds))
+
+
+def _unit(ds):
+    return 'HU' if str(ds.get('Modality') or '').upper() == 'CT' else 'SI'
+
+
+def _measured_by(ds):
+    """All of a header that _measure() goes by, but for the values of the pixels"""
+    return scales_of(ds), pixel_shape(ds), _unit(ds)
+
+
+def _show_the_same(one, other):
+    """Whether what is measured in one file, [(path, header) of each frame], holds for another.  Of long
+    clips only if they are the same to the last byte: all their frames would have to be looked at."""
+    filecmp.clear_cache()           # it goes by size and time, which another file in the same place can have
+    try:
+        if filecmp.cmp(one[0][0], other[0][0], shallow=False):
+            return True
+        return len(one) == len(other) <= 20 and all(
+            hva.same_pixels(a, b) and _measured_by(a[1]) == _measured_by(b[1]) for a, b in zip(one, other))
+    except Exception:                       # gone, or a header that makes no sense
+        return False
 
 
 def _who(image):
@@ -1523,6 +1605,20 @@ def _who(image):
                 for tag in ('PatientID', 'PatientName', 'PatientBirthDate', 'PatientIdentityRemoved')]
     except Exception:
         return str(image[0])
+
+
+def _in_one_space(a, b):
+    """Whether the positions in the headers of two (path, header) are of one study of one patient
+    (by hv_library.tell_apart) and, as far as they say, of one day and counted from the same point.
+    Not of two studies, whatever they say: the patient lay there another time."""
+    whose = getattr(a[1], 'whose', None)
+    if whose is None or whose != getattr(b[1], 'whose', None) or not whose[2]:
+        return False
+    for name in ('FrameOfReferenceUID', 'StudyDate'):
+        one, other = (str(image[1].get(name) or '').strip() for image in (a, b))
+        if one and other and one != other:
+            return False
+    return True
 
 
 class _Marks(QObject):
@@ -1535,15 +1631,21 @@ class _Marks(QObject):
     failed  = pyqtSignal(str)
     _UNDO_MAX = 100
 
-    def __init__(self, library, study_of, parent=None):
+    def __init__(self, library, study_of, parent=None, twins=lambda at: ()):
         """library: function -> Library or None; study_of: (path, header) -> study UID
+        twins: (image UID, study UID) -> the files that have them on the two sides of a comparison,
+        each as the images in it, or nothing
 
         A key names an image: its UID, the frame, and the study UID in its header."""
         super().__init__(parent)
-        self._library, self._study_of = library, study_of
+        self._library, self._study_of, self._twins = library, study_of, twins
+        self._compared = set()   # (UID, study UID) of a comparison whose files have been looked at
         self._on = {}            # (image UID, frame) -> {id: mark}
         self._ids = {}           # path of a file without a UID of its own -> _stand_in() of it
         self._shared = set()     # (UID, study UID) that different images have
+        self._differ = set()     # those of them that a comparison has found
+        self._small = {}         # path -> whether content_id sees all of the file
+        self._looked = {}        # (path, its stamp_of() when it was opened, and now) -> see is_replaced()
         self.told = ''           # what the status bar was given last about images left out
         self._unsaved = {}       # id -> mark
         self._done = []          # for undo: [[(mark before or None, mark after)]]
@@ -1551,18 +1653,20 @@ class _Marks(QObject):
     @staticmethod
     def _stand_in(path):
         """-> (what stands for its UID, what tells when another file is in its place)"""
-        there = os.stat(path)
-        return hvm.content_id(path), (there.st_size, there.st_mtime_ns)
+        there = stamp_of(path)
+        return hvm.content_id(path), there
 
     @staticmethod
     def _study_in(ds):
         return str(ds.get('StudyInstanceUID') or '').strip()
 
     def key(self, image, make=False):
-        """The key of a (path, header), or None: the file has no UID of its own.
-        make: work out something that stands for it; this reads the file."""
+        """The key of a (path, header), or None: the file has no UID of its own, or nothing tells it
+        from another.  make: work out something that stands for it; this reads the file."""
         uid, frame = hvm.image_of(image)
         study = self._study_in(image[1])
+        if (uid, study) in self._differ and not self._is_small(str(image[0])):
+            return None
         if not uid or (uid, study) in self._shared:
             path = str(image[0])
             if make and path not in self._ids:
@@ -1571,25 +1675,90 @@ class _Marks(QObject):
             uid = self._ids.get(path, (None,))[0]
         return (uid, frame, study) if uid else None
 
-    def _read_ids(self, images):
-        """key(make=True) of many: several at a time, as they may be on a slow drive."""
+    def _is_unsure(self, image):
+        """Whether nothing is shown on an image, and nothing can be drawn: a comparison has found that
+        another one with its UID is not the same, and content_id does not see all of the file, or nobody
+        knows how large it is.  That the two differ where it looks would not do: a third file that is the
+        same as one of them there may have been drawn on before, or be opened next."""
+        return ((hvm.image_of(image)[0], self._study_in(image[1])) in self._differ
+                and not self._is_small(str(image[0])))
+
+    def _is_small(self, path):
+        if path not in self._small:
+            try:
+                self._small[path] = os.path.getsize(path) <= hvm.SEEN_WHOLE
+            except OSError:
+                self._small[path] = False       # (until something is opened, see load())
+        return self._small[path]
+
+    def is_replaced(self, image, pixels=None):
+        """Whether another file is in the place of that of an open image by now: the header is that of the
+        one before, and the pixels can be those of either.  A change of stamp_of() says no more than when to
+        look: a program may have touched the file, or a server may have begun to count anew.
+        pixels: () -> those that something was measured in, if it was"""
+        path, ds = str(image[0]), getattr(image[1], 'ds', image[1])
+        opened = getattr(ds, 'stamp', None)
+        try:
+            now = stamp_of(path)
+        except OSError:                         # gone, but nothing is in its place
+            return False
+        if opened is None or opened == now:
+            return False
+        at = path, opened, now
+        try:
+            if at not in self._looked:
+                there, uid = _read_dicom_header(path), (hvm.image_of(image)[0], self._study_in(image[1]))
+                # (That a comparison has found it to be the same as the other one may not hold any more.)
+                files = () if uid in self._shared else self._twins(uid)
+                self._looked[at] = there is None or there[1] != ds or (
+                    path in self._ids and hvm.content_id(path) != self._ids[path][0]) or not all(
+                    _show_the_same(files[0], other) for other in files[1:])
+            if pixels is not None and not self._looked[at]:
+                self._looked[at] = not np.array_equal(pixels(), _read_pixel_array(*_pixel_args(image)), equal_nan=True)
+        except Exception:                       # gone in between, or a header that makes no sense
+            self._looked[at] = True
+        return self._looked[at]
+
+    def key_to_draw(self, image):
+        """key(make=True) before something is drawn on the image, or None: it could not be kept"""
+        if self.is_replaced(image):
+            return None
+        self._compare([(hvm.image_of(image)[0], self._study_in(image[1]))])
+        return self.key(image, make=True)
+
+    def why_not(self, image):
+        """What to tell the user when nothing can be drawn on an image: that, or ''"""
+        return tr('mark_replaced') if self.is_replaced(image) else tr('mark_unsure') if self._is_unsure(image) else ''
+
+    def _read_ids(self, paths):
+        """What stands for the UIDs of these files: several at a time, as they may be on a slow drive."""
         def read(path):
             with contextlib.suppress(OSError):
                 return self._stand_in(path)
-        paths = list(dict.fromkeys(str(image[0]) for image in images if self.key(image) is None))
+        paths = [path for path in dict.fromkeys(paths) if path not in self._ids]
         if paths:
             with ThreadPoolExecutor(min(8, len(paths))) as pool:
                 self._ids.update((path, found) for path, found in zip(paths, pool.map(read, paths)) if found)
+
+    def _compare(self, ats):
+        """The two sides of a comparison can have one UID on images that are not the same: what one
+        program changed of a study and another did not.  What is drawn on one is not on the other then.
+        Looked up for (UID, study UID) before the first mark on such an image is shown or made: it
+        takes as long as to open both."""
+        for at in ats:
+            files = self._twins(at) if at not in self._compared else ()
+            if not files:
+                continue
+            self._compared.add(at)
+            if at in self._shared or not all(_show_the_same(files[0], other) for other in files[1:]):
+                self._shared.add(at)
+                self._differ.add(at)
 
     def one_study(self, a, b):
         """Whether what is drawn on image a may be put in the same place of b, too: a place in one
         study says nothing in another, and a group or a series can have several patients, even
         with one study UID.  Both are of one tab: hv_library.tell_apart has seen them together."""
-        whose = getattr(a[1], 'whose', None)
-        if whose is None or whose != getattr(b[1], 'whose', None) or not whose[2]:
-            return False
-        days = [_tag(ds, 'StudyDate', '') for ds in (a[1], b[1])]
-        return not (all(days) and days[0] != days[1]) and self._study_of(a) == self._study_of(b)
+        return _in_one_space(a, b) and self._study_of(a) == self._study_of(b)
 
     def on(self, key):
         """What is on an image, the oldest first."""
@@ -1598,8 +1767,9 @@ class _Marks(QObject):
         return sorted((m for m in self._on.get(key[:2], {}).values() if hvm.belongs(m, key[2])),
                       key=lambda m: m['id'])
 
-    def load(self, *tabs):
+    def load(self, *tabs, opened=True):
         """These have been opened, the images of a tab: get what the library has on them.
+        opened: False for those that are open already.
         -> how many of its marks are not shown, as different images have the UID"""
         for images in tabs:
             self._shared |= hvm.shared_uids(
@@ -1610,35 +1780,52 @@ class _Marks(QObject):
                  not self._study_in(image[1]) and _who(image))
                 for image in dict(images).items() if image[1].get('SOPInstanceUID'))    # one frame of a file will do
         images = [image for images in tabs for image in images]
+        known = {str(image[0]) for image in images} & self._ids.keys()
+        if opened and known:                    # their pixels are read anew, so this is, too
+            for path in known:
+                del self._ids[path]
+            self._read_ids(known)
+        for path in known & self._ids.keys():
+            with contextlib.suppress(OSError):
+                if self._ids[path][1] != stamp_of(path):
+                    del self._ids[path]                 # another file by now
+        library, self._compared, self._small, self._looked = self._library(), set(), {}, {}
+        twins = {at: [str(file[0][0]) for file in files] for image in images
+                 if (files := self._twins(at := (hvm.image_of(image)[0], self._study_in(image[1]))))}
+        marked = {uid for uid, _frame in self._on}
+        if twins and library is not None:
+            with contextlib.suppress(sqlite3.Error):                # (it will say so again)
+                marked |= {m['image'] for m in library.marks_on({uid for uid, _study in twins})}
+                rest = {at: paths for at, paths in twins.items() if at[0] not in marked}
+                if rest and library.marks_by_content():     # what was drawn when they had been compared
+                    self._read_ids(path for paths in rest.values() for path in paths)
+                    ids = {path: self._ids[path][0] for paths in rest.values() for path in paths if path in self._ids}
+                    there = {m['image'] for m in library.marks_on(ids.values())}
+                    marked |= {at[0] for at, paths in rest.items() if any(ids.get(path) in there for path in paths)}
+        self._compare(at for at in twins if at[0] in marked or at in self._shared)
         shared = {}
         for image in images:
             at = hvm.image_of(image)[0], self._study_in(image[1])
             if at in self._shared:
                 shared.setdefault(at[0], set()).add(at[1])
-        for path in {str(image[0]) for image in images} & self._ids.keys():
-            try:
-                there = os.stat(path)
-                if self._ids[path][1] != (there.st_size, there.st_mtime_ns):
-                    del self._ids[path]                 # another file by now
-            except OSError:
-                pass
-        library = self._library()
         if library is None:
             return 0
         try:
             make = library.marks_by_content()
             if make:
-                self._read_ids(images)
+                self._read_ids(str(image[0]) for image in images if self.key(image) is None)
             uids = {key[0] for key in (self.key(image, make) for image in images) if key}
             marks = library.marks_on(uids)
-            unclear = library.marks_on(shared)
+            unclear = library.marks_on([*shared, *{self._ids[path][0] for image in images
+                                                   if (path := str(image[0])) in self._ids and self._is_unsure(image)}])
         except sqlite3.Error as exc:
             self.failed.emit(str(exc))
             return 0
         for m in marks:
             if m['type'] in hvm.KINDS:
                 self._on.setdefault((m['image'], m['frame']), {})[m['id']] = m
-        return sum(m['type'] in hvm.KINDS and any(hvm.belongs(m, study) for study in shared[m['image']]) for m in unclear)
+        return sum(m['type'] in hvm.KINDS and any(hvm.belongs(m, study) for study in shared.get(m['image'], ('',)))
+                   for m in unclear)
 
     def name_studies(self, images):
         """These have just been opened.  What was drawn on files without UIDs
@@ -1651,14 +1838,14 @@ class _Marks(QObject):
         """The library got some from elsewhere, or is another one now."""
         if self._library() is not None:
             self._on = {}
-            self.load(*tabs)
+            self.load(*tabs, opened=False)
             for m in self._unsaved.values():
                 self._place(m)
         self.changed.emit()
 
     def make(self, kind, image, **rest):
         """A new mark on an image, not yet put -> it, or None."""
-        key = self.key(image, make=True)
+        key = self.key_to_draw(image)
         return hvm.new(kind, self._study_of(image), *key[:2], **rest) if key else None
 
     def draw(self, kind, image, points, pixels, **rest):
@@ -1667,7 +1854,7 @@ class _Marks(QObject):
         points = hvm.rounded(points)
         if kind in hvm.MEASURED:
             rest['value'] = _measure(kind, points, image, pixels)
-            if rest['value'] is None:
+            if rest['value'] is None or self.is_replaced(image, pixels if kind in ('roi', 'polygon') else None):
                 return None
         return self.make(kind, image, points=points, **rest)
 
@@ -1730,7 +1917,7 @@ class _Marks(QObject):
     def toggle_key(self, image, window):
         """Make an image a key image, or an ordinary one again -> whether it is one now."""
         marked = [m for m in self.on(self.key(image)) if m['type'] == 'key']     # (one, but for other versions)
-        new = None if marked else self.make('key', image, window=[round(v, 2) for v in window])
+        new = None if marked else self.make('key', image, window=hvm.window_kept(window))
         self.put([hvm.deleted(m) for m in marked] or [new])
         return new is not None
 
@@ -1765,6 +1952,13 @@ class DicomPanel(QWidget):
         self._raw_pix  = None
         self._disp_pix = None
         self._disp_size = QSize()       # of the image on the panel (zoom included), in units of the panel
+        self._in_part  = False          # _disp_pix is _raw_pix: what is seen is enlarged when it is painted
+        self._shape    = None           # (rows, columns) of the image on screen
+        self.turn      = hv_look.AS_IT_IS       # which way up it is shown
+        self.inverted  = False          # black and white exchanged by the user
+        self.reference = None           # both ends of the line in which the image of the active panel crosses this one
+        self._letters  = None, None, None       # see _directions()
+        self._hover    = None           # where the mouse is over the image, see _tell_value()
         self._last_pos    = None
         self._drag_accum  = 0
         self._drag_moved  = False      # ?쒕옒洹?vs ?대┃ 援щ텇
@@ -1780,6 +1974,7 @@ class DicomPanel(QWidget):
         self.covered      = None       # (ditto) or the ids of what was drawn here since: only that is shown
         self.cross_link   = False      # cross-reference ?쒖꽦 ?щ?
         self._crosshair   = None       # (row_f, col_f) ?대?吏 醫뚰몴, None=?놁쓬
+        self._cross       = None       # what it marks: (the point in the patient, the image on which it was chosen)
         self.dwi_info            = None   # DWI position/b-value tables, or None
         self._bval_overlay       = None   # BValueOverlay child widget, or None
         self._active_bval_filter = None   # int b-value filter, or None = show all slices
@@ -1810,7 +2005,7 @@ class DicomPanel(QWidget):
         self.player    = _ClipPlayer(self)
         self._clip_bar = _ClipBar(self)
         self._bottom_text = None, None      # see bottom_text()
-        self._corners = None, None          # see _corner_text()
+        self._corners = None, None, None    # see _corner_text()
 
         self.setMinimumSize(200, 200)
         # 諛곌꼍 transparent ??letterbox ?곸뿭??ViewerGrid??寃?뺤씠 鍮꾩튂怨?
@@ -1827,12 +2022,18 @@ class DicomPanel(QWidget):
 
     def view(self):
         """What is here and how it is looked at, for look_as()."""
-        return {'series': self.series, 'wl': self.wl, 'ww': self.ww, 'zoom': self.zoom,
-                'initial_wl': self.initial_wl, 'initial_ww': self.initial_ww, 'b': self._active_bval_filter}
+        w, h = self._disp_size.width(), self._disp_size.height()
+        return {'series': self.series, 'idx': self.idx, 'keys': self.keys, 'playing': self.player.on,
+                **{name: getattr(self, name) for name in self._LOOK}, 'b': self._active_bval_filter,
+                'pan': (self._pan_offset_x, self._pan_offset_y),
+                'moved': (self._pan_offset_x / w, self._pan_offset_y / h) if w and h else (0, 0),
+                'windows': dict(self._windows), 'window_of': self._window_of}       # see _follow_window
+
+    _LOOK = 'wl', 'ww', 'zoom', 'initial_wl', 'initial_ww', 'turn', 'inverted'
 
     def look_as(self, view):
         """The same series is back: look at it as before."""
-        for name in ('wl', 'ww', 'zoom', 'initial_wl', 'initial_ww'):
+        for name in self._LOOK:
             setattr(self, name, view[name])
         if view['b'] is not None and self.dwi_info and self.dwi_info['slice_bval'][self.idx] == view['b']:
             self._active_bval_filter = view['b']
@@ -1846,7 +2047,7 @@ class DicomPanel(QWidget):
         """
         self.player.stop()
         self._drawing      = None
-        self._crosshair    = None       # it was a place in the images that were here
+        self._cross = self._crosshair = None    # it was a place in the images that were here
         self.keys, self._windows, self._window_of = keys, {}, None
         self.series        = file_header_pairs
         self._index_images()
@@ -1856,6 +2057,7 @@ class DicomPanel(QWidget):
         else:
             self.idx = self._starts[len(self._starts) // 2] if self._starts else 0
         self.zoom = 1.0
+        self.turn, self.inverted = hv_look.AS_IT_IS, False
         self._auto_wl()
         self.initial_wl = self.wl   # freeze load-time W/L for reset
         self.initial_ww = self.ww
@@ -1864,23 +2066,36 @@ class DicomPanel(QWidget):
         self._build_position_cache()
         self._setup_bvalue_overlay()
         self._render()
+        if self.sync_manager is not None:
+            self.sync_manager.changed(self)
 
-    def adopt(self, series, idx, wl, ww, zoom, initial_wl, initial_ww, keys=None, playing=False):
-        """Go on showing what another panel showed (Space: 1x1 <-> layout)."""
+    def adopt(self, view, same_size=True, as_seen=False):
+        """Go on showing what another panel showed, view() of that: another layout, or Space
+        (1x1 <-> layout).  same_size: the panel is as large as that one.  as_seen: what was moved
+        though nothing is enlarged, for a gap between the panels there, is moved here, too."""
         self.player.stop()
-        self._drawing = None
-        self.keys, self._windows, self._window_of = keys, {}, idx
-        self.series, self.idx = series, idx
-        self.wl, self.ww, self.zoom = wl, ww, zoom
-        self.initial_wl, self.initial_ww = initial_wl, initial_ww
+        self._drawing = self._cross = self._crosshair = None
+        self.keys, self._windows, self._window_of = view['keys'], dict(view['windows']), view['window_of']
+        self.series, self.idx = view['series'], view['idx']
+        for name in self._LOOK:
+            setattr(self, name, view[name])
         self._index_images()
         self._reset_pixel_cache()
         self._active_bval_filter = None
         self._build_dwi_info()
         self._build_position_cache()
         self._setup_bvalue_overlay()
+        if view['b'] is not None and self.dwi_info and self.dwi_info['slice_bval'][self.idx] == view['b']:
+            self._active_bval_filter = view['b']
         self._render()
-        if playing:
+        if same_size:
+            self._pan_offset_x, self._pan_offset_y = view['pan']
+        else:
+            across, down = view['moved'] if as_seen or view['zoom'] > 1 else (0, 0)
+            self._pan_offset_x = round(across * self._disp_size.width())
+            self._pan_offset_y = round(down * self._disp_size.height())
+        self.update()
+        if view['playing']:
             self.player.start()
 
     def _index_images(self):
@@ -1922,7 +2137,7 @@ class DicomPanel(QWidget):
         self.series        = []
         self._index_images()
         self._reset_pixel_cache()
-        self._raw_pix = self._disp_pix = None
+        self._raw_pix = self._disp_pix = self._hover = self.reference = None
         self.initial_wl          = None
         self.initial_ww          = None
         self.dwi_info            = None
@@ -1930,7 +2145,7 @@ class DicomPanel(QWidget):
         self._series_normal      = None
         self._slice_centers      = []
         self._slice_projections  = []
-        self._drawing            = None
+        self._drawing            = self._cross = self._crosshair = None
         self.keys                = None
         self._teardown_bvalue_overlay()
         self._clip_bar.place()
@@ -1953,7 +2168,8 @@ class DicomPanel(QWidget):
     def _reset_pixel_cache(self):
         """Drop cached pixels and pending prefetches (call when self.series changes), and the
         text that was made of the headers: they can be the same ones with other values."""
-        self._corners = self._bottom_text = None, None
+        self._corners = self._letters = None, None, None
+        self._bottom_text = None, None
         for fut in self._prefetch.values():
             fut.cancel()
         self._prefetch = {}
@@ -2105,8 +2321,7 @@ class DicomPanel(QWidget):
             arr = self._get_pixel(idx)
             if arr is None:
                 return
-            p5, p95 = np.percentile(arr, [5, 95])
-            window = float((p5 + p95) / 2), max(1.0, float(p95 - p5))
+            window = auto_window(arr)
         self.wl, self.ww = window
 
     def _follow_window(self):
@@ -2137,12 +2352,17 @@ class DicomPanel(QWidget):
         if self._layers is not None and self._layers.holds(self):
             self._layers.cancel(self, image_key(self.series[self.idx]) if self.series else '')
         try:
+            self._crosshair = self._cross_here()
             self._follow_window()
             arr = self._get_array()
             if arr is None:
                 self._blank()
                 return
-            arr8 = windowed(arr, *((self.wl, self.ww) if self._window_applies() else AS_STORED))
+            ds = self._get_ds()
+            arr8 = hv_look.turned(windowed(
+                arr, *((self.wl, self.ww) if self._window_applies() else AS_STORED), self._curve(),
+                is_inverse(ds) != self.inverted), self.turn)
+            self._shape = arr.shape[:2]
             self._raw_pix = QPixmap.fromImage(as_image(
                 (arr8.shape[1], arr8.shape[0], arr8.tobytes())))
             self._make_display()
@@ -2151,11 +2371,60 @@ class DicomPanel(QWidget):
             # one panel that cannot be drawn must not stop the others from loading
             traceback.print_exc()
             self._blank()
+        finally:
+            grid = self.parentWidget()
+            if hasattr(grid, 'update_lines'):
+                grid.update_lines(self)
+
+    def _curve(self):
+        """See own_curve.  A table of the file is for its values as a whole: it does not go
+        with another window that the user has chosen, here or when it was made a key image."""
+        curve = own_curve(self._get_ds())
+        if isinstance(curve, tuple) and ((self.wl, self.ww) != (self.initial_wl, self.initial_ww) or self.keys
+                                         and not hvm.same_window((self.wl, self.ww), header_window(self._get_ds()))):
+            return None
+        return curve
+
+    def window_to_mark(self):
+        """What a key image is to be seen with: of one that is shown by its own table, that of the file."""
+        return header_window(self._get_ds()) if isinstance(self._curve(), tuple) else (self.wl, self.ww)
+
+    def turn_to(self, turn):
+        """Show the images another way up."""
+        if not self.series or turn == self.turn:
+            return
+        middle = None
+        if self._disp_pix is not None and self.zoom > 1:        # what is in the middle stays there
+            middle = hv_look.to_image(0.5 - self._pan_offset_y / self._disp_size.height(),
+                                      0.5 - self._pan_offset_x / self._disp_size.width(), (1, 1), self.turn)
+        self.turn = turn
+        self._render()
+        if middle is not None and self._disp_pix is not None:
+            down, across = hv_look.to_screen(*middle, (1, 1), turn)
+            self._pan_offset_x = round((0.5 - across) * self._disp_size.width())
+            self._pan_offset_y = round((0.5 - down) * self._disp_size.height())
+            self._tell_value()
+            self.update()
+
+    def invert(self):
+        if self.series:
+            self.inverted = not self.inverted
+            self._render()
+
+    def set_window(self, level, width):
+        """The user has chosen it; the panels that go with this one follow."""
+        if not self.series:
+            return
+        self.wl, self.ww = level, max(hv_look.narrowest(self.initial_ww or 1.0), width)
+        self._render()
+        if self.sync_manager:
+            self.sync_manager.broadcast_wl(self, self.wl, self.ww)
 
     def _blank(self):
         """Nothing to show, or nothing that can be shown: paintEvent says which."""
         self._raw_pix = self._disp_pix = None
         self._place_overlays()
+        self._tell_value()
         self.update()
 
     def event(self, event):
@@ -2197,7 +2466,7 @@ class DicomPanel(QWidget):
                              (self.height() - h) // 2 + self._paint_offset_y + self._pan_offset_y, w, h))
         return image.intersected(pixels(box)) if image.intersects(pixels(box)) else pixels(box)
 
-    _DRAWN_MAX = 4096 * 4096        # pixels; an image that is enlarged a lot gets by with fewer than the screen has
+    _DRAWN_MAX = 4096 * 4096        # pixels of the pixmap
 
     @staticmethod
     def _in_pixels(p, rect):
@@ -2218,6 +2487,12 @@ class DicomPanel(QWidget):
         iw, ih = self._raw_pix.width(), self._raw_pix.height()
         if iw < 1 or ih < 1:
             return
+        stored = iw * ih
+        tall, wide = pixel_shape(self._get_ds())
+        if (tall, wide) != (1, 1):                  # pixels that are not square
+            if self.turn[0] % 2:
+                tall, wide = wide, tall
+            iw, ih = max(1, round(iw * wide)), max(1, round(ih * tall))
         base_scale = min(pw / iw, ph / ih)          # fit-to-panel
         final_w = max(1, int(iw * base_scale * self.zoom))
         final_h = max(1, int(ih * base_scale * self.zoom))
@@ -2227,28 +2502,20 @@ class DicomPanel(QWidget):
         # lines of a radiograph are lost.
         size = QSize(iw, ih).scaled(final_w, final_h, Qt.AspectRatioMode.KeepAspectRatio)
         W, H = max(1, size.width()), max(1, size.height())
-        ratio = max(1.0, min(self.devicePixelRatioF(), math.sqrt(self._DRAWN_MAX / (W * H))))
-        result = self._raw_pix.scaled(
-            max(1, round(W * ratio)), max(1, round(H * ratio)),
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation
-        )
-        result.setDevicePixelRatio(ratio)
-
-        # Cross-reference: drawn on the pixmap, so that it stays with the image
-        if self._crosshair is not None:
-            painter = QPainter(result)
-            row_f, col_f = self._crosshair
-            ch_x = int(col_f * W / iw)
-            ch_y = int(row_f * H / ih)
-            pen = QPen(QColor(0, 255, 255), 1)
-            pen.setStyle(Qt.PenStyle.DashLine)
-            painter.setPen(pen)
-            painter.drawLine(0, ch_y, W, ch_y)
-            painter.drawLine(ch_x, 0, ch_x, H)
-            painter.setPen(QPen(QColor(0, 255, 255), 2))
-            painter.drawEllipse(ch_x - 6, ch_y - 6, 12, 12)
-            painter.end()
+        ratio = self.devicePixelRatioF()
+        # Enlarged far beyond the panel, the whole of it would take gigabytes of which
+        # hardly anything is seen.  Then paintEvent enlarges the part that is.
+        self._in_part = W * H > 2 * pw * ph and W * H * ratio * ratio >= stored
+        if self._in_part:
+            result = self._raw_pix
+        else:
+            ratio = max(1.0, min(ratio, math.sqrt(self._DRAWN_MAX / (W * H))))
+            result = self._raw_pix.scaled(
+                max(1, round(W * ratio)), max(1, round(H * ratio)),
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation
+            )
+            result.setDevicePixelRatio(ratio)
 
         old, self._disp_size = self._disp_size if self._disp_pix is not None else None, QSize(W, H)
         self._disp_pix = result
@@ -2259,6 +2526,7 @@ class DicomPanel(QWidget):
         if old != self._disp_size and hasattr(par, '_relayout_panels'):
             par._relayout_panels()
         self._place_overlays()
+        self._tell_value()
 
     def set_active(self, v):
         self._active = v
@@ -2316,18 +2584,23 @@ class DicomPanel(QWidget):
                  + self._paint_offset_y + self._pan_offset_y)
             # Smooth only where the pixmap has fewer pixels than the screen: one to one it
             # would blur.
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform,
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self._in_part or
                             self._disp_pix.devicePixelRatio() != p.device().devicePixelRatioF())
-            p.drawPixmap(self._in_pixels(p, QRect(QPoint(x, y), self._disp_size)).topLeft(), self._disp_pix)
+            place = self._in_pixels(p, QRect(QPoint(x, y), self._disp_size))
+            if self._in_part:
+                self._draw_part(p, place, seen)
+            else:
+                p.drawPixmap(place.topLeft(), self._disp_pix)
             if self._layers is not None and self._shows_all():
                 self._layers.paint(self, p)
+            self._paint_lines(p)
 
             # ?? clip ?댁젣 ??letterbox ?곸뿭 ?꾩뿉 ?띿뒪???뚮몢由??ㅻ쾭?덉씠 ??
             # zoom怨?臾닿??섍쾶 ??긽 letterbox ??媛?μ옄由ъ뿉 ?쒖떆?섎룄濡?paintEvent?먯꽌 洹몃┝
             p.setClipRect(seen)   # 湲???뚮몢由щ룄 letterbox ?곸뿭留?
             self._paint_overlay(p, cx, cy, base_w, base_h)
             p.setClipping(False)
-        else:
+        elif self.series or not self._clip_bar.is_captured():       # (a picture is not told what to do)
             p.setPen(QColor(65, 65, 65))
             _ph   = min(self.width(), self.height())
             _fpx  = max(10, min(28, round(_ph * 0.028)))
@@ -2350,6 +2623,43 @@ class DicomPanel(QWidget):
             p.setPen(QPen(QColor(79, 191, 115), 4))
             p.drawRect(box.adjusted(2, 2, -2, -2))
 
+    def _draw_part(self, p, place, seen):
+        """Enlarge what is seen of the image.  place: where the whole of it would be"""
+        pix = self._raw_pix
+        kx, ky = place.width() / pix.width(), place.height() / pix.height()
+        # whole pixels of the image, and one more at each side, which the smoothing takes in
+        x0 = max(0, math.floor((seen.left() - place.left()) / kx) - 1)
+        y0 = max(0, math.floor((seen.top() - place.top()) / ky) - 1)
+        x1 = min(pix.width(), math.ceil((seen.right() - place.left()) / kx) + 1)
+        y1 = min(pix.height(), math.ceil((seen.bottom() - place.top()) / ky) + 1)
+        if x1 > x0 and y1 > y0:
+            p.drawPixmap(QRectF(place.left() + x0 * kx, place.top() + y0 * ky, (x1 - x0) * kx, (y1 - y0) * ky),
+                         pix, QRectF(x0, y0, x1 - x0, y1 - y0))
+
+    def _paint_lines(self, p):
+        """The cross-reference, and where the image of the active panel crosses this one."""
+        if self.reference is not None:
+            ends = [self._image_to_screen(*at) for at in self.reference]
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            for pen in (QPen(QColor(0, 0, 0, 150), 3), QPen(QColor(255, 176, 32), 1.4)):
+                p.setPen(pen)
+                p.drawLine(QPointF(*ends[0]), QPointF(*ends[1]))
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        if self._crosshair is not None:
+            x, y = (int(v) for v in self._image_to_screen(*self._crosshair))
+            (x0, y0), (x1, y1) = (self._image_to_screen(*at) for at in ((0, 0), self._shape))
+            p.setPen(QPen(QColor(0, 255, 255), 1, Qt.PenStyle.DashLine))
+            p.drawLine(int(min(x0, x1)), y, int(max(x0, x1)), y)
+            p.drawLine(x, int(min(y0, y1)), x, int(max(y0, y1)))
+            p.setPen(QPen(QColor(0, 255, 255), 2))
+            p.drawEllipse(x - 6, y - 6, 12, 12)
+
+    def _directions(self, ds):
+        key = id(ds), self.turn
+        if self._letters[0] != key:
+            self._letters = key, hv_look.directions(ds, self.turn), ds      # (as in _corner_text)
+        return self._letters[1]
+
     @staticmethod
     def _overlay_font(width):
         """-> (font, line height) for the text on an image of this width."""
@@ -2367,8 +2677,25 @@ class DicomPanel(QWidget):
         return self._corners[1]
 
     def _window_text(self):
-        zoom = f"{self.zoom:.1f}x"
-        return f"WL {self.wl:.0f}  WW {self.ww:.0f}   {zoom}" if self._window_applies() else zoom
+        """(It also says that the image is not shown as it is in the file: not every file has
+        the letters that would tell.)"""
+        text = '   '.join(x for x in (f"{self.zoom:.1f}x", hv_look.turn_text(self.turn),
+                                      'inverted' if self.inverted else '') if x)
+        if not self._window_applies():
+            return text
+        level, width = hv_look.text_of(self.wl, self.ww)
+        return f"WL {level}  WW {width}   {text}"
+
+    def _window_lines(self, measure, width):
+        """That text in as many lines as it needs on an image of this width."""
+        lines = []
+        for part in self._window_text().split('   '):
+            longer = f"{lines[-1]}   {part}" if lines else part
+            if lines and measure(longer) <= width - 10:
+                lines[-1] = longer
+            else:
+                lines.append(part)
+        return lines
 
     def bottom_text(self, width):
         """(width on the left, width on the right, height) of the text in the
@@ -2379,9 +2706,10 @@ class DicomPanel(QWidget):
             _tl, _tr, left, right = build_overlay(last, *self._virtual_idx_total(), self.hiding)
             font, line = self._overlay_font(width)
             measure = QFontMetrics(font).horizontalAdvance
-            self._bottom_text = key, (5 + max(map(measure, left + [key[2]])),
+            window = self._window_lines(measure, width)
+            self._bottom_text = key, (5 + max(map(measure, left + window)),
                                       5 + max(map(measure, right)) if right else 0,
-                                      line * (1 + max(len(left), len(right))))
+                                      line * (len(window) + max(len(left), len(right))))
         return self._bottom_text[1]
 
     def _paint_overlay(self, painter, cx, cy, cw, ch):
@@ -2413,9 +2741,26 @@ class DicomPanel(QWidget):
                 painter.setPen(QColor(255, 255, 0))
                 painter.drawText(ax, ay, text)
 
+        # Which way the patient lies.  (The key badge is at the top, the bar of a clip at the bottom.)
+        letters = self._directions(self._get_ds()) if self.show_tags and self.series else None
+        window = self._window_lines(painter.fontMetrics().horizontalAdvance, cw) if self.show_tags else []
+        if letters:
+            left, above, right, below = letters
+            wide = painter.fontMetrics().horizontalAdvance
+            draw_text(M, ch // 2 + LH // 3, left)
+            draw_text(cw - M - wide(right), ch // 2 + LH // 3, right)
+            if cw >= 300:
+                badge = self._shows_all() and not self._clip_bar.is_captured() and self.key_mark() is not None
+                draw_text((cw - wide(above)) // 2, M + LH * (3 if badge else 1), above)
+                if not is_clip(self._get_ds()):
+                    # Above the text beside it, if that is too long
+                    up = len(window) if M + max(map(wide, window)) > (cw - wide(below)) // 2 - M else 0
+                    draw_text((cw - wide(below)) // 2, ch - 6 - LH * up, below)
+
         # WL / WW / Zoom (T ?좉? ???
         if self.show_tags:
-            draw_text(M, ch - 6, self._window_text())
+            for i, line in enumerate(reversed(window)):
+                draw_text(M, ch - 6 - LH * i, line)
 
         # DICOM ?쒓렇 4-corner ?ㅻ쾭?덉씠
         if self.show_tags and self.series:
@@ -2429,7 +2774,7 @@ class DicomPanel(QWidget):
                 for i, line in enumerate(tr):
                     draw_text(M, M + LH * i + LH, line, right=True)
                 # ?섎떒 醫?(WL 以??꾨줈)
-                base = ch - 6 - LH
+                base = ch - 6 - LH * len(window)
                 for i, line in enumerate(reversed(bl)):
                     draw_text(M, base - LH * i, line)
                 # ?섎떒 ??
@@ -2442,7 +2787,7 @@ class DicomPanel(QWidget):
             painter.drawRect(cx + 1, cy + 1, cw - 2, ch - 2)
 
         # Ctrl-?좏깮??sync ?⑤꼸 ???⑷툑??2px ?뚮몢由?
-        if getattr(self, '_sync_selected', False):
+        if self._sync_selected and not self._clip_bar.is_captured():
             painter.setPen(QPen(QColor(255, 215, 0), 2))
             painter.drawRect(cx + 2, cy + 2, cw - 4, ch - 4)
 
@@ -2462,13 +2807,14 @@ class DicomPanel(QWidget):
             return None
         ox = (self.width() - dw) // 2 + self._paint_offset_x + self._pan_offset_x
         oy = (self.height() - dh) // 2 + self._paint_offset_y + self._pan_offset_y
-        return (ox + col_f * dw / iw, oy + row_f * dh / ih)
+        down, across = hv_look.to_screen(row_f, col_f, self._shape, self.turn)
+        return (ox + across * dw / iw, oy + down * dh / ih)
 
     # ── Annotations ───────────────────────────────────────────
     # They belong to the image, not to the panel: _Marks has them, and every
     # panel that shows the image draws them.  What is being drawn or dragged is
     # in self._drawing until the button is let go:
-    #   what     'new' (measure, arrow, roi), 'outline' (polygon), 'move', 'box'
+    #   what     'new' (measure, arrow, roi), 'outline' (polygon, angle), 'move', 'box'
     #   mark     as it looks now; for 'move' and 'box' a copy of the one in _Marks
     #   key      of its image (_Marks.key)
     @property
@@ -2520,7 +2866,7 @@ class DicomPanel(QWidget):
         DWI and on the images of this study in a synchronised group: one for each
         image, though several panels may show it.  Says how many images were left out."""
         kind, points = mark['type'], mark['points']
-        out, left = [mark], set()
+        out, left, plane = [mark], set(), hv_look.plane_of(self._get_ds())
         di = self.dwi_info
         here = di['slice_pidx'][self.idx] if di is not None and self.idx < len(di['slice_pidx']) else None
         if here is not None:
@@ -2528,30 +2874,43 @@ class DicomPanel(QWidget):
                 i = di['table'].get((here, bval))
                 if i is None or bval == di['slice_bval'][self.idx]:
                     continue
-                if self._store.one_study(self.series[self.idx], self.series[i]):
-                    out.append(self._new_mark(kind, points, i))
-                else:
+                # (That they are in one row of the table says less: it goes by one number.)
+                there, at = hv_look.plane_of(self.series[i][1]), None
+                if plane is not None and there is not None:
+                    if self._is_at(i, there, plane, points, kind == 'roi'):
+                        at = hv_look.same_figure(points, plane, there, kind == 'roi')
+                elif plane is there is None and all(
+                        self._get_ds().get(name) == self.series[i][1].get(name) for name in (
+                            'Rows', 'Columns', 'ImagePositionPatient', 'ImageOrientationPatient', 'PixelSpacing')):
+                    at = points
+                copy = (self._new_mark(kind, at, i)
+                        if at is not None and self._store.one_study(self.series[self.idx], self.series[i]) else None)
+                if copy is None:
                     left.add(image_key(self.series[i]))
-        sm, ds = self.sync_manager, self._get_ds()
-        if sm is not None and sm.is_active and self._sync_selected and _has_position_tags(ds):
-            # (An annotation counts from the corner of a pixel, DICOM from its centre.)
-            world = [_pixel_to_world(ds, r - 0.5, c - 0.5) for r, c in points]
-            for panel in list(sm._sync_set) if None not in [w if w is None else 1 for w in world] else ():
+                out.append(copy)
+        sm = self.sync_manager
+        if sm is not None and sm.is_active and self._sync_selected and plane is not None:
+            middle = plane.at(*((min(way) + max(way)) / 2 for way in zip(*points)))
+            for panel in list(sm._sync_set):
                 if panel is self or not panel.series:
                     continue
                 # On a DWI the image of the b-value that is on screen.
-                i = panel._nearest_slice(world[0])
-                there = panel.series[i][1]
-                if not _has_position_tags(there):
+                near = panel._nearest_slice(middle, self.series[self.idx])
+                if near is None or not self._store.one_study(self.series[self.idx], panel.series[near]):
+                    left.add(image_key(panel.series[panel.idx if near is None else near]))
                     continue
-                to = [_world_to_pixel(there, w) for w in world]
-                if any(at is None for at in to):
-                    continue
-                if not self._store.one_study(self.series[self.idx], panel.series[i]):
+                i, there = panel._where(middle, self.series[self.idx])
+                if i is None or not hv_look.are_parallel(plane, there):
+                    continue                    # the place is not in that series, or is a line there
+                at = (hv_look.same_figure(points, plane, there, kind == 'roi')
+                      if panel._is_at(i, there, plane, points, kind == 'roi') else None)
+                if at is None:                  # part of it is on another one, cut off, or has another shape
                     left.add(image_key(panel.series[i]))
                     continue
                 panel.show_frame(i)
-                out.append(panel._new_mark(kind, [(r + 0.5, c + 0.5) for r, c in to]))
+                out.append(panel._new_mark(kind, at))
+                if out[-1] is None:             # nothing is in it, or the image cannot be read
+                    left.add(image_key(panel.series[i]))
         first = {}
         for m in out:
             if m is not None:
@@ -2606,7 +2965,7 @@ class DicomPanel(QWidget):
         if not at or not lines:
             return None, lines, None
         xs, ys = zip(*at)
-        anchor = {'measure': (sum(xs) / 2, sum(ys) / 2), 'text': at[0]}.get(
+        anchor = {'measure': (sum(xs) / 2, sum(ys) / 2), 'text': at[0], 'angle': at[len(at) // 2]}.get(
             mark['type'], (max(xs), min(ys)))
         return anchor, lines, self._annotation_label_rect(*anchor, lines, mark.get('label'))
 
@@ -2625,6 +2984,8 @@ class DicomPanel(QWidget):
         elif kind == 'roi':
             (x1, y1), (x2, y2) = at
             painter.drawEllipse(int(min(x1, x2)), int(min(y1, y2)), int(abs(x2 - x1)), int(abs(y2 - y1)))
+        elif kind == 'angle':
+            painter.drawPolyline(QPolygonF([QPointF(x, y) for x, y in at]))
         elif kind == 'polygon':
             shape = QPolygonF([QPointF(x, y) for x, y in at])
             if unfinished:
@@ -2655,6 +3016,8 @@ class DicomPanel(QWidget):
         mark = drawing['mark']
         if drawing['what'] == 'outline':
             mark = {**mark, 'points': [*mark['points'], drawing['at']]}
+            if mark['type'] == 'angle' and len(mark['points']) == 3:
+                mark['value'] = self._measured('angle', mark['points'])
         elif mark['type'] == 'measure':
             mark = {**mark, 'value': self._measured('measure', mark['points'])}
         self._paint_annotation(painter, mark, unfinished=True)
@@ -2705,6 +3068,9 @@ class DicomPanel(QWidget):
                 continue
             if mark['type'] in ('measure', 'arrow'):
                 if self._distance_to_segment(px, py, *at[0], *at[1]) <= 7:
+                    return mark
+            elif mark['type'] == 'angle':
+                if any(self._distance_to_segment(px, py, *a, *b) <= 7 for a, b in zip(at, at[1:])):
                     return mark
             elif mark['type'] == 'roi':
                 (x1, y1), (x2, y2) = at
@@ -2785,21 +3151,21 @@ class DicomPanel(QWidget):
                 return True
             if tool == 'none' or not self.series or self._store is None:
                 return False
-            key = self._store.key(self.series[self.idx], make=True)
+            key = self._store.key_to_draw(self.series[self.idx])
             if key is None:
-                return False
+                return self._say_why_not()
             if not self.show_annotations:           # hidden (T) in this tab, or since the tool was chosen
                 self.parentWidget().show_drawn()
             if tool == 'text':
                 text, ok = QInputDialog.getText(self, tr('mark_text_title'), tr('mark_text_label'))
                 if ok and text.strip():
-                    self._store.put([self._new_mark('text', [(row, col)], text=text.strip())])
+                    self._keep(self._new_mark('text', [(row, col)], text=text.strip()))
                 return True
-            if tool == 'polygon':
+            if tool in ('polygon', 'angle'):
                 for panel in getattr(self.parentWidget(), 'panels', ()):
                     panel.stop_drawing()            # one that was left unfinished
                 self._drawing = {'what': 'outline', 'key': key, 'at': (row, col), 'pressed': True,
-                                 'traced': 0, 'mark': {'type': 'polygon', 'points': [(row, col)]}}
+                                 'traced': 0, 'mark': {'type': tool, 'points': [(row, col)]}}
             else:
                 self._drawing = {'what': 'new', 'key': key,
                                  'mark': {'type': tool, 'points': [(row, col), (row, col)]}}
@@ -2830,9 +3196,8 @@ class DicomPanel(QWidget):
                 mark['points'][1] = (row, col)
             else:
                 drawing['at'] = (row, col)
-                (x0, y0) = self._image_to_screen(*mark['points'][-1])
-                far, last = math.hypot(pos.x() - x0, pos.y() - y0), mark['points'][-1]
-                if drawing['pressed'] and far >= (2 if drawing['traced'] else 5) and math.hypot(
+                far, last = self._from_last_corner(pos), mark['points'][-1]
+                if mark['type'] == 'polygon' and drawing['pressed'] and far >= (2 if drawing['traced'] else 5) and math.hypot(
                         row - last[0], col - last[1]) >= 0.3:
                     mark['points'].append((row, col))
                     drawing['traced'] += 1
@@ -2851,6 +3216,13 @@ class DicomPanel(QWidget):
             if drawing['what'] == 'outline':
                 self._annotation_move(pos)
                 drawing['pressed'] = False
+                points = drawing['mark']['points']
+                if drawing['mark']['type'] == 'angle':      # each line is dragged, or both its ends clicked
+                    if self._from_last_corner(pos) >= 5:
+                        points.append(drawing['at'])
+                    if len(points) == 3:
+                        self.finish_outline()
+                    return True
                 # Traced from the start: letting go closes it.  Else more points follow.
                 if drawing['traced'] > 2 and drawing['traced'] + 1 == len(drawing['mark']['points']):
                     self.finish_outline()
@@ -2866,7 +3238,10 @@ class DicomPanel(QWidget):
                     mark['points'] = hvm.rounded(mark['points'])
                     if mark['type'] in hvm.MEASURED:
                         mark['value'] = self._measured(mark['type'], mark['points'])
-                    if mark.get('value', True) is not None:     # else it is off the image: back again
+                    if self._store.is_replaced(self.series[self.idx], (lambda: self._get_pixel(self.idx))
+                                               if mark['type'] in ('roi', 'polygon') else None):
+                        self._say_why_not()
+                    elif mark.get('value', True) is not None:   # else it is off the image: back again
                         changed = mark
             else:
                 a, b = mark['points']
@@ -2883,17 +3258,34 @@ class DicomPanel(QWidget):
             self._annotation_error(exc)
             return True
 
+    def _say_why_not(self):
+        """Nothing can be drawn on the image on screen -> whether there is a reason to give."""
+        why = self._store.why_not(self.series[self.idx])
+        if why:
+            self.window().statusBar().showMessage(why, 10000)
+        return bool(why)
+
     def _keep(self, mark):
         """Something has been drawn: keep it, a region also where it has copies."""
-        if mark is not None:
+        if mark is None:
+            self._say_why_not()
+        else:
             bar = self.window().statusBar()
             if bar.currentMessage() == self._store.told:
                 bar.clearMessage()              # that was about the one before
             self._store.put(self._with_copies(mark) if mark['type'] in ('roi', 'polygon') else [mark])
 
     # an outline, traced or point by point
+    def _from_last_corner(self, pos):
+        x, y = self._image_to_screen(*self._drawing['mark']['points'][-1])
+        return math.hypot(pos.x() - x, pos.y() - y)
+
     def _add_corner(self, pos, at):
         points = self._drawing['mark']['points']
+        if self._drawing['mark']['type'] == 'angle':        # (when the button is let go)
+            self._drawing.update(at=at, pressed=True)
+            self.update()
+            return
         first = self._image_to_screen(*points[0])
         if len(points) > 2 and math.hypot(pos.x() - first[0], pos.y() - first[1]) <= 8:
             self.finish_outline()
@@ -2906,10 +3298,10 @@ class DicomPanel(QWidget):
         return self._drawing is not None and self._drawing['what'] == 'outline'
 
     def finish_outline(self):
-        points, self._drawing = self._drawing['mark']['points'], None
+        kind, points, self._drawing = self._drawing['mark']['type'], self._drawing['mark']['points'], None
         points = [p for i, p in enumerate(points) if i == 0 or p != points[i - 1]]
         if len(points) > 2:
-            self._keep(self._new_mark('polygon', points))
+            self._keep(self._new_mark(kind, points))
         self.update()
 
     def undo_corner(self):
@@ -3132,23 +3524,20 @@ class DicomPanel(QWidget):
 
     def _emit_cross_click(self, pos):
         """?대┃ ?꾩튂瑜?3D ?붾뱶 醫뚰몴濡?蹂?섑빐 cross_clicked ?쒓렇??諛쒖떊."""
-        ds = self._get_ds()
-        if ds is None or not _has_position_tags(ds):
-            return
         row_f, col_f = self._screen_to_image(pos.x(), pos.y())
-        if row_f is None:
+        plane = hv_look.plane_of(self._get_ds()) if row_f is not None else None
+        if plane is None:
             return
-        world = _pixel_to_world(ds, row_f, col_f)
-        if world is None:
-            return
-        self._crosshair = (row_f, col_f)
-        self._make_display()
-        self.cross_clicked.emit(self, world)
+        self.mark_place(plane.at(row_f, col_f))
+        self.cross_clicked.emit(self, plane.at(row_f, col_f))
 
     def _screen_to_image(self, sx, sy):
         """?붾㈃ ?쎌?(sx,sy) ???대?吏 ?쎌?(row_f, col_f). 踰붿쐞 諛뽰씠硫?None,None.
         zoom + paint_offset(媛? + pan_offset 紐⑤몢 諛섏쁺."""
         if self._raw_pix is None or self._disp_pix is None:
+            return None, None
+        seen = self.letterbox()         # of an enlarged image, the rest of it is not on the screen
+        if seen is None or not (0 <= sx - seen.x() < seen.width() and 0 <= sy - seen.y() < seen.height()):
             return None, None
         iw = self._raw_pix.width()
         ih = self._raw_pix.height()
@@ -3161,24 +3550,68 @@ class DicomPanel(QWidget):
         ly = sy - oy
         if lx < 0 or ly < 0 or lx >= dw or ly >= dh:
             return None, None
-        return ly * ih / dh, lx * iw / dw   # row_f, col_f
+        return hv_look.to_image(ly * ih / dh, lx * iw / dw, self._shape, self.turn)   # row_f, col_f
 
     def set_crosshair_from_world(self, world):
         """?몃??먯꽌 world 醫뚰몴瑜?諛쏆븘 援먯감???ㅼ젙 + 媛??媛源뚯슫 ?щ씪?댁뒪濡??대룞.
         Cross-link???щ씪?댁뒪 ?꾩튂留??숆린????W/L? ?덈? 蹂寃쏀븯吏 ?딅뒗??
         DWI ?쒕━利덈뒗 ?꾩옱 b-value瑜??좎???梨??대??숈쟻 ?꾩튂留??대룞."""
-        if not self.series:
-            return
-        best_i = self._nearest_slice(world)
-        self.idx = best_i
-        ds = self.series[best_i][1]
-        self._crosshair = _world_to_pixel(ds, world) if _has_position_tags(ds) else None
+        return self._point_at(world, None)
+
+    def _point_at(self, world, source):
+        """Go to the image on which a point in the patient is, and mark it there -> whether
+        there is one.  source: the image on which it was chosen, see _where()."""
+        i, plane = self._where(world, source)
+        row, column, _far = plane.find(world) if i is not None else (-1, -1, 0)
+        if i is None or not plane.holds(row, column):
+            self.clear_crosshair()
+            return False
+        self._cross, self.idx = (world, source or self.series[i]), i
         self._render()
+        return True
+
+    def mark_place(self, world):
+        """The crosshair at a point in the patient, chosen on the image on screen."""
+        self._cross = world, self.series[self.idx]
+        self._crosshair = self._cross_here()
+        self.update()
+
+    def _cross_here(self):
+        """Where the crosshair is on the image on screen -> (row, column), or None: the point is not on
+        it, or it is not known to be.  As _where(): the images of a panel can be of several patients."""
+        if self._cross is None or not self.series:
+            return None
+        (world, source), image = self._cross, self.series[self.idx]
+        plane = hv_look.plane_of(image[1])
+        if plane is None or not (image is source or _in_one_space(source, image)):
+            return None
+        row, column, far = plane.find(world)
+        return (row, column) if abs(far) <= self._reach(self.idx) and plane.holds(row, column) else None
+
+    def _where(self, world, source=None):
+        """-> (index, Plane) of the image on which a point in the patient is, or (None, None).
+        source: the image on which it was chosen: in another patient (among key images there can be
+        several), or where the positions are counted from somewhere else, the same numbers are
+        another place."""
+        i = self._nearest_slice(world, source) if self.series else None
+        plane = hv_look.plane_of(self.series[i][1]) if i is not None else None
+        if plane is None or abs(plane.find(world)[2]) > self._reach(i):
+            return None, None
+        return i, plane
+
+    def _is_at(self, i, there, plane, points, boxed):
+        """Whether the image i, there, has all of a region of another plane in it, and is parallel to it."""
+        return (hv_look.are_parallel(plane, there)
+                and hv_look.farthest(points, plane, there, boxed) <= self._reach(i))
+
+    def _reach(self, i):
+        return hv_look.reach(self._slice_projections, _number(self.series[i][1].get('SliceThickness')))
 
     def clear_crosshair(self):
-        self._crosshair = None
-        if self._raw_pix:
-            self._make_display()
+        self._cross = None
+        if self._crosshair is not None:
+            self._crosshair = None
+            self.update()
 
     # ?? DWI b-value support ??????????????????????????????????
 
@@ -3281,36 +3714,22 @@ class DicomPanel(QWidget):
             self._slice_centers.append(center)
             self._slice_projections.append(projection)
 
-    def _nearest_slice(self, world):
-        """Index of the image closest to a point; of a clip, the frame that is on screen."""
-        i = (self._find_dwi_slice(world) if self.dwi_info is not None
-             else _find_best_slice(self.series, world))
-        return self._stay_in_clip(i)
+    def _nearest_slice(self, world, source=None):
+        """Index of the image closest to a point: of a DWI one with the b-value that is on screen, of a
+        clip the frame that is.  source: only of those that are in one space with this (path, header);
+        None if there are none."""
+        pool = range(len(self.series))
+        if self.dwi_info is not None:
+            # (The b-value may not have been measured at every place.  One of another is not shown instead.)
+            bvals, chosen = self.dwi_info['slice_bval'], self._active_bval_filter
+            pool = [i for i in pool if bvals[i] == (bvals[self.idx] if chosen is None else chosen)]
+        if source is not None:
+            pool = [i for i in pool if _in_one_space(source, self.series[i])]
+        return self._stay_in_clip(pool[_find_best_slice([self.series[i] for i in pool], world)]) if pool else None
 
     def _stay_in_clip(self, i):
         same = is_clip(self.series[i][1]) and self._image_no(i) == self._image_no()
         return self.idx if same else i
-
-    def _find_dwi_slice(self, world):
-        """For DWI: find anatomically closest slice while preserving the current b-value.
-        Prevents interleaved DWI (b0/b1000 at identical positions) from jumping b-values."""
-        best_i = _find_best_slice(self.series, world)
-        di = self.dwi_info
-        if di is None:
-            return best_i
-        pidx = (di['slice_pidx'][best_i]
-                if best_i < len(di['slice_pidx']) else None)
-        if pidx is None:
-            return best_i
-        # Use active filter b-value; fall back to the b-value of the current slice
-        target_bval = self._active_bval_filter
-        if target_bval is None:
-            target_bval = (di['slice_bval'][self.idx]
-                           if self.idx < len(di['slice_bval']) else None)
-        if target_bval is None:
-            return best_i
-        same = di['table'].get((pidx, target_bval))
-        return same if same is not None else best_i
 
     def _setup_bvalue_overlay(self):
         """Create BValueOverlay when series is multi-b-value DWI; teardown otherwise."""
@@ -3355,7 +3774,9 @@ class DicomPanel(QWidget):
         cy = (self.height() - base_h) // 2 + self._paint_offset_y
         MARGIN = 8
         ov.adjustSize()
-        oy = cy + base_h - ov.height() - MARGIN
+        font, line = self._overlay_font(base_w)         # above the W/L, which can take several lines
+        above = line * (len(self._window_lines(QFontMetrics(font).horizontalAdvance, base_w)) - 1)
+        oy = cy + base_h - ov.height() - MARGIN - above
         ov.move(cx + MARGIN, max(cy + MARGIN, oy))
         ov.show()
         ov.raise_()
@@ -3380,9 +3801,10 @@ class DicomPanel(QWidget):
 
     # ?? slice navigation (respects active b-value filter pool) ??
 
-    def _navigate_slice(self, step, images=False):
+    def _navigate_slice(self, step, images=False, alone=False):
         """Go step slices or frames on, within the b-value that is shown if one
-        is.  images: whole images, a clip being one; it goes on playing."""
+        is.  images: whole images, a clip being one; it goes on playing.  alone: not the
+        panels that go with this one; from then on it is that much ahead of them."""
         if not self.series or self._drawing is not None:
             return                         # (a drawing belongs to the image it was begun on)
         playing = self.player.on
@@ -3391,7 +3813,9 @@ class DicomPanel(QWidget):
         if new_idx != self.idx:
             self.idx = new_idx
             self._render()
-            if self.sync_manager:
+            if self.sync_manager and alone:
+                self.sync_manager.shifted(self)
+            elif self.sync_manager:
                 self.sync_manager.broadcast_scroll(self, delta=step, images=images)
         if playing and images:
             self.player.start()
@@ -3457,8 +3881,7 @@ class DicomPanel(QWidget):
         if not self.series:
             return
         self.player.stop()
-        new_idx = (self._index_after(delta, True) if images
-                   else max(0, min(len(self.series) - 1, self.idx + delta)))
+        new_idx = self._index_after(delta, images)
         if new_idx != self.idx:
             self.idx = new_idx
             self._render()
@@ -3469,7 +3892,7 @@ class DicomPanel(QWidget):
         if not self.series:
             return
         if self.dwi_info is not None:
-            idx = self._find_dwi_slice(world)
+            idx = self._nearest_slice(world)
         elif self._series_normal is not None and self._slice_projections:
             # dot(broadcast_IPP, recv_normal) vs dot(IPP_i, recv_normal) per slice
             target = float(np.dot(world, self._series_normal))
@@ -3506,9 +3929,14 @@ class DicomPanel(QWidget):
             return
         self._pan_offset_x += dx
         self._pan_offset_y += dy
+        self._tell_value()
         self.update()
 
     def mouseMoveEvent(self, event):
+        grid = self.parentWidget()
+        at = self.pos() + event.position().toPoint()
+        seen = grid._panel_at_global(at.x(), at.y()) if hasattr(grid, '_panel_at_global') else None
+        (seen or self)._tell_value(event.position() + QPointF(self.pos() - (seen or self).pos()))
         if (self._layers is not None and self._layers.move(
                 self, event.pos(), bool(event.buttons() & Qt.MouseButton.LeftButton))
                 or self._annotation_move(event.position())):
@@ -3575,6 +4003,7 @@ class DicomPanel(QWidget):
 
                 self._pan_offset_x = new_x
                 self._pan_offset_y = new_y
+                self._tell_value()
                 self.update()
                 self._last_pos = event.pos()
                 if self.sync_manager:
@@ -3594,12 +4023,9 @@ class DicomPanel(QWidget):
 
         elif event.buttons() & Qt.MouseButton.RightButton:
             # ?고겢由??쒕옒洹? 醫뚯슦 ??WW, ?곹븯 ??WL
-            self.ww  = max(1.0, self.ww + dx * 3)
-            self.wl += dy * 2
+            step = hv_look.drag_step(self.initial_ww or self.ww, hv_look.is_ct(self._get_ds()))
             self._last_pos = event.pos()
-            self._render()
-            if self.sync_manager:
-                self.sync_manager.broadcast_wl(self, self.wl, self.ww)
+            self.set_window(self.wl + dy * 2 * step, self.ww + dx * 3 * step)
 
         elif event.buttons() & Qt.MouseButton.MiddleButton:
             # 媛?대뜲 ?쒕옒洹? ?곹븯 ???뺣?/異뺤냼 (?꾨줈 = zoom in)
@@ -3626,11 +4052,45 @@ class DicomPanel(QWidget):
             real = vg._panel_at_global(int(gx), int(gy))
             if real is not None and real is not self:
                 # QWheelEvent ?ъ깮?????吏곸젒 泥섎━ ???명솚???덉젙???곗꽑
-                real._handle_wheel(event.angleDelta().y(), event.modifiers())
+                real._handle_wheel(self._turned_by(event), event.modifiers())
                 event.accept()
                 return
-        self._handle_wheel(event.angleDelta().y(), event.modifiers())
+        self._handle_wheel(self._turned_by(event), event.modifiers())
         event.accept()
+
+    @staticmethod
+    def _turned_by(event):
+        """(With Shift some systems make it a wheel that goes sideways.)"""
+        turned = event.angleDelta()
+        return turned.y() or (turned.x() if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 0)
+
+    def _tell_value(self, at=None):
+        """The value of the pixel below the mouse, in the status bar.  at: it has moved there;
+        without it, something else has come under it"""
+        tell = getattr(self.window(), 'show_value', None)
+        if tell is None or at is None and self._hover is None:
+            return
+        if at is not None:
+            for panel in getattr(self.parentWidget(), 'panels', ()):
+                panel._hover = None             # (they can lie over each other)
+            self._hover = at
+        row, column = self._screen_to_image(self._hover.x(), self._hover.y())
+        arr = self._pixel_cache.get(self.idx) if row is not None else None
+        if arr is None:
+            tell('')
+            return
+        row, column = min(int(row), arr.shape[0] - 1), min(int(column), arr.shape[1] - 1)
+        value = arr[row, column]
+        text = (' '.join(map(str, value)) if arr.ndim == 3 else
+                hv_look.value_text(float(value)) + (' HU' if hv_look.is_ct(self._get_ds()) else ''))
+        tell(f"x {column}  y {row}   {text}")
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        for panel in getattr(self.parentWidget(), 'panels', (self,)):
+            panel._hover = None
+        if hasattr(self.window(), 'show_value'):
+            self.window().show_value('')
 
     def _handle_wheel(self, delta, modifiers):
         """wheelEvent 蹂몄껜 ???ㅻⅨ ?⑤꼸?먯꽌 ?꾩엫 ?몄텧??媛?ν븯?꾨줉 遺꾨━."""
@@ -3650,7 +4110,7 @@ class DicomPanel(QWidget):
             # ?ㅽ겕濡????щ씪?댁뒪 ?대룞
             if not self.series:
                 return
-            self._navigate_slice(-notches)
+            self._navigate_slice(-notches, alone=bool(modifiers & Qt.KeyboardModifier.ShiftModifier))
 
     def keyPressEvent(self, event):
         key = event.key()
@@ -3904,8 +4364,10 @@ class ViewerGrid(QWidget):
         self._saved_multi      = []      # [(series, idx, wl, ww, zoom), ...]
         self._saved_multi_mode = '2x2'   # 吏곸쟾 multi 紐⑤뱶
         self._saved_multi_active = 0     # 吏곸쟾 ?쒖꽦 ?⑤꼸 ?몃뜳??
+        self._saved_links  = []
         self.sync_manager = None         # set by DicomViewer after construction
         self.hiding       = False
+        self.lines        = False        # see update_lines()
 
         # ?⑤꼸 widget ?먯껜???대룞 offset (PPT 罹≪쿂??媛?議곗젅)
         # ?묒닔 = 媛?대뜲濡쒕???硫?댁쭚 (媛?利앷?)
@@ -3917,7 +4379,10 @@ class ViewerGrid(QWidget):
         self.setStyleSheet("background:#000;")
         self.set_layout('1x1')
 
-    def set_layout(self, mode):
+    def set_layout(self, mode, views=None):
+        """views: what the new panels show, view() of a panel or None for each; else what was in the
+        panels before: with fewer of them now, in those around the active one, and if there was only one
+        panel, its series in all of them."""
         if mode == self._mode:
             return
         if mode not in self.LAYOUTS:
@@ -3927,8 +4392,14 @@ class ViewerGrid(QWidget):
 
         for selector in self.findChildren(_AreaSelector):
             selector.cancel()                   # while the panels are there that it gives back their look
-        old_series   = [p.series[:] for p in self.panels]
-        old_keys     = [p.keys for p in self.panels]
+        old_series   = [p.series for p in self.panels]
+        old_views    = [p.view() for p in self.panels]
+        old_links    = self.sync_manager.links() if self.sync_manager is not None else []
+        chosen       = next((i for i, p in enumerate(self.panels) if p is self.active_panel and p.series),
+                            next((i for i, s in enumerate(old_series) if s), 0))
+        # (no empty ones while others go)
+        filled       = max((i + 1 for i, s in enumerate(old_series) if s), default=0)
+        first        = min(chosen // n_panels * n_panels, max(0, filled - n_panels))
         old_tags     = self.panels[0].show_tags if self.panels else True
         old_ann_vis  = self.panels[0].show_annotations if self.panels else True
         old_covered  = self.panels[0].covered if self.panels else None
@@ -3938,15 +4409,14 @@ class ViewerGrid(QWidget):
                 self.sync_manager.unregister(p)
             p.setParent(None)
             p.deleteLater()
-        self.panels = []
+        given, self.panels, views = views, [], []
         self._mode  = mode
 
         positions = [(r, c) for r in range(rows) for c in range(cols)]
 
         # ?⑥씪 ?쒕━利덈쭔 ?덉쓣 ????multi-panel濡?洹좊벑 遺꾨같
         unique = [s for s in old_series if s]
-        all_same = len(unique) >= 1 and all(s is unique[0] for s in unique)
-        single_series = unique[0] if unique else None
+        single_series = unique[0] if len(unique) == len(old_series) == 1 and given is None else None
 
         for i, (r, c) in enumerate(positions):
             p = DicomPanel(panel_id=i, parent=self)
@@ -3962,18 +4432,28 @@ class ViewerGrid(QWidget):
             if self.sync_manager is not None:
                 p.setup_sync(self.sync_manager)
 
-            if n_panels > 1 and all_same and single_series:
+            if given is not None:
+                views.append(given[i] if i < len(given) else None)
+            elif single_series is not None:
                 # 媛숈? ?쒕━利덈? N媛??⑤꼸??洹좊벑 遺꾨같
-                p.load_series(single_series, start_idx=self._spread(single_series, i, n_panels),
-                              keys=next(filter(None, old_keys), None))
-            elif i < len(old_series) and old_series[i]:
-                p.load_series(old_series[i], keys=old_keys[i])
+                view = old_views[old_series.index(single_series)]
+                views.append({**view, 'idx': self._spread(single_series, i, n_panels, view['b']),
+                              'moved': (0, 0), 'playing': False})
+            else:
+                at = first + i
+                views.append(old_views[at] if at < len(old_series) and old_series[at] else None)
 
             p.show()
             self.panels.append(p)
 
         self._relayout_panels()
-        self._activate(self.panels[0])
+        for p, view in zip(self.panels, views):         # (now they have their size)
+            if view is not None:
+                p.adopt(view, same_size=False)
+        as_before = single_series is None and given is None
+        if self.sync_manager is not None and as_before:
+            self.sync_manager.link_again([(i - first, at) for i, at in old_links if i >= first])
+        self._activate(self.panels[chosen - first if as_before else 0])
         if hasattr(self.window(), '_show_mode'):
             self.window()._show_mode()          # the new panels have the usual cursor
 
@@ -4049,6 +4529,7 @@ class ViewerGrid(QWidget):
             y = r * cell_h + sy * widget_y
             p.setGeometry(int(x), int(y), int(cell_w), int(cell_h))
             p._place_overlays()
+            p._tell_value()
             p.update()
 
     # ?? ?대?吏 ?대룞 (PPT 罹≪쿂??媛?議곗젅) ?????????????????????
@@ -4177,6 +4658,7 @@ class ViewerGrid(QWidget):
         self.active_panel = panel
         panel.set_active(True)
         panel.setFocus()
+        self.update_lines()
 
     def _on_clicked(self, panel):
         self._activate(panel)
@@ -4199,11 +4681,13 @@ class ViewerGrid(QWidget):
             self.active_panel.load_series(datasets)
 
     @staticmethod
-    def _spread(series, i, n):
+    def _spread(series, i, n, bvalue=None):
         """Where panel i of n starts when they share one series: evenly over its
-        images, or over the frames if it is a single clip."""
+        images (of one b-value), or over the frames if it is a single clip."""
         starts = image_starts(series)
-        at = starts if len(starts) > 1 else range(len(series))
+        if bvalue is not None:
+            starts = [k for k in starts if _get_bvalue(series[k][1]) == bvalue]
+        at = starts if len(starts) > 1 or starts and bvalue is not None else range(len(series))
         return at[int(len(at) * (i + 1) / (n + 1))] if at else 0
 
     def load_multi_series(self, series_list):
@@ -4225,30 +4709,30 @@ class ViewerGrid(QWidget):
                 p.load_series(dss, start_idx=self._spread(dss, i, n_panels))
         else:
             for i in range(n):
-                self.panels[i].load_series(series_list[i][1])
+                if series_list[i] is None:          # left empty, see DicomViewer._slots()
+                    self.panels[i].clear()
+                else:
+                    self.panels[i].load_series(series_list[i][1])
             # ???섏씠吏媛 ?⑤꼸蹂대떎 ?곸쑝硫??붿뿬 ?⑤꼸 鍮꾩? (?댁쟾 ?섏씠吏 ?붿옱 ?쒓굅)
             for i in range(n, n_panels):
                 self.panels[i].clear()
 
         # ?섏씠吏 ?꾪솚 ??泥??⑤꼸???쒖꽦?쇰줈
-        if self.panels:
-            self._activate(self.panels[0])
-
-        self._activate(self.panels[0])
+        self._activate(next((p for p in self.panels if p.series), self.panels[0]))
 
     def save_multi_state(self):
         """?꾩옱 multi-panel ?곹깭(layout + ?⑤꼸蹂?series, idx, wl, ww, zoom + active) ???"""
-        self._saved_multi = [
-            (p.series[:], p.idx, p.wl, p.ww, p.zoom, p.initial_wl, p.initial_ww,
-             p.keys, p.show_tags, p.show_annotations, p.player.on)
-            for p in self.panels
-        ]
+        self._saved_multi = [(p.view(), p.show_tags, p.show_annotations) for p in self.panels]
+        self._saved_links = self.sync_manager.links() if self.sync_manager is not None else []
         self._saved_multi_mode = self._mode
         self._saved_multi_active = next(
             (i for i, p in enumerate(self.panels) if p is self.active_panel), 0
         )
 
-    def restore_multi_state(self):
+    def forget_multi_state(self):
+        self._saved_multi, self._saved_links = [], []
+
+    def restore_multi_state(self, active=None):
         """??λ맂 multi-panel ?곹깭 蹂듭썝. ?놁쑝硫?False 諛섑솚."""
         if not self._saved_multi:
             return False
@@ -4257,19 +4741,23 @@ class ViewerGrid(QWidget):
             # 媛숈? 紐⑤뱶硫?set_layout ?몄텧??no-op?대?濡?媛뺤젣濡??⑤꼸 ?ъ깮?깊븯吏 ?딄퀬 ?곗씠?곕쭔 蹂듭썝
             pass
         else:
-            self.set_layout(target_mode)
+            self.set_layout(target_mode, [])        # what was empty stays so
         for i, saved in enumerate(self._saved_multi):
             if i >= len(self.panels):
                 break
             p = self.panels[i]
-            (series, idx, wl, ww, zoom, initial_wl, initial_ww,
-             keys, show_tags, show_annotations, playing) = saved
-            if series:
+            view, show_tags, show_annotations = saved
+            if view['series']:
                 p.show_tags, p.show_annotations = show_tags, show_annotations
-                p.adopt(series, idx, wl, ww, zoom, initial_wl, initial_ww, keys, playing)
-        active_i = getattr(self, '_saved_multi_active', 0)
+                p.adopt(view)
+            elif p.series:
+                p.clear()
+        if self.sync_manager is not None:
+            self.sync_manager.link_again(self._saved_links)
+        active_i = getattr(self, '_saved_multi_active', 0) if active is None else active
         active_i = min(max(active_i, 0), len(self.panels) - 1)
         self._activate(self.panels[active_i])
+        self.forget_multi_state()
         return True
 
     # ?섏쐞 ?명솚 alias
@@ -4303,7 +4791,7 @@ class ViewerGrid(QWidget):
                 p.show_annotations = not on
                 p._refresh_overlay_visibility()
             # Those that Space brings back, too.
-            self._saved_multi = [(*saved[:9], not on, *saved[10:]) for saved in self._saved_multi]
+            self._saved_multi = [(view, tags, not on) for view, tags, _annotations in self._saved_multi]
 
     def tag_state(self):
         return self.panels[0].show_tags if self.panels else True
@@ -4372,26 +4860,38 @@ class ViewerGrid(QWidget):
             cross_pixel = (rows / 2.0, cols / 2.0)
 
         # ?? 怨듯넻: world 蹂??+ ?ㅻⅨ ?⑤꼸 ?숆린????????????????
-        ds = src._get_ds()
-        if ds is None or not _has_position_tags(ds):
+        plane = hv_look.plane_of(src._get_ds())
+        if plane is None:
             return
-        row_f, col_f = cross_pixel
-        world = _pixel_to_world(ds, row_f, col_f)
-        if world is None:
-            return
-        src._crosshair = (row_f, col_f)
-        src._make_display()
-        for p in self.panels:
-            if p is src:
-                continue
-            p.set_crosshair_from_world(world)
+        src.mark_place(plane.at(*cross_pixel))
+        self._on_cross_clicked(src, plane.at(*cross_pixel))
 
     def _on_cross_clicked(self, src_panel, world):
         """src_panel?먯꽌 ?대┃ ???섎㉧吏 ?⑤꼸??援먯감???щ씪?댁뒪 ?낅뜲?댄듃."""
-        for p in self.panels:
-            if p is src_panel:
-                continue
-            p.set_crosshair_from_world(world)
+        image = src_panel.series[src_panel.idx]
+        left = sum(not p._point_at(world, image) for p in self.panels if p is not src_panel and p.series)
+        if left and hasattr(self.window(), 'statusBar'):
+            self.window().statusBar().showMessage(tr('cross_left_out').format(n=left), 8000)
+
+    # Reference lines
+    def show_lines(self, on):
+        self.lines = on
+        self.update_lines()
+
+    def update_lines(self, changed=None):
+        """Where the image of the active panel crosses those of the others.  changed: the one
+        panel that shows another image now"""
+        active = self.active_panel
+        plane = hv_look.plane_of(active._get_ds()) if self.lines and active and active.series else None
+        for p in self.panels if changed is None or changed is active else [changed]:
+            line = None
+            if (plane is not None and p is not active and p.series
+                    and _in_one_space(active.series[active.idx], p.series[p.idx])):
+                other = hv_look.plane_of(p._get_ds())
+                line = hv_look.crossing(plane, other) if other is not None else None
+            if line != p.reference:
+                p.reference = line
+                p.update()
 
     def cross_link_state(self):
         return self.panels[0].cross_link if self.panels else False
@@ -4403,11 +4903,7 @@ class ViewerGrid(QWidget):
         # 罹≪쿂 ???뚮? ?뚮몢由?+ cross-hair ?쒓굅
         ap._active = False
         ap._clip_bar.capture(True)
-        ch_backup = ap._crosshair
-        if ch_backup is not None:
-            ap._crosshair = None
-            if ap._raw_pix:
-                ap._make_display()
+        ch_backup, ap._crosshair = ap._crosshair, None
         ap.repaint()
         QApplication.processEvents()
         try:
@@ -4425,10 +4921,7 @@ class ViewerGrid(QWidget):
             # 蹂듭썝
             ap._active = True
             ap._clip_bar.capture(False)
-            if ch_backup is not None:
-                ap._crosshair = ch_backup
-                if ap._raw_pix:
-                    ap._make_display()
+            ap._crosshair = ch_backup
             ap.update()
         return pix
 
@@ -4446,10 +4939,7 @@ class ViewerGrid(QWidget):
         for p in self.panels:
             p._clip_bar.capture(True)
             ch_backup.append((p, p._crosshair))
-            if p._crosshair is not None:
-                p._crosshair = None
-                if p._raw_pix:
-                    p._make_display()
+            p._crosshair = None
         # 媛뺤젣 利됱떆 paint 泥섎━
         for p in self.panels:
             p.repaint()
@@ -4463,10 +4953,8 @@ class ViewerGrid(QWidget):
                 ap.update()
             for p, ch in ch_backup:
                 p._clip_bar.capture(False)
-                if ch is not None:
-                    p._crosshair = ch
-                    if p._raw_pix:
-                        p._make_display()
+                p._crosshair = ch
+                p.update()
         return pix
 
 
@@ -4872,8 +5360,9 @@ class SeriesSidebar(QWidget):
             f"{date}  [{modality}]"
         )
 
-    def populate(self, series_list, thumbnails=None, several=False):
+    def populate(self, series_list, thumbnails=None, several=False, dated=False):
         """series_list: [(label, pairs), ...]
+        dated: of two studies, so each says of which day it is
         several: they are not all of one patient for sure, so each says whose it is
         thumbnails: [QPixmap or None, ...]  ??媛숈? 湲몄씠"""
         self.lw.clear()
@@ -4899,6 +5388,8 @@ class SeriesSidebar(QWidget):
             clips  = sum(1 for i in starts if is_clip(pairs[i][1]))
             count = len(starts)
             more  = f"   {count} image{'s' * (count != 1)}  {mod}" + (f"\n   {clips} clip{'s' * (clips > 1)}" if clips else '')
+            if dated:
+                more = f"   {_fmt_date(_tag(ds0, 'StudyDate', '?'))}\n{more}"
             if several:
                 who = says_most(dict(pairs).values())           # (a file once)
                 name, pid = _person_name(_tag(who, 'PatientName', '')), _tag(who, 'PatientID', '')
@@ -5098,7 +5589,8 @@ class _StudyTabBar(QTabBar):
                 for i, text in enumerate(titles):
                     if titles.count(text) > 1:          # two studies of a patient: with their dates
                         text = every[i][0]
-                    text = measure.elidedText(text, Qt.TextElideMode.ElideRight, widest)
+                    # (a comparison is two studies, and its second date comes last)
+                    text = measure.elidedText(text, Qt.TextElideMode.ElideRight, widest * (3 if '↔' in text else 2) // 2)
                     if text != self.tabText(i):
                         self.setTabText(i, text)
                 if sum(self.tabSizeHint(i).width() for i in range(self.count())) <= self.width():
@@ -5167,6 +5659,9 @@ class _ViewerSession:
 
     def __init__(self):
         self.source      = None     # what is loaded: a path or the library's key; None = empty tab
+        self.parts       = ()       # the two sources, the older study first, if it is a comparison
+        self.part_of     = {}       # path -> which of the two
+        self.twins       = {}       # (image UID, study UID) -> [images of a file, ...], if both of them have it
         self.files       = []       # _as_they_are() when they were read
         self.n_patients, self.unknown = 0, False        # hv_library.tell_apart
         self.who         = None     # the header that says most about the patient
@@ -5176,6 +5671,11 @@ class _ViewerSession:
         self.last_used   = 0.0
         self.layout_chosen = False  # the user picked the layout (it was not chosen by series count)
         self.series_list = []
+        self.slots       = None     # of a comparison: what is in the panels page after page, see _slots()
+        self.looked      = {}       # of a comparison: number of a series -> view() of it in the last layout of several
+        self.linked      = {}       # ... _known_by() -> where it was linked there, see GroupSyncManager.links()
+        self.seats       = []       # ... the places of a page that were linked there, see _seats()
+        self.zoomed_from = 0        # the page that Space comes back to
         self.series_page = 0
         self.study       = None     # hv_extend.Study: what is loaded, once it is all there
 
@@ -5208,10 +5708,21 @@ class _ViewerSession:
             p.show_tags, p.show_annotations = tags, annotations
         if old.cross_link_state():
             grid.set_cross_link(True)
+        grid.show_lines(old.lines)
 
     def images(self):
         """All there is to page through: [(path, header), ...]."""
         return [image for _label, pairs in self.series_list for image in pairs]
+
+    def shown_study(self):
+        """The files of the study in the active panel: a folder may have several in it."""
+        p = self.grid.active_panel
+        whose = getattr(p.series[p.idx][1], 'whose', None) if p is not None and p.series else None
+        return list(dict.fromkeys(path for path, ds in self.images() if whose in (None, getattr(ds, 'whose', None))))
+
+    def sources(self):
+        """Where its studies are from: one, or both of a comparison."""
+        return self.parts or (self.source,)
 
     def release_pixels(self):
         """Free decoded slices while the tab is in the background.  What is on
@@ -5220,7 +5731,7 @@ class _ViewerSession:
             p._reset_pixel_cache()
 
     def dispose(self):
-        self.study = None
+        self.study, self.twins = None, {}
         for p in list(self.grid.panels):
             p.clear()
             self.sync_manager.unregister(p)
@@ -5252,7 +5763,8 @@ class DicomViewer(QMainWindow):
         self._annotation_actions = {}
         self._build_annotation_actions()
         self.marks = _Marks(lambda: self.library_page.library() if self.library_page is not None else None,
-                            self._study_of, self)
+                            self._study_of, self,
+                            lambda at: [file for s in self._sessions for file in s.twins.get(at, ())])
         self.marks.changed.connect(self._on_marks_changed)
         self.marks.edited.connect(self._on_marks_edited)
         self.marks.failed.connect(lambda why: self.statusBar().showMessage(
@@ -5339,6 +5851,11 @@ class DicomViewer(QMainWindow):
         self._notes = {k: v for k, v in {**self._notes, name: text}.items() if v}
         self.setWindowTitle(" · ".join(
             (f"Hwang Viewer for Radiologic Presentation v{APP_VERSION}", *self._notes.values())))
+
+    def show_value(self, text):
+        """Of the pixel below the mouse."""
+        if text != self._value.text():
+            self._value.setText(text)
 
     def toolbar_changed(self):
         """There are other actions in _all_tb_actions, or one has another text."""
@@ -5443,6 +5960,7 @@ class DicomViewer(QMainWindow):
                 get_executor=_get_pool, discard_executor=_discard_pool_if, log=_log,
                 export_dir=_program_dir())
             self.library_page.open_files.connect(self._open_from_library)
+            self.library_page.compare_files.connect(self._compare_from_library)
             self.library_page.copies_leaving.connect(self._close_sources)
             self.library_page.hiding_changed.connect(self._on_hiding_changed)
             self.library_page.marks_changed.connect(self._reload_marks)
@@ -5472,6 +5990,8 @@ class DicomViewer(QMainWindow):
         self._progress.setTextVisible(True)
         self._progress.hide()
         self.statusBar().addWidget(self._progress)
+        self._value = QLabel()                  # see show_value
+        self.statusBar().addPermanentWidget(self._value)
 
         # An open help window follows from the library to the viewer and back.
         self._stack.currentChanged.connect(
@@ -5492,6 +6012,12 @@ class DicomViewer(QMainWindow):
         self._act(fm, "Save Scr...",    "Ctrl+Shift+S", self.save_all)
         fm.addSeparator()
         save_area = self._act(fm, "Save Area...", "Ctrl+Alt+S", self.save_area)
+        fm.addSeparator()
+        self.saver = Saver(self, tr, _get_pool)
+        self._movie_menu = QMenu(self)          # the same two below a button of the toolbar
+        self._movie_menu.addActions([
+            self._act(fm, "Save Movie (MP4, GIF)...", "Ctrl+M", self.saver.save_movie),
+            self._act(fm, "Save PowerPoint...", "", self.saver.save_slides)])
         fm.addSeparator()
         keep.append(self._act(fm, "Quit", "Ctrl+Q", self.close))
 
@@ -5531,6 +6057,9 @@ class DicomViewer(QMainWindow):
         self._act(lm, "3 x 2",  "",       lambda: self._change_layout('3x2'))
         self._act(lm, "3 x 3",  "Ctrl+3", lambda: self._change_layout('3x3'))
         vm.addSeparator()
+        compare = vm.addMenu("Compare with")
+        compare.aboutToShow.connect(lambda: self._list_others(compare))
+        vm.addSeparator()
         self._act(vm, "Tag / Annotation Display",  "T",      self._toggle_tags)
         self._act(vm, "Reset W/L",                 "R",      self._reset_active)
         self._act(vm, "Toggle 1x1 / Multi",        "Space",  self._toggle_panel_zoom)
@@ -5543,9 +6072,11 @@ class DicomViewer(QMainWindow):
         vm.addSeparator()
         self._act(vm, "Fill Grid with Series", "", self._fill_grid_with_series)
 
+        self.tools = Tools(self, tr)
+
         am = mb.addMenu("Annotation")
         am.addAction(self._pointer_action)
-        for tool in ('measure', 'arrow', 'text', 'roi', 'polygon'):
+        for tool in ('measure', 'angle', 'arrow', 'text', 'roi', 'polygon'):
             am.addAction(self._annotation_actions[tool])
         am.addSeparator()
         am.addAction(self._key_action)
@@ -5557,7 +6088,7 @@ class DicomViewer(QMainWindow):
         am.addSeparator()
         self._act(am, "Save Measurements...", "", self._save_measurements).setEnabled(
             self.library_page is not None)
-        self._viewer_menus = (fm, em, vm, am)
+        self._viewer_menus = (fm, em, vm, self.tools.menu, am)
         self._always_actions = keep
 
         hm = self._help_menu = mb.addMenu("Help")
@@ -5675,6 +6206,10 @@ class DicomViewer(QMainWindow):
                 x = 8 + t * 4
                 y = 21 - t * 2
                 painter.drawLine(x, y, x + 2, y + 4)
+        elif kind == 'angle':
+            painter.setPen(QPen(warn, 2))
+            painter.drawPolyline([QPoint(23, 7), QPoint(6, 24), QPoint(27, 24)])
+            painter.drawArc(QRect(-4, 14, 20, 20), 0, 45 * 16)
         elif kind == 'arrow':
             painter.setPen(QPen(QColor(255, 145, 0), 2))
             painter.drawLine(7, 23, 24, 8)
@@ -5722,7 +6257,7 @@ class DicomViewer(QMainWindow):
         return action
 
     def _build_annotation_actions(self):
-        labels = {'measure': 'Measure', 'arrow': 'Arrow', 'text': 'Text', 'roi': 'ROI',
+        labels = {'measure': 'Measure', 'angle': 'Angle', 'arrow': 'Arrow', 'text': 'Text', 'roi': 'ROI',
                   'polygon': 'Polygon'}
         # Which of these three is on says what the left button does: see _show_mode.
         self._pointer_action = QAction(self._make_icon('pointer'), "Pointer", self)
@@ -5738,10 +6273,13 @@ class DicomViewer(QMainWindow):
             action.triggered.connect(lambda checked=False, t=tool: self._set_annotation_tool(t))
             self._annotation_actions[tool] = action
         self._clear_annotation_action = QAction(self._make_icon('clear'), "CLR Ann", self)
+        self._clear_annotation_action.setIconText("CLR")            # (on the button)
         self._clear_annotation_action.triggered.connect(self._clear_active_annotations)
         self._clear_all_annotation_action = QAction(self._make_icon('clear_all'), "CLR All Ann", self)
+        self._clear_all_annotation_action.setIconText("CLR All")
         self._clear_all_annotation_action.triggered.connect(self._clear_all_annotations)
         self._key_action = QAction(self._make_icon('key'), "Key Img", self)
+        self._key_action.setIconText("Key")                         # (on the button)
         self._key_action.setShortcut(QKeySequence("K"))
         self._key_action.triggered.connect(self._toggle_key_image)
 
@@ -5772,6 +6310,7 @@ class DicomViewer(QMainWindow):
         self._name_help()
         if self._help is not None:
             self._help.retranslate()
+        self.tools.retranslate()
         for session in self._sessions:
             session.sidebar.retranslate()
             self._refresh_tab(session)
@@ -5941,6 +6480,9 @@ class DicomViewer(QMainWindow):
         tb_folder = act("📁 Folder", self.open_folder)
         tb_lib    = act("📚 Library", self.toggle_library)
         self._always_actions += [tb_file, tb_folder, tb_lib]
+        window = act("◐ W/L ▾", lambda: self.tools.popup(self.tools.windows, window))
+        image = act("⟳ Image ▾", lambda: self.tools.popup(self.tools.menu, image))
+        movie = act("🎞 Movie ▾", lambda: self.tools.popup(self._movie_menu, movie))
         self._all_tb_actions = ([tb_lib, sep()] if self.library_page is not None else []) + [
             tb_file,
             tb_folder,
@@ -5953,7 +6495,9 @@ class DicomViewer(QMainWindow):
             act("▶",               self._series_next_page),
             sep(),
             act("🏷️ Tags",        self._toggle_tags),
+            window,
             act("↺ W/L",           self._reset_active),
+            image,
             act("↺ Pos",           self.reset_image_offset),
             act("✣ X-ref",         self._toggle_cross_link),
             self._pan_action,
@@ -5965,9 +6509,11 @@ class DicomViewer(QMainWindow):
             act("💾 Save Img",     self.save_active),
             act("💾 Save Scr",     self.save_all),
             act("💾 Save Area",    self.save_area),
+            movie,
             sep(),
             self._pointer_action,
             self._annotation_actions['measure'],
+            self._annotation_actions['angle'],
             self._annotation_actions['arrow'],
             self._annotation_actions['text'],
             self._annotation_actions['roi'],
@@ -6000,7 +6546,7 @@ class DicomViewer(QMainWindow):
         font_px = max(8,  round(24 * scale * 0.64 * 0.84))
         icon_sz = max(14, round(24 * scale * 0.8))
         pad_v   = max(1,  round(3  * scale))   # tight vertical padding
-        pad_h   = max(3,  round(6 * scale))
+        pad_h   = max(3,  round(5 * scale))
         spacing = max(1,  round(2  * scale))   # tight inter-button spacing
         tb_pad  = max(1,  round(2  * scale))   # tight toolbar outer padding
 
@@ -6250,16 +6796,78 @@ class DicomViewer(QMainWindow):
         self._page_action.setText(self._page_text(self._series_page))
         self._fit_page_label()
 
+    def _slots(self):
+        """What is in the panels page after page: the numbers of the series.  In a comparison None is
+        beside one that has no counterpart: with another one there they would look like a pair."""
+        slots = self._session.slots
+        return slots if slots and self._page_size() > 1 else list(range(len(self._series_list)))
+
+    def _seats(self, mode):
+        """The numbers of the panels that the pairs of a comparison are in, one after the other: the two
+        of a pair are in one row.  Of three columns the last one is left over."""
+        rows, columns = self.viewer_grid.LAYOUTS[mode]
+        if columns == 3:
+            return [row * 3 + column for row in range(rows) for column in (0, 1)]
+        return list(range(max(1, rows * columns // 2 * 2)))
+
+    def _known_by(self, page):
+        """What each place of a page is known by when the page is laid out anew, no two by the same: the number
+        of the series in it, and which one of it that is; beside one without a counterpart ('beside', that
+        number); in an empty row ('empty', place)."""
+        beside = [page[n ^ 1] if self._session.slots and n ^ 1 < len(page) else None for n in range(len(page))]
+        return [(i, page[:n].count(i)) if i is not None else ('empty', n) if other is None else ('beside', other)
+                for n, (i, other) in enumerate(zip(page, beside))]
+
+    def _step(self):
+        """How many of them are on a page: of a comparison whole pairs."""
+        return len(self._seats(self.viewer_grid._mode)) if self._session.slots else self._page_size()
+
+    def _page_of(self, i):
+        """The page that series number i is on."""
+        return self._slots().index(i) // self._step()
+
+    def _on_page(self, page):
+        size = self._step()
+        return self._slots()[page * size:(page + 1) * size]
+
+    def _in_panels(self, here, mode):
+        """What is on a page, by the number of the panel that it is in"""
+        if not self._session.slots:
+            return here
+        there = dict(zip(self._seats(mode), here))
+        return [there.get(n) for n in range(self._page_size())]
+
+    def _some_alone(self, here):
+        """Whether one of these series has no counterpart in the other study of a comparison.  (That it is
+        beside an empty panel does not say so: the user may have put it there.)"""
+        slots = self._session.slots
+        return bool(slots) and len(here) > 1 and any(
+            i is not None and slots[slots.index(i) ^ 1] is None for i in here)
+
     def _pages(self):
-        return max(1, (len(self._series_list) - 1) // self._page_size() + 1)
+        return max(1, (len(self._slots()) - 1) // self._step() + 1)
+
+    def _number_of(self, look):
+        """The number of the series in a panel, by its view(), or None.  Of key images that of the one
+        they were put over."""
+        series = (look['keys'] or look)['series']
+        return next((i for i, (_label, pairs) in enumerate(self._series_list) if pairs is series), None)
+
+    def _follow_series(self):
+        """With one panel the page is that of the series in it, however it got there: the arrows go on
+        from what is on screen."""
+        if self._page_size() == 1:
+            i = self._number_of(self.viewer_grid.panels[0].view())
+            if i is not None:
+                self._series_page = self._page_of(i)
+                self._update_page_label()
 
     def _page_text(self, page):
         n = len(self._series_list)
         if not n:
             return "  Series  -  "
-        start = page * self._page_size() + 1
-        end = min(start + self._page_size() - 1, n)
-        return f"  Series  {start}-{end} / {n}  (p{page+1}/{self._pages()})  "
+        here = [i + 1 for i in self._on_page(page) if i is not None]
+        return f"  Series  {min(here)}-{max(here)} / {n}  (p{page+1}/{self._pages()})  " if here else "  Series  -  "
 
     def _page_width(self, button):
         """How wide the button with the page is for any page of this study, whichever it is at:
@@ -6291,9 +6899,7 @@ class DicomViewer(QMainWindow):
         if not self._series_list:
             return
         try:
-            ps          = self._page_size()
-            total_pages = max(1, (len(self._series_list) - 1) // ps + 1)
-            self._series_page = (self._series_page + 1) % total_pages
+            self._series_page = (self._series_page + 1) % self._pages()
             self._load_current_page()
         except Exception as e:
             import traceback; traceback.print_exc()
@@ -6303,9 +6909,7 @@ class DicomViewer(QMainWindow):
         if not self._series_list:
             return
         try:
-            ps          = self._page_size()
-            total_pages = max(1, (len(self._series_list) - 1) // ps + 1)
-            self._series_page = (self._series_page - 1) % total_pages
+            self._series_page = (self._series_page - 1) % self._pages()
             self._load_current_page()
         except Exception as e:
             import traceback; traceback.print_exc()
@@ -6314,18 +6918,15 @@ class DicomViewer(QMainWindow):
     def _load_current_page(self):
         if not self._series_list:
             return
-        ps          = self._page_size()
-        total_pages = max(1, (len(self._series_list) - 1) // ps + 1)
-        # ?섏씠吏 ?몃뜳?ㅻ? ?뺤긽 踰붿쐞濡?蹂댁젙 (layout 蹂寃??깆쑝濡?鍮쀫굹媛붿쓣 ???덉쓬)
-        self._series_page = max(0, min(self._series_page, total_pages - 1))
-        start       = self._series_page * ps
-        page_series = self._series_list[start:start + ps]
-        self.viewer_grid.load_multi_series(page_series)
+        self._series_page = max(0, min(self._series_page, self._pages() - 1))
+        here = self._on_page(self._series_page)
+        self.viewer_grid.load_multi_series(
+            [i if i is None else self._series_list[i] for i in self._in_panels(here, self.viewer_grid._mode)])
         self._update_page_label()
-        s = start + 1
-        e = min(start + ps, len(self._series_list))
+        shown = [i + 1 for i in here if i is not None]
         self.statusBar().showMessage(tr('status_page_nav').format(
-            s=s, e=e, page=self._series_page + 1, total=total_pages))
+            s=min(shown), e=max(shown), page=self._series_page + 1, total=self._pages())
+            + (f"   {tr('compare_alone')}" if self._some_alone(here) else ''))
 
     # ?? ?뚯씪 濡쒕뱶 ?????????????????????????????????????????????
     def open_file(self):
@@ -6363,13 +6964,14 @@ class DicomViewer(QMainWindow):
         source = str(p.resolve())
         return self._load_candidates(candidates, source if p.is_dir() else None, source)
 
-    def _load_candidates(self, candidates, cache_key=None, source=None):
+    def _load_candidates(self, candidates, cache_key=None, source=None, parts=()):
         """Stages 1-4 for a list of files -> True if they are on screen.
 
         Opening a folder passes everything found under it; the library passes
         the files of one study.  cache_key names the entry in the header cache.
         source (default: cache_key) says what is being opened, so that opening
-        it again goes to its tab instead of loading a second copy."""
+        it again goes to its tab instead of loading a second copy.
+        parts: see compare()."""
         if self._loading:
             # The stages below pump events.  A second open arriving meanwhile
             # would switch tabs under the first one.
@@ -6378,16 +6980,58 @@ class DicomViewer(QMainWindow):
         self._loading = True
         try:
             return self._load_into_tab(candidates, cache_key, source or cache_key
-                                       or f"files:{time.monotonic_ns()}")
+                                       or f"files:{time.monotonic_ns()}", parts)
         finally:
             self._loading = False
             self._tell_studies()
 
-    def _load_into_tab(self, candidates, cache_key, source):
+    def compare(self, parts):
+        """Two studies in one tab, side by side: [(source, [path, ...]), ...], where each is from
+        and its files.  -> whether they are on screen"""
+        (one, files), (other, more) = parts
+        known = set(map(str, files))
+        more = [path for path in more if str(path) not in known]
+        if not files or not more:
+            self.statusBar().showMessage(tr('compare_same'), 8000)
+            return False
+        # A study that was opened by its path can be one of a collection: whose diagnosis is hidden,
+        # or of which only the numbers may go out.
+        parts = [(self._registered(source, paths), paths) for source, paths in ((one, files), (other, more))]
+        what = sorted('\n'.join([str(source), *sorted(map(str, paths))]) for source, paths in parts)
+        digest = hashlib.sha1('\n\n'.join(what).encode('utf-8', 'replace')).hexdigest()
+        return self._load_candidates([Path(path) for _source, paths in parts for path in paths], None,
+                                     f"compare:{digest}", tuple(parts))
+
+    def _registered(self, source, paths):
+        """Where a study is from, as the library says it if it knows it."""
+        if self.library_page is None or str(source).startswith('study:'):
+            return source
+        try:
+            return self.library_page.source_of(paths) or source
+        except sqlite3.Error:
+            return source
+
+    def _compare_tabs(self, session, other):
+        self.compare([(s.source, s.shown_study()) for s in (session, other)])
+
+    def _others_to_compare(self, session):
+        """The tabs whose study can be put beside that of this one."""
+        return [s for s in self._sessions if s is not session and s.source is not None and not s.parts
+                ] if session.source is not None and not session.parts else []
+
+    def _list_others(self, menu):
+        """Fill a menu with them."""
+        menu.clear()
+        for other in self._others_to_compare(self._session):
+            menu.addAction(other.title.replace('&', '&&'), lambda s=other: self._compare_tabs(self._session, s))
+        if menu.isEmpty():
+            menu.addAction(tr('compare_none')).setEnabled(False)
+
+    def _load_into_tab(self, candidates, cache_key, source, parts=()):
         total = len(candidates)
         files = _as_they_are(candidates)                    # before their headers are read
         open_tab = self._session_by_source(source)
-        if open_tab is not None and open_tab.files == files:
+        if open_tab is not None and sorted(open_tab.files, key=str) == sorted(files, key=str):
             # Already open and unchanged: show its tab as the user left it.
             self._activate_session(open_tab)
             self._show_library(False)
@@ -6426,10 +7070,19 @@ class DicomViewer(QMainWindow):
               f"({total}개 파일, {len(file_headers)}개 성공)"
               + (" [캐시 히트]" if cache_hit else ""))
 
+        lost = self._count_lost(candidates, file_headers)
         if not file_headers:
             self._progress_hide()
             self.statusBar().showMessage(tr('status_no_dicom_readable'))
-            QMessageBox.warning(self, tr('dlg_error_title'), tr('dlg_no_dicom'))
+            QMessageBox.warning(self, tr('dlg_error_title'), tr('dlg_no_dicom') + (
+                '\n\n' + tr('files_lost').format(n=lost) if lost else ''))
+            return False
+        part_of = {str(path): i for i, (_source, paths) in enumerate(parts) for path in paths}
+        if parts and len({part_of[str(path)] for path, _ds in file_headers}) < 2:
+            self._progress_hide()           # (the other one alone would look as if that were all)
+            self.statusBar().showMessage(tr('compare_unread'))
+            QMessageBox.warning(self, tr('dlg_error_title'), tr('compare_unread') + (
+                '\n\n' + tr('files_lost').format(n=lost) if lost else ''))
             return False
 
         # The files are readable: choose the tab they go into and show it.
@@ -6439,8 +7092,20 @@ class DicomViewer(QMainWindow):
             self._progress_hide()
             return False
         session.source, session.files, session.study = source, files, None
-        session.grid._saved_multi = []      # Space would bring back what the tab had before, with those headers
-        session.grid.hide_diagnosis(self._hides_diagnosis(source))
+        opened = {str(path): there for path, there in files}
+        for path, ds in file_headers:
+            ds.stamp = opened.get(str(path))            # for _Marks.is_replaced
+        session.parts, session.part_of, session.slots = (), part_of, None
+        session.looked, session.linked, session.seats = {}, {}, []
+        if parts:
+            days = [min((_tag(ds, 'StudyDate', '') for path, ds in file_headers if session.part_of[str(path)] == i),
+                        default='') for i in (0, 1)]
+            if all(days) and days[1] < days[0]:             # the older one comes first
+                parts = parts[::-1]
+                session.part_of = {path: 1 - i for path, i in session.part_of.items()}
+            session.parts = tuple(source for source, _paths in parts)
+        session.grid.forget_multi_state()   # Space would bring back what the tab had before, with those headers
+        session.grid.hide_diagnosis(self._hides_diagnosis(session))
         self._activate_session(session)
         self._show_library(False)
 
@@ -6453,7 +7118,8 @@ class DicomViewer(QMainWindow):
             # Two patients can have the same UIDs; without them a folder is one series, as in the library.
             study, uid = str(ds.get('StudyInstanceUID') or ''), str(ds.get('SeriesInstanceUID') or '')
             folder = '' if study and uid else os.path.dirname(str(fpath))
-            series_dict.setdefault((study, uid or 'unknown', folder, ds.whose), []).append((fpath, ds))
+            part = session.part_of.get(str(fpath), 0)
+            series_dict.setdefault((study, uid or 'unknown', folder, (part, ds.whose)), []).append((fpath, ds))
 
         def inst_sort(pair):
             try:
@@ -6479,6 +7145,8 @@ class DicomViewer(QMainWindow):
 
         # ?? 3?④퀎: ?쒕━利덈퀎 ?몃꽕???앹꽦 (媛?대뜲 ?щ씪?댁뒪) ??????
         _t0 = time.perf_counter()  # ??TIMER: ?몃꽕???쒖옉
+        if parts:
+            self._series_list = self._in_pairs(session)
         n_series = len(self._series_list)
         self._progress_show("Thumbnails", 0, n_series)
         self.statusBar().showMessage(tr('status_thumbnails').format(n=n_series))
@@ -6487,13 +7155,14 @@ class DicomViewer(QMainWindow):
         _log(f"[TIMER] 3단계 썸네일 생성:   {_t1-_t0:.3f}s  "
               f"({n_series}개 시리즈, 평균 {((_t1-_t0)/max(1,n_series)):.3f}s/시리즈)")
 
+        session.twins = self._twins(session) if parts else {}
         unclear = self.marks.load(session.images())
         self.marks.name_studies(session.images())
         self._offer_key_images(session)
 
         # ?ъ씠?쒕컮
         self.sidebar.set_study(session.who)
-        self.sidebar.populate(self._series_list, thumbs, session.n_patients > 1 or session.unknown)
+        self.sidebar.populate(self._series_list, thumbs, session.n_patients > 1 or session.unknown, bool(parts))
         self._series_page = 0
 
         # ?? 4?④퀎: 泥??대?吏 ?⑤꼸 濡쒕뱶 ?????????????????????????
@@ -6520,12 +7189,58 @@ class DicomViewer(QMainWindow):
         _log(f"[TIMER] 전체 로딩:           {_t1-_t_start:.3f}s  "
               f"(총 {total}개 파일, {len(self._series_list)}개 시리즈)")
 
+        if parts:
+            msg = self._put_side_by_side(session)
         self._name_session(session)
         session.study = hv_extend.Study(session)
         self._update_page_label()
         self._progress_hide()
-        self.statusBar().showMessage(tr('marks_unclear').format(n=unclear) if unclear else msg + tr('status_multi_hint'))
+        text = tr('marks_unclear').format(n=unclear) if unclear else msg + ('' if parts else tr('status_multi_hint'))
+        self.statusBar().showMessage(f"⚠ {tr('files_lost').format(n=lost)}   {text}" if lost else text)
         return True
+
+    @staticmethod
+    def _count_lost(candidates, file_headers):
+        """How many files are not there that should be: damaged, or not to be read."""
+        found = {str(path) for path, _ds in file_headers}
+        missing = [str(path) for path in candidates if str(path) not in found][:2000]
+        if not missing:
+            return 0
+        with ThreadPoolExecutor(8) as pool:
+            return sum(pool.map(is_lost, missing))
+
+    @staticmethod
+    def _twins(session):
+        """For _ViewerSession.twins"""
+        files, sides = {}, {}
+        for image in session.images():
+            at = hvm.image_of(image)[0], str(image[1].get('StudyInstanceUID') or '').strip()
+            if at[0]:
+                files.setdefault(at, {}).setdefault(str(image[0]), []).append(image)
+                sides.setdefault(at, set()).add(session.part_of[str(image[0])])
+        return {at: list(files[at].values()) for at, which in sides.items() if len(which) > 1}
+
+    @staticmethod
+    def _in_pairs(session):
+        """The series of a comparison: what goes together comes one after the other, so that the
+        arrows of the toolbar bring one pair after the other."""
+        studies = [[x for x in session.series_list if session.part_of[str(x[1][0][0])] == i] for i in (0, 1)]
+        rows = hv_look.side_by_side(*([pairs for _label, pairs in study] for study in studies))
+        numbers = itertools.count()
+        session.slots = [None if i is None else next(numbers) for row in rows for i in row]
+        return [studies[side][i] for row in rows for side, i in enumerate(row) if i is not None]
+
+    def _put_side_by_side(self, session):
+        """The first pair of a comparison, linked -> what to tell the user"""
+        grid, sync = session.grid, session.sync_manager
+        sync.ctrl_clear()
+        grid.set_layout('2x1' if self._auto_pick_layout(2) == '2x1' else '1x2')
+        session.layout_chosen = False
+        self._load_current_page()
+        for p in grid.panels:
+            if p.series:
+                sync.ctrl_add(p)
+        return ("⚠ " + tr('compare_others') + ".  " if session.n_patients > 1 else '') + tr('compare_done')
 
     # ── Library page ───────────────────────────────────────────
     def toggle_library(self):
@@ -6623,6 +7338,28 @@ class DicomViewer(QMainWindow):
             button.setToolTip(tr('tab_close_tip'))
         self._tabs.fit()
 
+    def _name_comparison(self, session):
+        lines, names, days = [], [], []
+        for i in (0, 1):
+            heads = [pairs[0][1] for _label, pairs in session.series_list if session.part_of[str(pairs[0][0])] == i]
+            if not heads:                   # nothing of it could be read
+                continue
+            name = _person_name(_tag(heads[0], 'PatientName', '')) or _tag(heads[0], 'PatientID', '') or 'Anonymous'
+            day = _fmt_date(_tag(heads[0], 'StudyDate', ''))
+            names.append(name)
+            days.append(day or '?')
+            lines.append('  '.join(x for x in (
+                name, _tag(heads[0], 'PatientID', ''), day, '/'.join(sorted({_tag(d, 'Modality', '') for d in heads} - {''})),
+                '' if session.grid.hiding else _tag(heads[0], 'StudyDescription', '')) if x))
+        if session.n_patients > 1:
+            session.title, session.short_titles = ' ↔ '.join(f"{n} {d}" for n, d in zip(names, days)), (' ↔ '.join(names),)
+        else:
+            session.title = f"{names[0]} · {' ↔ '.join(days)}"
+            session.short_titles = f"{names[0]} ↔", names[0]
+        session.tip = '\n'.join(lines)
+        session.sidebar.study_info.setText('\n'.join([' ↔ '.join(dict.fromkeys(names)), ' ↔ '.join(days)]))
+        self._refresh_tab(session)
+
     def _name_session(self, session):
         """Tab title and tooltip from what was loaded into the session."""
         firsts = [pairs[0][1] for _label, pairs in session.series_list if pairs]
@@ -6634,6 +7371,9 @@ class DicomViewer(QMainWindow):
         date = _fmt_date(_tag(ds, 'StudyDate', ''))
         mods = '/'.join(sorted({_tag(d, 'Modality', '') for d in firsts} - {''}))
         path = str(session.source) if os.path.exists(str(session.source)) else ''
+        if session.parts:
+            self._name_comparison(session)
+            return
         if session.n_patients > 1:
             folder = os.path.basename(path.rstrip('/\\')) or name
             session.title, session.short_titles = tr('tab_patients').format(name=folder, n=session.n_patients), ()
@@ -6807,20 +7547,20 @@ class DicomViewer(QMainWindow):
         self._update_tab_strip()
         self._tell_studies()
 
-    def _hides_diagnosis(self, source):
-        return self.library_page is not None and self.library_page.hides_diagnosis(source)
+    def _hides_diagnosis(self, session):
+        return self.library_page is not None and any(map(self.library_page.hides_diagnosis, session.sources()))
 
     def _on_hiding_changed(self):
         for session in self._sessions:
-            source, hides = session.source, self._hides_diagnosis(session.source)
-            session.grid.hide_diagnosis(hides or session.grid.hiding and self.library_page.left_hidden(source))
+            session.grid.hide_diagnosis(self._hides_diagnosis(session) or session.grid.hiding and any(
+                self.library_page.left_hidden(source) for source in session.sources() if source))
             self._name_session(session)
 
     def _close_sources(self, sources, reading):
         """Close the tabs of studies whose files are about to be deleted (taken
         out of a collection): slices not read yet could not be shown any more.
         Adds the reads that are still under way to `reading`."""
-        for session in [s for s in self._sessions if s.source in sources]:
+        for session in [s for s in self._sessions if any(x in sources for x in s.sources())]:
             self._close_session(session)
         for key in sources:
             _header_cache.pop(key, None)
@@ -6836,8 +7576,14 @@ class DicomViewer(QMainWindow):
         a_others = menu.addAction(tr('tab_close_others'))
         a_all    = menu.addAction(tr('tab_close_all'))
         a_others.setEnabled(len(self._sessions) > 1)
+        others = self._others_to_compare(target)
+        compare = menu.addMenu(tr('compare_menu'))
+        compare.setEnabled(bool(others))
+        with_ = {compare.addAction(other.title.replace('&', '&&')): other for other in others}
         chosen = menu.exec(self._tabs.mapToGlobal(pos))
-        if chosen is a_close:
+        if chosen in with_:
+            self._compare_tabs(target, with_[chosen])
+        elif chosen is a_close:
             self._close_session(target)
         elif chosen is a_others:
             for other in [x for x in self._sessions if x is not target]:
@@ -6871,6 +7617,10 @@ class DicomViewer(QMainWindow):
         if series_uid:
             self._focus_series(series_uid, image)
 
+    def _compare_from_library(self, parts):
+        if not self.compare(parts):
+            self._show_library(True)
+
     def _focus_series(self, series_uid, image=''):
         found = [i for i, (_label, pairs) in enumerate(self._series_list)
                  if pairs and str(getattr(pairs[0][1], 'SeriesInstanceUID', '')) == series_uid]
@@ -6881,19 +7631,20 @@ class DicomViewer(QMainWindow):
         if not found:
             return
         idx = found[0]
-        grid, ps, wanted = self.viewer_grid, self._page_size(), self._series_list[idx][1]
+        grid, wanted = self.viewer_grid, self._series_list[idx][1]
 
         def shown():
             """The panels that show it, the active one first: anything can have been put into any."""
             return sorted((p for p in grid.panels if p.series and p.keys is None and p.series[0][1] is wanted[0][1]),
                           key=lambda p: p is not grid.active_panel)
-        if not shown() and len(grid.panels) > 1 and idx // ps != self._series_page:
-            self._series_page = idx // ps
+        if not shown() and len(grid.panels) > 1 and self._page_of(idx) != self._series_page:
+            self._series_page = self._page_of(idx)
             self._load_current_page()
         if shown():
             grid._activate(shown()[0])
         else:
             grid.load_to_active(wanted)
+            self._follow_series()
         self.sidebar.lw.setCurrentRow(idx)
 
     def start_library(self, show):
@@ -6930,6 +7681,7 @@ class DicomViewer(QMainWindow):
     def _on_series_double_click(self, idx):
         if 0 <= idx < len(self._series_list):
             self.viewer_grid.load_to_active(self._series_list[idx][1])
+            self._follow_series()
             self.sidebar.lw.setCurrentRow(idx)
 
     def _show_series(self, idx, panel):
@@ -6950,8 +7702,17 @@ class DicomViewer(QMainWindow):
         - ?덈줈 ?앷릿 鍮??⑤꼸? ?ъ씠?쒕컮??誘몄궗???쒕━利덈줈 梨꾩?
         """
         grid = self.viewer_grid
-        grid.set_layout(mode)
         self._session.layout_chosen = True
+        if mode == '1x1' and len(grid.panels) > 1:
+            self._keep_panels()                 # for Space, whichever way it became one
+        if self._session.slots:
+            self._lay_out_pairs(mode)
+        if mode != '1x1':
+            grid.forget_multi_state()           # these are the panels now, not those from before
+        if self._session.slots or self._lay_out_in_order(mode):
+            return
+        n_before = len(grid.panels)
+        grid.set_layout(mode)
 
         if not self._series_list:
             self._update_page_label()
@@ -6982,7 +7743,7 @@ class DicomViewer(QMainWindow):
 
         # 鍮??⑤꼸??誘몄궗???쒕━利덈줈 ?쒖꽌?濡?梨꾩?
         next_i = 0
-        for p in grid.panels:
+        for p in grid.panels if len(grid.panels) > n_before else ():
             if p.series:
                 continue
             while next_i < len(self._series_list) and next_i in used_idx:
@@ -6999,11 +7760,153 @@ class DicomViewer(QMainWindow):
         if first_path is not None:
             for i, (_, s) in enumerate(self._series_list):
                 if _first_path(s) == first_path:
-                    self._series_page = i // self._page_size()
+                    self._series_page = self._page_of(i)
                     break
+        self._follow_series()                   # (of key images the first path says nothing)
         self._update_page_label()
         self.statusBar().showMessage(tr('status_layout').format(
             mode=mode, shown=len(used_idx), total=len(self._series_list)))
+
+    def _lay_out_in_order(self, mode):
+        """Another layout for panels that have the series as the arrows put them there: it is the page with
+        the series of the active panel, full as with the arrows.  Those that were on screen are looked at as
+        before, and of them those that went together still do.  -> False, and nothing is done: the user has
+        put something else there, or there is one panel, or will be."""
+        grid, before = self.viewer_grid, self._numbers_here()
+        here, (rows, columns) = self._on_page(self._series_page), grid.LAYOUTS[mode]
+        size, alone = rows * columns, len(here) == 1                # (one alone is in all the panels)
+        if not here or min(len(before), size) < 2 or before != (
+                here * len(before) if alone else here + [None] * (len(before) - len(here))):
+            return False
+        if alone and size < len(before) and here[0] % size == 0 and here[0] == len(self._series_list) - 1:
+            return False                        # it is alone there, too: those that are there
+        k = next((k for k, p in enumerate(grid.panels) if p is grid.active_panel and p.series), 0)
+        looks, links, known = [p.view() for p in grid.panels], self.sync_manager.links(), self._known_by(before)
+        now = self._open_page_with(before[k], mode)
+        places = {what: n for n, what in enumerate(self._known_by(now))}
+        if known[k] not in places:              # of several only one is left: the active one
+            first = known.index((before[k], 0))
+            known[first], known[k] = known[k], known[first]
+        self._link_as_opened([(places[known[n]], at) for n, at in links if known[n] in places],
+                             {places[what]: look for what, look in zip(known, looks) if look['series'] and what in places})
+        grid._activate(grid.panels[places[known[k]]])
+        self.statusBar().showMessage(tr('status_layout').format(
+            mode=mode, shown=len(set(now) - {None}), total=len(self._series_list)))
+        return True
+
+    def _open_page_with(self, i, mode):
+        """Several panels with the page that series number i is on -> the numbers of those in them"""
+        self.viewer_grid.set_layout(mode, [])
+        self._series_page = self._page_of(i)
+        self._load_current_page()
+        return self._numbers_here()
+
+    def _numbers_here(self):
+        """Which series each panel has, or None, see _number_of()."""
+        return [self._number_of(p.view()) for p in self.viewer_grid.panels]
+
+    def _remember_pairs(self):
+        """Before one panel takes the place of several: how they are looked at, and what goes together."""
+        session, sync, here = self._session, self.sync_manager, self._numbers_here()
+        if session.slots and len(here) > 1:
+            links, seats = sync.links() if sync.is_active else [], self._seats(self.viewer_grid._mode)
+            session.looked = {i: p.view() for p, i in zip(self.viewer_grid.panels, here)
+                              if i is not None and not p.keys}
+            places = dict(zip(seats, self._known_by([here[n] for n in seats])))
+            session.linked = {places.get(n, (here[n], 0)): at for n, at in links if n in places or here[n] is not None}
+            session.seats = [seats.index(n) for n, _at in links if n in seats]
+
+    def _lay_out_pairs(self, mode):
+        """Another layout for a comparison.  What goes together stays beside each other, and what has no
+        counterpart beside an empty panel: it is the page with the series of the active panel, and each
+        is looked at as before.  Where the user has put something else the panels keep what they have.
+        One panel was a closer look at one of several: it goes on from those, as with Space."""
+        session, grid, sync = self._session, self.viewer_grid, self.sync_manager
+        if mode == grid._mode:
+            return
+        self._remember_pairs()
+        before, looks = self._numbers_here(), [p.view() if p.series else None for p in grid.panels]
+        k = next((k for k, p in enumerate(grid.panels) if p is grid.active_panel and p.series),
+                 next((k for k, look in enumerate(looks) if look), 0))
+        was, page, links, alone = grid._mode, self._series_page, sync.links(), len(before) == 1
+        if alone and (there := self._place_in_saved(before[0])) is not None:
+            k, look = there, looks[0]
+            was, page, links = grid._saved_multi_mode, session.zoomed_from, grid._saved_links
+            looks = [view if view['series'] else None for view, _tags, _annotations in grid._saved_multi]
+            looks[k] = look
+            before = [look and self._number_of(look) for look in looks]
+        # From here on by the places that pairs are in (_seats), if everything is in one of those.
+        places, into = self._seats(was), self._seats(mode)
+        if any(look for n, look in enumerate(looks) if n not in places):
+            rows, columns = grid.LAYOUTS[mode]
+            places, into = range(len(looks)), range(rows * columns)
+        size, k = len(into), places.index(k)
+        before, looks = [before[n] for n in places], [looks[n] for n in places]
+        links = [(places.index(n), at) for n, at in links if n in places]
+        step = len(self._seats(was))
+        here = session.slots[page * step:(page + 1) * step]
+        as_laid = before[k] is not None and (
+            len(before) == 1 or before == here + [None] * (len(before) - len(here)))
+        following = session.slots[(page + 1) * step:] if len(before) > 1 else []
+        grid.set_layout(mode, [])
+        if as_laid:
+            self._series_page = self._page_of(before[k])
+            now = self._on_page(self._series_page)
+            now += [None] * (size - len(now))
+            views = {**session.looked, **{i: look for i, look in zip(before, looks) if i is not None}}
+            looks, k = [views.get(i) for i in now], now.index(before[k])
+            links = [(n, session.linked[what]) for n, what in enumerate(self._known_by(now)) if what in session.linked]
+        else:                                   # (one series can be in two of them, at two places)
+            filled = max((n + 2 - n % 2 for n, look in enumerate(looks) if look), default=0)
+            first = min(k // size * size, max(0, filled - size))    # (as in ViewerGrid.set_layout)
+            now, looks, k = before[first:first + size], looks[first:first + size], k - first
+            links = [(n - first, at) for n, at in links if first <= n < first + size]
+            now += [None] * (len(now) % 2)
+            for pair in zip(following[::2], following[1::2]):
+                if len(now) + 2 <= size and not set(pair) - {None} & set(now):
+                    now += pair
+            self._series_page = page if mode == was else self._page_of(next((i for i in now if i is not None), 0))
+        if session.seats and len(links) < 2:    # others than those that were linked: as with the arrows
+            links = [(n, None) for n in session.seats if n < size]
+            if len(links) < 2:
+                links = [(n, None) for n in range(size)] if size == 2 else []
+        now, looks = ((of + [None] * size)[:size] for of in (now, looks))
+        new = {n for n, at in links if at is None}
+        for n, (i, look) in enumerate(zip(now, looks)):
+            p = grid.panels[into[n]]
+            if i is not None and (look is None or n in new):
+                p.load_series(self._series_list[i][1])
+            elif look is not None:
+                p.adopt(look, same_size=False)
+        self._link_as_opened([(into[n], at) for n, at in links],
+                             {into[n]: looks[n] for n in new if looks[n] is not None})
+        grid._activate(grid.panels[into[k]])
+        if alone:                               # it may have been paged alone in between
+            sync.broadcast_scroll(grid.active_panel)
+        self._update_page_label()
+        self.statusBar().showMessage(tr('status_layout').format(
+            mode=mode, shown=sum(bool(p.series) for p in grid.panels), total=len(self._series_list))
+            + (f"   {tr('compare_alone')}" if self._some_alone(now) else ''))
+
+    def _place_in_saved(self, i):
+        """Which of the panels that Space comes back to has series number i, or None.  The one that was
+        active, if it is in several."""
+        grid = self.viewer_grid
+        there = [self._number_of(view) for view, _tags, _annotations in grid._saved_multi]
+        if i is None or i not in there:
+            return None
+        return grid._saved_multi_active if there[grid._saved_multi_active] == i else there.index(i)
+
+    def _link_as_opened(self, links, looks):
+        """Link panels; those that were not before go by the images that are on screen when a series is
+        opened, and only then are looked at as they were.  looks: number of a panel -> view()"""
+        sync = self.sync_manager
+        sync.link_again(links)
+        if looks:
+            links = sync.links()
+            for n, look in looks.items():
+                self.viewer_grid.panels[n].adopt(look, same_size=False)
+            sync.link_again(links)
 
     def _toggle_play(self):
         """S: play or stop the clip of the active panel, and those of the panels
@@ -7059,7 +7962,8 @@ class DicomViewer(QMainWindow):
             "<h2>Hwang Viewer for Radiologic Presentation</h2>"
             f"<p><b>v{APP_VERSION}</b></p>"
             f"<p>{tr('about_desc')}</p>"
-            "<p>© 2026 Sungil Hwang<br>"
+            f"<p><b>{tr('not_for_diagnosis')}</b></p>"
+            "<p>© 2026–2027 Sungil Hwang<br>"
             "Department of Radiology<br>"
             "Seoul National University Bundang Hospital</p>"
             "<p><b>License:</b> Apache License 2.0<br>"
@@ -7068,27 +7972,52 @@ class DicomViewer(QMainWindow):
             "<p style='color:#888;'>Built with Python, PyQt6, and pydicom</p>"
         )
 
+    def _keep_panels(self):
+        """Before one panel takes the place of several: what Space comes back to."""
+        self.viewer_grid.save_multi_state()
+        self._session.zoomed_from = self._series_page
+        self._remember_pairs()
+
     def _toggle_panel_zoom(self):
         """Toggle active panel between 1x1 zoom and previous multi-panel layout."""
-        if self.viewer_grid._mode == '1x1':
-            # 1횞1 ??吏곸쟾 multi ?덉씠?꾩썐 蹂듭썝
-            if self.viewer_grid.restore_multi_state():
-                mode = self.viewer_grid._mode
-                self.statusBar().showMessage(tr('status_restore_mode').format(mode=mode))
-            else:
-                self._load_current_page()
-                self.statusBar().showMessage(tr('status_restore_multi'))
-        else:
-            # multi ??1횞1: ?꾩옱 ?곹깭 ??????쒖꽦 ?⑤꼸 ?뺣?
-            active = self.viewer_grid.active_panel
+        grid = self.viewer_grid
+        if grid._mode != '1x1':
+            active = grid.active_panel
             if active and active.series:
-                self.viewer_grid.save_multi_state()        # ???곹깭 ???
-                state = (active.series[:], active.idx, active.wl, active.ww, active.zoom,
-                         active.initial_wl, active.initial_ww, active.keys,
-                         active.player.on)
-                self.viewer_grid.set_layout('1x1')
-                self.viewer_grid.panels[0].adopt(*state)
+                self._keep_panels()
+                view = active.view()
+                grid.set_layout('1x1', [])
+                grid.panels[0].adopt(view, same_size=False)
+                self._follow_series()
                 self.statusBar().showMessage(tr('status_zoom_1x1'))
+        elif grid._saved_multi:
+            # To the panels as they were, if the series on screen is in one of them: it may be another by now.
+            now = self._number_of(grid.panels[0].view())
+            place = self._place_in_saved(now)
+            if now is None or place is not None:
+                grid.restore_multi_state(place)
+                self._series_page = self._session.zoomed_from
+                self._update_page_label()
+            else:
+                self._go_to_page_with(now, grid._saved_multi_mode)
+            self.statusBar().showMessage(tr('status_restore_mode').format(mode=grid._mode))
+        else:
+            self._load_current_page()
+            self.statusBar().showMessage(tr('status_restore_multi'))
+
+    def _go_to_page_with(self, i, mode):
+        """From one panel back to several, which are to show other series than before: those of the page
+        with series number i, which goes on as it is on screen."""
+        grid, sync = self.viewer_grid, self.sync_manager
+        if self._session.slots:
+            self._lay_out_pairs(mode)
+        else:
+            view, links = grid.panels[0].view(), grid._saved_links
+            k = self._open_page_with(i, mode).index(i)
+            self._link_as_opened([(n, None) for n, _at in links], {k: view})
+            grid._activate(grid.panels[k])
+            sync.broadcast_scroll(grid.panels[k])
+        grid.forget_multi_state()
 
     def _reset_active(self):
         """?쒖꽦 ?⑤꼸??W/L留?由ъ뀑. zoom怨?pan? ?좎? (Reset Position???곕줈 ?대떦)."""
@@ -7099,6 +8028,7 @@ class DicomViewer(QMainWindow):
                 p.ww = p.initial_ww
             else:
                 p._auto_wl()
+            p.inverted = False
             p._render()
             if p.sync_manager and p.sync_manager.is_active:
                 p.sync_manager.broadcast_wl(p, p.wl, p.ww)
@@ -7116,7 +8046,7 @@ class DicomViewer(QMainWindow):
         if tool != 'none':
             self.viewer_grid.show_drawn()
             self.statusBar().showMessage(
-                tr('mark_outline') if tool == 'polygon' else f"Annotation: {tool}")
+                tr(f'mark_{tool}') if tool in ('polygon', 'angle') else f"Annotation: {tool}")
         else:
             self.statusBar().showMessage(tr('status_pointer'))
 
@@ -7207,7 +8137,11 @@ class DicomViewer(QMainWindow):
         if p is None or not p.series:
             return
         p.player.stop()
-        on = self.marks.toggle_key(p.series[p.idx], (p.wl, p.ww))
+        image = p.series[p.idx]
+        if self.marks.key_to_draw(image) is None and (why := self.marks.why_not(image)):
+            self.statusBar().showMessage(why, 10000)
+            return
+        on = self.marks.toggle_key(image, p.window_to_mark())
         self.statusBar().showMessage(tr('key_on' if on else 'key_off'), 4000)
 
     def _show_key_images(self):
@@ -7238,14 +8172,17 @@ class DicomViewer(QMainWindow):
         self.statusBar().showMessage(tr('key_shown').format(n=len(images)), 8000)
 
     def _save_measurements(self):
-        """What was measured in the study of this tab, as a table."""
-        there = {}                      # (the same image may be there twice, and say two names)
+        """What was measured in the study of this tab, or in both of a comparison, as a table."""
+        session = self._session
+        there, part = {}, {}            # (the same image may be there twice, and say two names)
         for _label, pairs in self._series_list:
             for image in pairs:
-                there.setdefault(self.marks.key(image), []).append(image[1])
-        self.library_page.measured_dialog(self._session.source, [
-            (m, headers) for key, headers in there.items() for m in self.marks.on(key)
-            if m['type'] in hvm.MEASURED and 'value' in m])
+                key = self.marks.key(image)
+                there.setdefault(key, []).append(image[1])
+                part.setdefault(key, session.part_of.get(str(image[0]), 0))
+        self.library_page.measured_parts([(source, [
+            (m, headers) for key, headers in there.items() if part[key] == i for m in self.marks.on(key)
+            if m['type'] in hvm.MEASURED and 'value' in m]) for i, source in enumerate(session.sources())])
 
     def _toggle_pan_mode(self):
         pan = not self._pan_mode
@@ -7294,10 +8231,8 @@ class DicomViewer(QMainWindow):
         for p in self.viewer_grid.panels:
             p._clip_bar.capture(True)
             crosshair_backup.append((p, p._crosshair))
-            if p._crosshair is not None:
-                p._crosshair = None
-                if p._raw_pix:
-                    p._make_display()
+            p._crosshair = None
+            p.update()
         QApplication.processEvents()
 
         def on_done(rect):
@@ -7318,10 +8253,8 @@ class DicomViewer(QMainWindow):
                     active.update()
                 for p, ch in crosshair_backup:
                     p._clip_bar.capture(False)
-                    if ch is not None:
-                        p._crosshair = ch
-                        if p._raw_pix:
-                            p._make_display()
+                    p._crosshair = ch
+                    p.update()
 
         sel = _AreaSelector(self.viewer_grid, on_done)
         sel.show()
@@ -7357,6 +8290,7 @@ class DicomViewer(QMainWindow):
         """紐⑤뱺 ?꾩튂 愿???곹깭 由ъ뀑: 媛? ?⑤꼸 ?대룞, 紐⑤뱺 ?⑤꼸??zoom + pan + W/L."""
         self.viewer_grid.reset_image_offset()
         for p in self.viewer_grid.panels:
+            p._pan_offset_x = p._pan_offset_y = 0
             if p.series:
                 p.zoom = 1.0
                 if p.initial_wl is not None and p.initial_ww is not None:
@@ -7364,12 +8298,9 @@ class DicomViewer(QMainWindow):
                     p.ww = p.initial_ww
                 else:
                     p._auto_wl()
-                p._pan_offset_x = 0
-                p._pan_offset_y = 0
+                p.turn, p.inverted = hv_look.AS_IT_IS, False
                 p._render()
             else:
-                p._pan_offset_x = 0
-                p._pan_offset_y = 0
                 p.update()
         self.statusBar().showMessage(tr('status_position_reset'))
 
@@ -7477,6 +8408,7 @@ def main():
     pal.setColor(QPalette.ColorRole.ButtonText,      QColor(210, 210, 210))
     pal.setColor(QPalette.ColorRole.Highlight,       QColor(0,   100, 200))
     pal.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
+    pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(140, 140, 140))
     app.setPalette(pal)
 
     win = DicomViewer()

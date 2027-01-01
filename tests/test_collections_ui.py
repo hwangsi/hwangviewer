@@ -663,8 +663,8 @@ class CollectionPageTests(Waits, unittest.TestCase):
         head, *rows = cells(book)
         self.assertEqual(head, [
             'Patient', 'ID', 'Subject no.', 'Group', 'Timepoint', 'Date', 'Description', 'Modality', 'Series no.',
-            'Series', 'Image no.', 'Frame', 'Measured with', 'Length (mm)', 'Length (px)', 'Area (mm²)', 'Area (px²)',
-            'Mean', 'SD', 'Min', 'Max', 'Unit', 'Study UID', 'SOP Instance UID'])
+            'Series', 'Image no.', 'Frame', 'Measured with', 'Length (mm)', 'Length (px)', 'Angle (°)',
+            'Area (mm²)', 'Area (px²)', 'Mean', 'SD', 'Min', 'Max', 'Unit', 'Study UID', 'SOP Instance UID'])
         rows = {(r['Patient'], r['Measured with']): r for r in (dict(zip(head, r)) for r in rows)}
         self.assertEqual(len(rows), 3)
         a, b, c = rows['김영희', 'Distance'], rows['김영희', 'Polygon'], rows['이철수', 'Distance']
@@ -683,7 +683,7 @@ class CollectionPageTests(Waits, unittest.TestCase):
         with mock.patch.object(self.page, '_ask_table', side_effect=lambda _t, name, names: seen.append(
                 (name, names)) or book):
             self.page.measurements_dialog([self.lee])
-        self.assertEqual((seen[-1], len(cells(book)), len(cells(book)[0])), (('measurements', True), 2, 21))
+        self.assertEqual((seen[-1], len(cells(book)), len(cells(book)[0])), (('measurements', True), 2, 22))
 
     def test_table_of_measurements_on_deidentified_copies(self):
         self.draw(self.kim, ('polygon', {'value': self.AREA}))

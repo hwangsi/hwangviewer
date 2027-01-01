@@ -2013,16 +2013,28 @@ class Library:
             out.append(_abs(root, rel))
         return out
 
+    def places_of(self, paths, real=False):
+        """{(UID under which the study of a file is listed, id of its folder)} for files.
+        real: by where a link leads to.  This asks the disk."""
+        conn, found = self._conn(), set()
+        roots = conn.execute("SELECT id, path FROM root").fetchall()
+        if real:
+            follow = lru_cache(maxsize=None)(os.path.realpath)
+            paths = [os.path.join(follow(os.path.dirname(path)), os.path.basename(path)) for path in paths]
+            roots = [(rid, _norm_path(follow(root))) for rid, root in roots if self.root_online(rid)]
+        for path in map(_norm_path, paths):
+            for rid, root in roots:
+                row = conn.execute("SELECT se.study_uid FROM file f JOIN series se ON se.id = f.series_id "
+                                   "WHERE f.root_id=? AND f.relpath=?", (rid, _rel_to(path, root))
+                                   ).fetchone() if _is_inside(path, root) else None
+                if row:
+                    found.add((row[0], rid))
+                    break
+        return found
+
     def study_at(self, path):
         """UID under which the study of a file is listed, '' if the file is not."""
-        path, conn = _norm_path(path), self._conn()
-        for rid, root in conn.execute("SELECT id, path FROM root").fetchall():
-            if _is_inside(path, root):
-                row = conn.execute("SELECT se.study_uid FROM file f JOIN series se ON se.id = f.series_id "
-                                   "WHERE f.root_id=? AND f.relpath=?", (rid, _rel_to(path, root))).fetchone()
-                if row:
-                    return row[0]
-        return ''
+        return next((uid for uid, _rid in self.places_of([path])), '')
 
     # ── what the user entered ─────────────────────────────────
     def _set_user(self, study_uids, column, value):
