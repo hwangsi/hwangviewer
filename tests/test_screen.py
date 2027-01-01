@@ -76,7 +76,7 @@ class ScreenTests(Waits, unittest.TestCase):
             panel._make_display()
         else:
             self.app.sendEvent(panel, QEvent(dv._RATIO_CHANGE))
-        self.assertEqual(panel._disp_pix.devicePixelRatio(), ratio)
+        self.assertEqual(panel._disp_pix.devicePixelRatio(), 1.0 if panel._in_part else ratio)
 
     def copied(self, copy=None):
         """-> the picture that Copy Img, or this, puts on the clipboard, in place of what is there"""
@@ -127,20 +127,24 @@ class ScreenTests(Waits, unittest.TestCase):
                 top, bottom = round(box.top() * ratio) + 20, round((box.top() + box.height()) * ratio) - 20
                 seen = self.on_screen(panel, ratio)[top:bottom, left:right]
                 # (half a pixel may be rounded either way, but in all of the image alike)
-                self.assertTrue(any(np.array_equal(seen, once[top - y - dy:bottom - y - dy, left - x - dx:right - x - dx])
-                                    for dy in (0, -1, 1) for dx in (0, -1, 1)), (ratio, zoom, pan))
+                off = min(float(np.abs(seen.astype(int) - once[top - y - dy:bottom - y - dy, left - x - dx:right - x - dx]
+                                       ).mean()) for dy in (0, -1, 1) for dx in (0, -1, 1))
+                # Enlarged, only what is seen is made, by the painter: it rounds in its own way.
+                self.assertLessEqual(off, 6.0 if panel._in_part else 0.0, (ratio, zoom, pan))
         # and is in the same place at every scale: the annotations go by that
         self.assertEqual(len(sizes), 2, sizes)
 
     def test_enlarged_a_lot_it_needs_no_more_memory_than_before(self):
         panel = self.lines(400, 300)
         self.at_scale(panel, 2.0)
-        for zoom, whole in ((1.0, True), (2.5, True), (9.0, False)):
+        for zoom, whole in ((1.0, True), (1.3, True), (9.0, False), (30.0, False)):
             panel.zoom = zoom
             panel._make_display()
             size, pix = panel._disp_size, panel._disp_pix
-            self.assertLessEqual(pix.width() * pix.height(), max(4100 * 4100, size.width() * size.height()))
+            self.assertAlmostEqual(size.width() / panel.letterbox().width(), zoom, delta=zoom / 100)
+            self.assertLessEqual(pix.width() * pix.height(), 4100 * 4100)   # up to v4.11.0 gigabytes at 30
             self.assertEqual(pix.devicePixelRatio() == 2.0, whole, zoom)
+            self.assertEqual(panel._in_part, not whole)
 
     def test_a_copy_of_the_image_is_the_image_and_nothing_else(self):
         """Up to v4.9.3 the empty margins of the panel were in it: more than half on a wide screen."""
@@ -269,14 +273,14 @@ class ScreenTests(Waits, unittest.TestCase):
         panel._crosshair = (300.0, 800.0)                       # row, column
         for ratio in (1.0, 1.5, 2.0):
             self.at_scale(panel, ratio)
-            img = panel._disp_pix.toImage()
-            size = panel._disp_size
-            x, y = int(800 * size.width() / 1100), int(300 * size.height() / 1500)
-            row = [img.pixelColor(k, int((y - 0) * ratio)) for k in range(img.width())]
+            size, box = panel._disp_size, panel.letterbox()
+            img = self.on_screen(panel, ratio, grey=False).toImage()
+            x, y = box.left() + int(800 * size.width() / 1100), box.top() + int(300 * size.height() / 1500)
+            row = [img.pixelColor(k, int(y * ratio)) for k in range(img.width())]
             cyan = [c.green() > 200 and c.red() < 90 for c in row]
-            self.assertGreater(sum(cyan), img.width() * .4, ratio)            # the dashes
+            self.assertGreater(sum(cyan), size.width() * ratio * .4, ratio)            # the dashes
             column = [img.pixelColor(int(x * ratio), k) for k in range(img.height())]
-            self.assertGreater(sum(c.green() > 200 and c.red() < 90 for c in column), img.height() * .4, ratio)
+            self.assertGreater(sum(c.green() > 200 and c.red() < 90 for c in column), size.height() * ratio * .4, ratio)
 
     # ── what lies on the image ──
     def test_the_sync_badge_leaves_the_name_free(self):
@@ -536,7 +540,10 @@ class ScreenTests(Waits, unittest.TestCase):
             win.showNormal()
             win.resize(width, height)
             self.pump(0.05)
-            self.assertEqual(bool(win._toolbar2.actions()), win.width() < 2000)          # a second row of them
+            rows = [tb for tb in win._dynamic_toolbars if tb.actions()]
+            self.assertEqual(len(rows) > 1, sum(win._tb_widths) > int(win.width() * 0.98) - 24)
+            if width >= 1440:                       # the laptop: two rows of buttons, not three
+                self.assertLessEqual(len(rows), 2)
             self.assertGreaterEqual(sizes[0].height(), win.minimumSizeHint().height())
             self.assertGreaterEqual(sizes[0].height(), int(height * 0.8))
             self.assertLessEqual(sizes[0].height(), height)

@@ -14,7 +14,7 @@ import html
 import string
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QDialog, QTabWidget, QTextBrowser, QVBoxLayout
+from PyQt6.QtWidgets import QDialog, QLabel, QTabWidget, QTextBrowser, QVBoxLayout
 
 LANGS = ('ko', 'en', 'es', 'ja', 'zh')
 
@@ -79,23 +79,50 @@ _VIEWER = (
             ("{right}", (
                 "↕ WL (밝기), ↔ WW (대비)", "↕ WL (brightness), ↔ WW (contrast)", "↕ WL (brillo), ↔ WW (contraste)",
                 "↕ WL (明るさ)、↔ WW (コントラスト)", "↕ WL（亮度），↔ WW（对比度）")),
+            ("1 … 7", (
+                "CT의 W/L 프리셋: 복부, 폐, 뼈, 종격동, 간, 뇌, 혈관", "W/L presets for CT: abdomen, lung, bone, mediastinum, liver, brain, angio",
+                "W/L para TC: abdomen, pulmón, hueso, mediastino, hígado, cerebro, angio",
+                "CT の W/L プリセット: 腹部、肺、骨、縦隔、肝、脳、血管", "CT 的 W/L 预设：腹部、肺、骨、纵隔、肝、脑、血管")),
+            ("Ctrl+L", (
+                "W/L을 숫자로 넣기. 파일에 적힌 W/L은 툴바의 ◐ W/L에서 고르기",
+                "W/L as numbers. Those that the file suggests are under ◐ W/L on the toolbar",
+                "W/L con números. Los que propone el archivo están en ◐ W/L de la barra",
+                "W/L を数値で入力。ファイルに書かれた W/L はツールバーの ◐ W/L から", "以数值输入 W/L。文件自带的 W/L 在工具栏的 ◐ W/L 中选择")),
             ("P", (
                 "이동 모드 켜고 끄기. 켠 동안 {left}는 영상 옮기기",
                 "Panning on / off. While on, {left} moves the image",
                 "Desplazamiento sí / no. Activado, {left} mueve la imagen",
                 "移動モードのオン / オフ。オンの間は{left}で画像を動かす", "平移模式开 / 关。开启时{left}移动图像")),
             ("R", (
-                "활성 패널의 W/L 되돌리기 (확대와 위치는 그대로)", "Reset the W/L of the active panel (zoom and position stay)",
-                "Restablecer W/L del panel activo (conserva zoom y posición)",
-                "アクティブパネルの W/L を戻す (拡大と位置はそのまま)", "重置活动面板的 W/L（保留缩放和位置）")),
+                "활성 패널의 W/L과 반전 되돌리기 (확대와 위치는 그대로)",
+                "Reset W/L and inversion of the active panel (zoom and position stay)",
+                "Restablecer W/L e inversión del panel activo (conserva zoom y posición)",
+                "アクティブパネルの W/L と反転を戻す (拡大と位置はそのまま)", "重置活动面板的 W/L 和反色（保留缩放和位置）")),
             ("Ctrl+G", (
-                "모든 패널의 W/L, 확대, 위치, 간격 되돌리기", "Reset W/L, zoom, position and gaps of all panels",
-                "Restablecer W/L, zoom, posición y espacios de todos los paneles",
-                "全パネルの W/L・拡大・位置・間隔を戻す", "重置所有面板的 W/L、缩放、位置和间距")),
+                "모든 패널의 W/L, 확대, 방향, 반전, 위치, 간격 되돌리기",
+                "Reset W/L, zoom, orientation, inversion, position and gaps of all panels",
+                "Restablecer W/L, zoom, orientación, inversión, posición y espacios de todos los paneles",
+                "全パネルの W/L・拡大・向き・反転・位置・間隔を戻す", "重置所有面板的 W/L、缩放、方向、反色、位置和间距")),
             ("S", (
                 "클립 재생 / 정지 (영상 아래 막대의 ▶도 같음)", "Play / stop a clip (also ▶ on the bar below the image)",
                 "Reproducir / detener un clip (también ▶ en la barra bajo la imagen)",
                 "クリップの再生 / 停止 (画像下のバーの ▶ も同じ)", "播放 / 停止片段（图像下方的 ▶ 也可以）")),
+        ]),
+        (("🔄 방향과 반전", "🔄 Orientation and inversion", "🔄 Orientación e inversión", "🔄 向きと反転", "🔄 方向与反色"), [
+            (". / ,", ("오른쪽 / 왼쪽으로 90° 회전", "Turn right / left by 90°", "Girar 90° a la derecha / izquierda",
+                       "右 / 左に 90° 回転", "向右 / 向左旋转 90°")),
+            ("H / V", ("좌우 / 상하 뒤집기", "Flip left-right / top-bottom", "Voltear izquierda-derecha / arriba-abajo",
+                       "左右 / 上下反転", "左右 / 上下翻转")),
+            ("I", ("흑백 반전", "Invert black and white", "Invertir blanco y negro", "白黒反転", "黑白反色")),
+            ("", (
+                "영상 가장자리의 글자가 환자의 방향입니다 (R·L 오른쪽·왼쪽, A·P 앞·뒤, H·F 머리·발). 돌리면 글자도 따라 돕니다. "
+                "파일에 방향이 없으면 나오지 않습니다.",
+                "The letters at the edges are the sides of the patient (R/L, A anterior, P posterior, H head, F feet) and go along "
+                "when you turn the image. There are none if the file does not say.",
+                "Las letras de los bordes son los lados del paciente (R derecha, L izquierda, A anterior, P posterior, H cabeza, "
+                "F pies) y giran con la imagen. No aparecen si el archivo no lo indica.",
+                "端の文字は患者の向き (R 右、L 左、A 前、P 後、H 頭、F 足) で、画像を回すと一緒に動きます。ファイルに向きがなければ表示されません。",
+                "边缘的字母表示患者方位（R 右、L 左、A 前、P 后、H 头、F 足），随图像一起旋转。文件中没有方位信息时不显示。")),
         ]),
         (("⊞ 배치와 시리즈", "⊞ Layout and series", "⊞ Disposición y series", "⊞ レイアウトとシリーズ",
           "⊞ 布局与序列"), [
@@ -140,6 +167,18 @@ _VIEWER = (
                 "Cross-reference sí / no. Activado, el punto en que hace clic se muestra en los demás paneles",
                 "Cross-reference のオン / オフ。オンの間はクリックした位置が他のパネルにも表示される",
                 "Cross-reference 开 / 关。开启时，单击的位置会显示在其他面板中")),
+            ("Shift+{wheel}", (
+                "묶인 패널 가운데 이것만 넘기기. 그 뒤로는 맞춘 높이대로 함께 움직임 (추적 검사의 높이 맞추기)",
+                "Scrolls only this one of the linked panels; from then on they go together as you have matched them",
+                "Desplaza solo este de los paneles vinculados; después avanzan juntos tal como los haya igualado",
+                "連動中のこのパネルだけを送る。以後は合わせた高さのまま一緒に動く (経過比較の高さ合わせ)",
+                "仅翻动联动面板中的这一个；之后按对齐后的层面一起移动（用于随访对比）")),
+            ("L", (
+                "기준선 켜고 끄기. 활성 패널의 단면이 다른 방향의 패널에 주황색 선으로 보임",
+                "Reference lines on / off: where the slice of the active panel crosses the other panels, in orange",
+                "Líneas de referencia sí / no: dónde corta el plano del panel activo a los demás, en naranja",
+                "基準線のオン / オフ。アクティブパネルの断面が他の向きのパネルにオレンジの線で表示される",
+                "参考线开 / 关：活动面板的层面在其他方向的面板中以橙色线显示")),
             (("b0, b1000 … 단추", "Buttons b0, b1000 …", "Botones b0, b1000 …", "b0, b1000 … ボタン", "b0、b1000 … 按钮"), (
                 "DWI에서 그 b-value만 보기", "Only this b-value of a DWI series", "Solo ese valor b de una serie DWI",
                 "DWI でその b 値だけを表示", "仅显示 DWI 的该 b 值")),
@@ -151,15 +190,30 @@ _VIEWER = (
                 "태그와 주석 → 주석만 → 모두 숨김", "Tags and annotations → annotations only → neither",
                 "Etiquetas y anotaciones → solo anotaciones → nada", "タグと注釈 → 注釈のみ → すべて非表示",
                 "标签和标注 → 仅标注 → 全部隐藏")),
+            ("Ctrl+D", (
+                "영상의 DICOM 태그를 모두 보는 창. 검색할 수 있고, 영상을 넘기면 따라감",
+                "All DICOM tags of the image in a window of their own; you can search, and it follows the image",
+                "Todas las etiquetas DICOM de la imagen en otra ventana; permite buscar y sigue a la imagen",
+                "画像の DICOM タグをすべて表示するウィンドウ。検索でき、画像を送ると追従する",
+                "在单独窗口中显示图像的全部 DICOM 标签；可搜索，并随图像更新")),
+            ("", (
+                "마우스가 가리키는 화소의 값(CT는 HU)은 상태 표시줄 오른쪽에 나옵니다.",
+                "The value of the pixel under the mouse (HU in CT) is at the right end of the status bar.",
+                "El valor del píxel bajo el ratón (UH en TC) aparece a la derecha de la barra de estado.",
+                "マウスの下の画素の値 (CT は HU) はステータスバーの右端に出ます。", "鼠标所指像素的值（CT 为 HU）显示在状态栏右端。")),
         ]),
         (("✏️ 주석과 측정", "✏️ Annotations and measurements", "✏️ Anotaciones y medidas", "✏️ 注釈と計測",
           "✏️ 标注与测量"), [
-            ("Measure, Arrow, Text, ROI, Polygon", (
+            ("Measure, Angle, Arrow, Text, ROI, Polygon", (
                 "툴바나 Annotation 메뉴에서 고르고 영상 위에 그리기. 저장되어 다음에 열 때도 나옴",
                 "Choose one on the toolbar or in the Annotation menu and draw on the image. Kept, and there again next time",
                 "Elegir en la barra o en el menú Annotation y dibujar sobre la imagen. Se guardan para la próxima vez",
                 "ツールバーか Annotation メニューで選び、画像の上に描く。保存され、次に開いたときも表示される",
                 "在工具栏或 Annotation 菜单中选择后在图像上绘制。会保存，下次打开时仍然显示")),
+            ("Angle", (
+                "두 선을 차례로 끌거나 세 점을 클릭. 둘째 점이 꼭짓점", "Drag the two lines one after the other, or click three points; the second is the vertex",
+                "Arrastrar las dos líneas una tras otra, o hacer clic en tres puntos; el segundo es el vértice",
+                "2 本の線を順にドラッグするか 3 点をクリック。2 番目の点が頂点", "依次拖出两条线，或单击三点；第二点为顶点")),
             ("Polygon", (
                 "윤곽을 끌어서 따라 그리거나 한 점씩 클릭. 닫기: 더블클릭, 첫 점, 우클릭, Enter. 한 점 취소: Backspace",
                 "Drag along the outline, or click point by point. Close it: double-click, the first point, right-click, "
@@ -186,14 +240,15 @@ _VIEWER = (
                 "이 영상의 마지막 주석 지우기 / 되돌리기", "Delete the last annotation of this image / undo",
                 "Eliminar la última anotación de esta imagen / deshacer", "この画像の最後の注釈を削除 / 元に戻す",
                 "删除此图像的最后一个标注 / 撤销")),
-            ("CLR Ann / CLR All Ann", (
+            ("CLR / CLR All", (
                 "활성 패널의 시리즈 / 이 탭 전체의 주석 지우기", "Delete the annotations of the series in the active panel / of the whole tab",
                 "Eliminar las anotaciones de la serie del panel activo / de toda la pestaña",
                 "アクティブパネルのシリーズ / タブ全体の注釈を削除", "删除活动面板的序列 / 整个标签页的标注")),
             ("Annotation → Save Measurements...", (
-                "이 탭의 거리와 ROI 값을 Excel이나 CSV로 저장", "Save the distances and ROI values of this tab for Excel or as CSV",
-                "Guardar las distancias y los valores ROI de esta pestaña para Excel o como CSV",
-                "このタブの距離と ROI の値を Excel か CSV で保存", "将此标签页的距离和 ROI 值保存为 Excel 或 CSV")),
+                "이 탭의 거리, 각도, ROI 값을 Excel이나 CSV로 저장",
+                "Save the distances, angles and ROI values of this tab for Excel or as CSV",
+                "Guardar las distancias, los ángulos y los valores ROI de esta pestaña para Excel o como CSV",
+                "このタブの距離・角度・ROI の値を Excel か CSV で保存", "将此标签页的距离、角度和 ROI 值保存为 Excel 或 CSV")),
             ("", (
                 "거리가 mm가 아니라 px로 나오면 그 자리의 축척을 파일에서 확인할 수 없다는 뜻입니다.",
                 "A distance in px instead of mm means that the file gives no reliable scale at that place.",
@@ -208,6 +263,19 @@ _VIEWER = (
             ("Shift+K", (
                 "대표 영상만 보기 / 원래 시리즈로", "Key images only / back to the series", "Solo imágenes clave / volver a la serie",
                 "代表画像だけを表示 / 元のシリーズへ", "仅看关键图像 / 返回原序列")),
+        ]),
+        (("⇆ 두 검사 비교", "⇆ Comparing two studies", "⇆ Comparar dos estudios", "⇆ 2 つの検査の比較", "⇆ 两次检查对比"), [
+            (("탭 {context} → {compare_menu}", "{context} on a tab → {compare_menu}", "{context} en una pestaña → {compare_menu}",
+              "タブを{context} → {compare_menu}", "标签页{context} → {compare_menu}"), (
+                "두 검사를 한 탭에 나란히. 비슷한 시리즈끼리 짝이 되고 ◀ ▶로 다음 짝. View 메뉴에도 있음",
+                "Both studies side by side in one tab. Series that are alike are paired; ◀ ▶ goes to the next pair. Also in the View menu",
+                "Ambos estudios en paralelo en una pestaña. Las series parecidas se emparejan; ◀ ▶ pasa al par siguiente. También en View",
+                "2 つの検査を 1 つのタブに並べる。似たシリーズが組になり、◀ ▶ で次の組へ。View メニューにもある",
+                "在一个标签页中并排显示两次检查。相似的序列配成一对，◀ ▶ 切换到下一对。View 菜单中也有")),
+            ("{lib_compare}", (
+                "라이브러리에서 스터디 둘을 골라 {context}", "In the library: select two studies and {context}",
+                "En la biblioteca: seleccione dos estudios y {context}", "ライブラリで検査を 2 つ選んで{context}",
+                "在资料库中选择两个检查后{context}")),
         ]),
         (("📋 복사와 저장", "📋 Copying and saving", "📋 Copiar y guardar", "📋 コピーと保存", "📋 复制与保存"), [
             ("Ctrl+C / Ctrl+S", (
@@ -224,6 +292,18 @@ _VIEWER = (
                 "끌어서 고른 영역 복사 / 저장 (Esc = 취소)", "Copy / save an area that you drag open (Esc = cancel)",
                 "Copiar / guardar el área que marque arrastrando (Esc = cancelar)",
                 "ドラッグで選んだ領域をコピー / 保存 (Esc = キャンセル)", "复制 / 保存拖动选取的区域（Esc = 取消）")),
+            ("Ctrl+M", (
+                "넘기는 모습이나 클립을 동영상으로 저장. MP4(강의, 전송)나 GIF. 환자 정보는 고를 때만 들어감",
+                "Saves the scrolling or a clip as a movie: MP4 or GIF. Patient details go in only if you choose so",
+                "Guarda el recorrido o un clip como vídeo: MP4 o GIF. Los datos del paciente solo se incluyen si lo elige",
+                "送る様子やクリップを動画で保存。MP4 か GIF。患者情報は選んだときだけ入る",
+                "将翻页过程或片段保存为视频：MP4 或 GIF。仅在选择时才包含患者信息")),
+            ("File → Save PowerPoint...", (
+                "대표 영상이나 지금 화면을 슬라이드로 저장. 영상마다 따로 옮길 수 있음",
+                "Saves the key images, or the panels as they are, as slides; each image can be moved by itself",
+                "Guarda las imágenes clave, o los paneles como están, en diapositivas; cada imagen se puede mover por separado",
+                "代表画像や今の画面をスライドとして保存。画像は 1 枚ずつ動かせる",
+                "将关键图像或当前画面保存为幻灯片；每幅图像可单独移动")),
         ]),
     ),
 )
@@ -479,6 +559,10 @@ class HelpWindow(QDialog):
         box = QVBoxLayout(self)
         box.setContentsMargins(8, 8, 8, 8)
         box.addWidget(self.tabs)
+        self.notice = QLabel()
+        self.notice.setWordWrap(True)
+        self.notice.setStyleSheet("color:#e0a040; padding:4px 10px;")
+        box.addWidget(self.notice)
         room = (parent.screen() if parent is not None else self.screen()).availableGeometry()
         self.resize(min(int(room.width() * 0.8), 1240), min(int(room.height() * 0.85), 940))
 
@@ -498,6 +582,7 @@ class HelpWindow(QDialog):
         lang = self._lang()
         at = LANGS.index(lang) if lang in LANGS else 0
         self.setWindowTitle(TITLE[at])
+        self.notice.setText("⚠ " + self._tr('not_for_diagnosis'))
         for i, (page, browser) in enumerate(self._pages.items()):
             self.tabs.setTabText(i, PAGES[page][at])
             bar = browser.verticalScrollBar()

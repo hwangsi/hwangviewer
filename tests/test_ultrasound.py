@@ -4,6 +4,7 @@
     python -m unittest discover -s tests
 """
 
+import itertools
 import os
 import shutil
 import sys
@@ -475,6 +476,47 @@ class Distances(unittest.TestCase):
         sample = get_testdata_file('examples_ybr_color.dcm', read=True, download=False)
         if sample is not None:                       # 320 x 240, with the regions of 640 x 480
             self.assertEqual(hd.scale_between(sample, (100, 100), (100, 200)), self.NONE)
+
+    def test_the_order_of_regions_says_nothing(self):
+        """Where several are on one another, all of them have to agree, and not each with the first one."""
+        for widths, want in (((.10009, .1, .10018), self.NONE), ((.10004, .1, .10009), (1, 1)),
+                             ((.1, .1, .1), (1, 1)), ((.1, .2, .1), self.NONE)):
+            seen = set()
+            for order in itertools.permutations(widths):
+                for across in False, True:
+                    regions = [region(0, 0, 400, 400, *((.1, dx) if across else (dx, .1))) for dx in order]
+                    for first, last, *more in ((50, 50), (300, 300)), ((50, 50), (300, 300), (50, 300), (300, 50)):
+                        seen.add((across, self.scale(first, last, *regions, more=more)))
+            self.assertEqual(len(seen), 2, widths)          # (one for each direction)
+            for _across, found in seen:
+                if want == self.NONE:
+                    self.assertEqual(found, want)
+                else:
+                    self.assertTrue(all(abs(mm - 1) < 1e-3 for mm in found))
+
+    def test_whether_two_images_have_one_scale(self):
+        """scales_of: the same only if whatever is measured in both has the same length."""
+        def of(*regions, **tags):
+            ds = Dataset()
+            ds.Rows, ds.Columns = 450, 900
+            if regions:
+                ds.SequenceOfUltrasoundRegions = Sequence(regions)
+            for name, value in tags.items():
+                setattr(ds, name, value)
+            return hd.scales_of(ds)
+        screen = self.B_MODE(), region(500, 50, 899, 449, 0.05, 0.04)
+        self.assertEqual(of(*screen), of(*screen))
+        self.assertEqual(of(*screen), of(*screen, PixelSpacing=[1, 1]))             # (does not count)
+        for other in ((self.B_MODE(),), (self.B_MODE(), region(500, 50, 899, 449, 0.05, 0.08)),
+                      (self.B_MODE(low_priority=True), screen[1]), (self.B_MODE(form=2), screen[1]), ()):
+            self.assertNotEqual(of(*screen), of(*other))
+        # the order says nothing, but which of them is above the other one does
+        under, over = self.B_MODE(low_priority=True), region(0, 0, 899, 449, 0.1, 0.1)
+        self.assertEqual(of(*screen), of(*screen[::-1]))
+        self.assertEqual(of(self.B_MODE(form=2), under, over), of(over, self.B_MODE(form=2), under))
+        self.assertNotEqual(of(under, over), of(self.B_MODE(), region(0, 0, 899, 449, 0.1, 0.1, low_priority=True)))
+        self.assertNotEqual(of(PixelSpacing=[1, 2]), of(PixelSpacing=[2, 1]))
+        self.assertNotEqual(of(PixelSpacing=[1, 2]), of())
 
     def test_without_regions_as_before(self):
         self.assertEqual(self.scale((0, 0), (5, 5), PixelSpacing=[0.8, 0.9]), (0.8, 0.9))

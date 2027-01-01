@@ -413,6 +413,10 @@ def same_pixels(original, other, is_copy=False):
     if it is of an ultrasound screen."""
     if hvd._rescale(original[1]) != hvd._rescale(other[1]):
         return False
+    luts = [hvd._modality_lut(image[1]) for image in (original, other)]         # (first value, table)
+    if (luts[0] is None) != (luts[1] is None) or luts[0] is not None and not (
+            luts[0][0] == luts[1][0] and np.array_equal(luts[0][1], luts[1][1])):
+        return False
     old, new = _stored(hvd._pixel_args(original)), _stored(hvd._pixel_args(other))
     if old is None or new is None:
         return None

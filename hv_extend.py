@@ -118,15 +118,14 @@ class View:
     @property
     def size(self):
         """(rows, columns) of the image on screen, or None if there is none to see."""
-        pix = self._panel._raw_pix
-        return (pix.height(), pix.width()) if pix is not None else None
+        return self._panel._shape if self._panel._raw_pix is not None else None
 
     def to_screen(self, row, column):
         """(x, y) in the panel, or None."""
         return self._panel._image_to_screen(row, column)
 
     def to_image(self, x, y):
-        """(row, column), or None beside the image."""
+        """(row, column), or None where the image is not seen."""
         at = self._panel._screen_to_image(x, y)
         return None if at[0] is None else at
 
@@ -457,11 +456,12 @@ class Host:
 
     def new_mark(self, image, kind, points=(), pixels=None, **rest):
         """A mark on an image, measured like one that is drawn, for put_marks -> it,
-        or None: no pixel is inside, or the file cannot be read.  ValueError if it
-        is not one.  pixels: of the image, if they are at hand.  rest: `text` of a
-        text, `window` of a key image, and what the module wants to know again later;
-        that stays with the mark in the library and in a collection, but does not go
-        to a de-identified one."""
+        or None: no pixel is inside, or the file cannot be read, or there is another
+        one in its place since it was opened.  ValueError if it is not one.
+        pixels: of the image, if they are at hand.  rest: `text` of a text, `window`
+        of a key image, and what the module wants to know again later; that stays
+        with the mark in the library and in a collection, but does not go to a
+        de-identified one."""
         if kind not in hvm.KINDS or not hvm.fits(kind, points):
             raise ValueError(f"not a mark: {kind} with {len(points)} points")
         mark = self.window.marks.draw(

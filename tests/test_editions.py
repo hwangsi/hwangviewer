@@ -156,7 +156,7 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         said = [line for line in done.stdout.splitlines() if re.match(r'[A-Z]+ ', line)]
         self.assertEqual(said, [
-            'IMAGES 3', "MENUS ['File', 'Edit', 'View', 'Annotation', 'Help']", 'LAST CLR All Ann',
+            'IMAGES 3', "MENUS ['File', 'Edit', 'View', 'Image', 'Annotation', 'Help']", 'LAST CLR All Ann',
             'ADDED {} [] True', 'MODULES []', 'LOADED research', 'LOADED ai_panel', 'IN False False',
             'SAID There was an error in ai_panel. The rest of the viewer works as before.', 'ASKED []'])
 

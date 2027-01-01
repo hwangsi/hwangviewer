@@ -10,11 +10,11 @@ a collection, which has a file for each study that has any
              (x...; it may change), or '' where it does not know the file
     image    SOPInstanceUID, or 'x-' and a hash where the file has none of its own
     frame    1, 2, ... in a multi-frame file, 0 where the file is one image
-    type     measure, arrow, text, roi (an ellipse), polygon, or key: a key image
+    type     measure, angle, arrow, text, roi (an ellipse), polygon, or key: a key image
     points   [[row, column], ...] in pixels, counted from the outer corner of the
              first pixel; its centre is at 0.5, 0.5.
-             measure, arrow: both ends; text: one point; roi: opposite corners
-             of the box around it
+             measure, arrow: both ends; angle: an end, the corner, the other end;
+             text: one point; roi: opposite corners of the box around it
     text     what a text says
     value    what was measured, as it was on the screen (see length and region)
     label    [dx, dy]: where the box with the values was moved to, on the screen
@@ -46,12 +46,12 @@ FOLDER  = 'annotations'                 # in a collection
 _FORMAT = 'hwangviewer-annotations'
 _VERSION = 1
 
-MEASURED = ('measure', 'roi', 'polygon')            # those that have a value
-_POINTS = {'measure': (2, 2), 'arrow': (2, 2), 'text': (1, 1), 'roi': (2, 2),
+MEASURED = ('measure', 'angle', 'roi', 'polygon')   # those that have a value
+_POINTS = {'measure': (2, 2), 'angle': (3, 3), 'arrow': (2, 2), 'text': (1, 1), 'roi': (2, 2),
            'polygon': (3, 20000), 'key': (0, 0)}    # how many: at least, at most
 KINDS = tuple(_POINTS)
 _HEAD = ('id', 'study', 'image', 'frame', 'changed')
-_VALUES = {'measure': ('length', 'unit'), **dict.fromkeys(
+_VALUES = {'measure': ('length', 'unit'), 'angle': ('angle', 'unit'), **dict.fromkeys(
     ('roi', 'polygon'), ('area', 'area_unit', 'mean', 'sd', 'min', 'max', 'unit'))}
 
 
@@ -63,6 +63,15 @@ def image_of(image):
     _path, ds = image
     frame = ds.frame + 1 if isinstance(ds, Frame) and ds.frames > 1 else 0
     return str(ds.get('SOPInstanceUID') or '').strip(), frame
+
+
+def window_kept(window):
+    """(level, width) as a key image has it"""
+    return [float(f'{v:.6g}') for v in window]
+
+
+def same_window(one, other):
+    return window_kept(one) == window_kept(other)
 
 
 def shared_uids(images):
@@ -164,6 +173,8 @@ def _is_value(kind, value):
         return False
     if kind == 'measure':
         return value['unit'] in ('mm', 'px') and _finite([value.get('length')])
+    if kind == 'angle':
+        return value['unit'] == 'deg' and _finite([value.get('angle')])
     return value.get('area_unit') in ('mm2', 'px2') and _finite(
         [value.get(k) for k in ('area', 'mean', 'sd', 'min', 'max')])
 
@@ -212,7 +223,7 @@ def for_a_copy(mark):
     if mark['type'] == 'text':
         out['text'] = mark['text']
     value = mark.get('value')
-    if mark['type'] in MEASURED and value and value['unit'] in ('mm', 'px', 'HU', 'SI'):
+    if mark['type'] in MEASURED and value and value['unit'] in ('mm', 'px', 'deg', 'HU', 'SI'):
         out['value'] = {k: value[k] for k in _VALUES[mark['type']]}
     return out
 
@@ -265,6 +276,17 @@ def length(p1, p2, spacing):
     return {'length': math.hypot(down * spacing[0], across * spacing[1]), 'unit': 'mm'}
 
 
+def angle(points, spacing):
+    """Between the two lines that meet in the second point, or None if one of them has no
+    length.  spacing: as for length, or any two numbers in the same proportion"""
+    a, corner, b = points
+    ways = [((p[0] - corner[0]) * spacing[0], (p[1] - corner[1]) * spacing[1]) for p in (a, b)]
+    if not all(math.hypot(*way) for way in ways):
+        return None
+    (y0, x0), (y1, x1) = ways
+    return {'angle': math.degrees(math.atan2(abs(x0 * y1 - x1 * y0), x0 * x1 + y0 * y1)), 'unit': 'deg'}
+
+
 def _crossings(points, y):
     """Where a horizontal line crosses an outline, from left to right."""
     out = []
@@ -313,6 +335,15 @@ def region(kind, points, pixels, spacing, unit):
             'min': float(np.min(values)), 'max': float(np.max(values)), 'unit': unit}
 
 
+def _digits(value):
+    """How many decimals the values of a region have.  One is enough for HU and for the grey of
+    an MR; of a diffusion coefficient in mm2/s it would leave nothing."""
+    most = max(abs(value['min']), abs(value['max']))
+    if value['unit'] == 'HU' or most >= 10 or not most:
+        return 1
+    return min(12, 3 - math.floor(math.log10(most)))
+
+
 def lines(mark):
     """What the box beside a mark says."""
     if mark['type'] == 'text':
@@ -322,12 +353,15 @@ def lines(mark):
         return []
     if mark['type'] == 'measure':
         return [f"{v['length']:.1f} {v['unit']}"]
+    if mark['type'] == 'angle':
+        return [f"{v['angle']:.1f}°"]
     if mark['type'] not in MEASURED:
         return []
+    n = _digits(v)
     return [f"ROI {v['area']:.{int(v['area_unit'] == 'mm2')}f} {v['area_unit']}",
-            f"Mean {v['mean']:.1f} {v['unit']}",
-            f"Min {v['min']:.1f}  Max {v['max']:.1f}",
-            f"SD {v['sd']:.1f}"]
+            f"Mean {v['mean']:.{n}f} {v['unit']}",
+            f"Min {v['min']:.{n}f}  Max {v['max']:.{n}f}",
+            f"SD {v['sd']:.{n}f}"]
 
 
 def in_order(item):
@@ -338,12 +372,14 @@ def in_order(item):
 
 
 def cells(mark):
-    """The values for a table: length in mm, length in pixels, area in mm2, area
+    """The values for a table: length in mm, length in pixels, angle, area in mm2, area
     in pixels, mean, SD, min, max, unit.  As many digits as on the screen."""
     v = mark['value']
     if mark['type'] == 'measure':
         n = round(v['length'], 1)
-        return [n if v['unit'] == 'mm' else '', n if v['unit'] == 'px' else ''] + [''] * 7
-    mm = v['area_unit'] == 'mm2'
-    return ['', '', round(v['area'], 1) if mm else '', '' if mm else int(round(v['area'])),
-            *(round(v[k], 1) for k in ('mean', 'sd', 'min', 'max')), v['unit']]
+        return [n if v['unit'] == 'mm' else '', n if v['unit'] == 'px' else ''] + [''] * 8
+    if mark['type'] == 'angle':
+        return ['', '', round(v['angle'], 1)] + [''] * 7
+    mm, n = v['area_unit'] == 'mm2', _digits(v)
+    return ['', '', '', round(v['area'], 1) if mm else '', '' if mm else int(round(v['area'])),
+            *(round(v[k], n) for k in ('mean', 'sd', 'min', 'max')), v['unit']]

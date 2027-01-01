@@ -145,6 +145,8 @@ STRINGS = {
         'lib_memo_ph':        "이 검사에 대한 메모",
         'lib_location':       "위치",
         'lib_open':           "열기",
+        'lib_compare':        "나란히 비교",
+        'lib_ms_apart':       "비교 탭에 익명화 사본과 다른 곳의 검사가 함께 있습니다. 한 표에 넣으면 누구의 사본인지 드러날 수 있으므로, 검사를 따로 열어 저장하세요.",
         'lib_reveal':         "탐색기에서 열기",
         'lib_rescan':         "다시 스캔",
         'lib_rescan_all':     "모든 폴더 다시 스캔",
@@ -466,13 +468,14 @@ STRINGS = {
         'lib_ms_menu':      "측정값 저장…",
         'lib_ms_title':     "측정값을 저장할 파일",
         'lib_ms_name':      "{name} 측정값",
-        'lib_ms_none':      "저장할 측정값이 없습니다. 거리, 타원, 다각형으로 잰 것이 표에 들어갑니다.",
+        'lib_ms_none':      "저장할 측정값이 없습니다. 거리, 각도, 타원, 다각형으로 잰 것이 표에 들어갑니다.",
         'lib_ms_done':      "측정값 {n}개를 저장했습니다: {path}",
         'lib_ms_names':     "측정값 {n}개를 저장했습니다. 환자 이름과 ID가 들어 있습니다: {path}",
         'lib_ms_unknown':   "측정값 {n}개는 누구의 영상에서 잰 것인지 확실하지 않아, 표에 환자 이름이나 ID를 비워 두었습니다(파일에 원래 비어 있던 것은 세지 않았습니다).\n\n잰 영상의 파일이 등록한 폴더에 없거나 스캔한 뒤에 바뀌었습니다. 또는 UID가 같은 파일이 여럿이고 적힌 이름이나 ID가 서로 다릅니다.\n\n파일을 옮기거나 바꾼 적이 있으면 폴더를 다시 스캔한 뒤 저장해 보세요.",
         'lib_ms_elsewhere': "측정값 {n}개는 이 컬렉션에 든 영상에서 잰 것인지 확실하지 않아 표에 넣지 않았습니다.\n\n잰 영상의 파일이 이 컬렉션에 없거나, 읽을 수 없거나, 스캔한 뒤 또는 검사를 연 뒤에 바뀌었습니다. 또는 UID가 같고 내용이 다른 파일이 등록한 다른 폴더에 있습니다. 그 폴더의 드라이브가 연결되어 있지 않으면 비교할 수 없습니다.\n\n드라이브를 연결하거나, 컬렉션을 다시 스캔하고 검사를 다시 연 뒤 저장해 보세요.",
-        'lib_ms_head':      "환자|ID|검사일|검사명|종류|시리즈 번호|시리즈|영상 번호|프레임|측정|길이 (mm)|길이 (px)|면적 (mm²)|면적 (px²)|평균|표준편차|최소|최대|단위|Study UID|SOP Instance UID",
+        'lib_ms_head':      "환자|ID|검사일|검사명|종류|시리즈 번호|시리즈|영상 번호|프레임|측정|길이 (mm)|길이 (px)|각도 (°)|면적 (mm²)|면적 (px²)|평균|표준편차|최소|최대|단위|Study UID|SOP Instance UID",
         'lib_ms_measure':   "거리",
+        'lib_ms_angle':     "각도",
         'lib_ms_roi':       "타원",
         'lib_ms_polygon':   "다각형",
     },
@@ -515,6 +518,8 @@ STRINGS = {
         'lib_memo_ph':        "Notes on this study",
         'lib_location':       "Location",
         'lib_open':           "Open",
+        'lib_compare':        "Compare side by side",
+        'lib_ms_apart':       "This comparison has a de-identified copy next to a study from elsewhere. One table would show whose copy it is: open the studies separately and save from there.",
         'lib_reveal':         "Show in Explorer",
         'lib_rescan':         "Rescan",
         'lib_rescan_all':     "Rescan all folders",
@@ -836,13 +841,14 @@ STRINGS = {
         'lib_ms_menu':      "Save measurements…",
         'lib_ms_title':     "File for the measurements",
         'lib_ms_name':      "{name} measurements",
-        'lib_ms_none':      "There is nothing to save. The table holds distances, ellipses and polygons.",
+        'lib_ms_none':      "There is nothing to save. The table holds distances, angles, ellipses and polygons.",
         'lib_ms_done':      "{n} measurements saved: {path}",
         'lib_ms_names':     "{n} measurements saved. The file holds patient names and IDs: {path}",
         'lib_ms_unknown':   "For {n} of the measurements it is not certain whose image they were made on. The name or the ID of the patient is left empty in the table (those that are empty in the file itself are not counted).\n\nThe file of the image is not in the registered folders, or was changed after the scan. Or several files have the same UID, and the name or the ID in them is not the same.\n\nIf you moved or changed files, scan the folder again and save once more.",
         'lib_ms_elsewhere': "Measurements left out of the table: {n}. It is not certain that they were made on an image in this collection.\n\nThe file of the image is not in this collection, cannot be read, or was changed after the scan or after the study was opened. Or a file in another registered folder has the same UID and other contents. If the drive of that folder is not connected, they cannot be compared.\n\nConnect the drive, or scan the collection and open the study again, and save once more.",
-        'lib_ms_head':      "Patient|ID|Date|Description|Modality|Series no.|Series|Image no.|Frame|Measured with|Length (mm)|Length (px)|Area (mm²)|Area (px²)|Mean|SD|Min|Max|Unit|Study UID|SOP Instance UID",
+        'lib_ms_head':      "Patient|ID|Date|Description|Modality|Series no.|Series|Image no.|Frame|Measured with|Length (mm)|Length (px)|Angle (°)|Area (mm²)|Area (px²)|Mean|SD|Min|Max|Unit|Study UID|SOP Instance UID",
         'lib_ms_measure':   "Distance",
+        'lib_ms_angle':     "Angle",
         'lib_ms_roi':       "Ellipse",
         'lib_ms_polygon':   "Polygon",
     },
@@ -885,6 +891,8 @@ STRINGS = {
         'lib_memo_ph':        "Notas sobre este estudio",
         'lib_location':       "Ubicación",
         'lib_open':           "Abrir",
+        'lib_compare':        "Comparar en paralelo",
+        'lib_ms_apart':       "Esta comparación contiene una copia desidentificada junto a un estudio de otro lugar. Una sola tabla revelaría de quién es la copia: abra los estudios por separado y guarde desde allí.",
         'lib_reveal':         "Mostrar en el Explorador",
         'lib_rescan':         "Volver a escanear",
         'lib_rescan_all':     "Volver a escanear todas las carpetas",
@@ -1206,13 +1214,14 @@ STRINGS = {
         'lib_ms_menu':      "Guardar mediciones…",
         'lib_ms_title':     "Archivo para las mediciones",
         'lib_ms_name':      "{name} mediciones",
-        'lib_ms_none':      "No hay nada que guardar. La tabla contiene distancias, elipses y polígonos.",
+        'lib_ms_none':      "No hay nada que guardar. La tabla contiene distancias, ángulos, elipses y polígonos.",
         'lib_ms_done':      "{n} mediciones guardadas: {path}",
         'lib_ms_names':     "{n} mediciones guardadas. El archivo contiene nombres e ID de pacientes: {path}",
         'lib_ms_unknown':   "No es seguro de quién es la imagen de {n} de las mediciones. En la tabla, el nombre o el ID del paciente queda vacío (no se cuentan los que ya están vacíos en el archivo).\n\nEl archivo de la imagen no está en las carpetas registradas o cambió después del escaneo. O bien varios archivos tienen el mismo UID y el nombre o el ID que contienen no coincide.\n\nSi ha movido o cambiado archivos, vuelva a escanear la carpeta y guarde de nuevo.",
         'lib_ms_elsewhere': "Mediciones que no se han incluido en la tabla: {n}. No es seguro que se hicieran en una imagen de esta colección.\n\nEl archivo de la imagen no está en esta colección, no se puede leer o cambió después del escaneo o después de abrir el estudio. O bien un archivo de otra carpeta registrada tiene el mismo UID y un contenido distinto. Si la unidad de esa carpeta no está conectada, no se pueden comparar.\n\nConecte la unidad, o vuelva a escanear la colección y a abrir el estudio, y guarde de nuevo.",
-        'lib_ms_head':      "Paciente|ID|Fecha|Descripción|Modalidad|N.º de serie|Serie|N.º de imagen|Fotograma|Medido con|Longitud (mm)|Longitud (px)|Área (mm²)|Área (px²)|Media|DE|Mín.|Máx.|Unidad|Study UID|SOP Instance UID",
+        'lib_ms_head':      "Paciente|ID|Fecha|Descripción|Modalidad|N.º de serie|Serie|N.º de imagen|Fotograma|Medido con|Longitud (mm)|Longitud (px)|Ángulo (°)|Área (mm²)|Área (px²)|Media|DE|Mín.|Máx.|Unidad|Study UID|SOP Instance UID",
         'lib_ms_measure':   "Distancia",
+        'lib_ms_angle':     "Ángulo",
         'lib_ms_roi':       "Elipse",
         'lib_ms_polygon':   "Polígono",
     },
@@ -1255,6 +1264,8 @@ STRINGS = {
         'lib_memo_ph':        "この検査についてのメモ",
         'lib_location':       "場所",
         'lib_open':           "開く",
+        'lib_compare':        "並べて比較",
+        'lib_ms_apart':       "この比較には匿名化コピーと別の場所の検査が一緒に入っています。1 つの表にすると誰のコピーか分かってしまうため、検査を別々に開いて保存してください。",
         'lib_reveal':         "エクスプローラーで表示",
         'lib_rescan':         "再スキャン",
         'lib_rescan_all':     "すべてのフォルダを再スキャン",
@@ -1576,13 +1587,14 @@ STRINGS = {
         'lib_ms_menu':      "計測値を保存…",
         'lib_ms_title':     "計測値を保存するファイル",
         'lib_ms_name':      "{name} 計測値",
-        'lib_ms_none':      "保存する計測値がありません。表には距離、楕円、多角形で測ったものが入ります。",
+        'lib_ms_none':      "保存する計測値がありません。表には距離、角度、楕円、多角形で測ったものが入ります。",
         'lib_ms_done':      "計測値 {n} 件を保存しました: {path}",
         'lib_ms_names':     "計測値 {n} 件を保存しました。患者の氏名と ID が含まれています: {path}",
         'lib_ms_unknown':   "計測値 {n} 件は、だれの画像で測ったものか確かでないため、表の患者名または ID を空にしました (ファイルにもともと書かれていないものは数えていません)。\n\n測った画像のファイルが登録したフォルダーにないか、スキャンの後に変わっています。または、同じ UID のファイルが複数あり、書かれている氏名や ID が異なります。\n\nファイルを移動または変更した場合は、フォルダーを再スキャンしてから保存し直してください。",
         'lib_ms_elsewhere': "計測値 {n} 件は、このコレクションの画像で測ったものか確かでないため、表に入れませんでした。\n\n測った画像のファイルがこのコレクションにないか、読み込めないか、スキャンの後または検査を開いた後に変わっています。または、同じ UID で内容の異なるファイルが登録済みの別のフォルダーにあります。そのフォルダーのドライブが接続されていないと比較できません。\n\nドライブを接続するか、コレクションを再スキャンして検査を開き直してから保存し直してください。",
-        'lib_ms_head':      "患者|ID|検査日|検査名|種別|シリーズ番号|シリーズ|画像番号|フレーム|計測|長さ (mm)|長さ (px)|面積 (mm²)|面積 (px²)|平均|標準偏差|最小|最大|単位|Study UID|SOP Instance UID",
+        'lib_ms_head':      "患者|ID|検査日|検査名|種別|シリーズ番号|シリーズ|画像番号|フレーム|計測|長さ (mm)|長さ (px)|角度 (°)|面積 (mm²)|面積 (px²)|平均|標準偏差|最小|最大|単位|Study UID|SOP Instance UID",
         'lib_ms_measure':   "距離",
+        'lib_ms_angle':     "角度",
         'lib_ms_roi':       "楕円",
         'lib_ms_polygon':   "多角形",
     },
@@ -1625,6 +1637,8 @@ STRINGS = {
         'lib_memo_ph':        "关于此检查的备注",
         'lib_location':       "位置",
         'lib_open':           "打开",
+        'lib_compare':        "并排比较",
+        'lib_ms_apart':       "此比较中既有去标识化副本，也有其他位置的检查。放在同一张表中会暴露副本属于谁，请分别打开检查后保存。",
         'lib_reveal':         "在资源管理器中显示",
         'lib_rescan':         "重新扫描",
         'lib_rescan_all':     "重新扫描所有文件夹",
@@ -1946,13 +1960,14 @@ STRINGS = {
         'lib_ms_menu':      "保存测量值…",
         'lib_ms_title':     "保存测量值的文件",
         'lib_ms_name':      "{name} 测量值",
-        'lib_ms_none':      "没有可保存的测量值。表格包含用距离、椭圆和多边形测得的值。",
+        'lib_ms_none':      "没有可保存的测量值。表格包含用距离、角度、椭圆和多边形测得的值。",
         'lib_ms_done':      "已保存 {n} 个测量值: {path}",
         'lib_ms_names':     "已保存 {n} 个测量值，文件中含有患者姓名和 ID: {path}",
         'lib_ms_unknown':   "有 {n} 个测量值无法确定是在哪位患者的图像上测得的，表格中的患者姓名或 ID 已留空（文件中原本为空的不计在内）。\n\n该图像的文件不在已注册的文件夹中，或在扫描后发生了变化；或者有多个文件的 UID 相同，但其中的姓名或 ID 不一致。\n\n如果移动或更改过文件，请重新扫描该文件夹后再保存。",
         'lib_ms_elsewhere': "有 {n} 个测量值无法确定是否在此合集的图像上测得，因此未放入表格。\n\n该图像的文件不在此合集中、无法读取，或在扫描后或打开检查后发生了变化；或者已注册的其他文件夹中有 UID 相同但内容不同的文件。如果该文件夹所在的驱动器未连接，则无法比较。\n\n请连接驱动器，或重新扫描该合集并重新打开检查后再保存。",
-        'lib_ms_head':      "患者|ID|检查日期|检查名称|类型|序列号|序列|图像号|帧|测量方式|长度 (mm)|长度 (px)|面积 (mm²)|面积 (px²)|平均值|标准差|最小值|最大值|单位|Study UID|SOP Instance UID",
+        'lib_ms_head':      "患者|ID|检查日期|检查名称|类型|序列号|序列|图像号|帧|测量方式|长度 (mm)|长度 (px)|角度 (°)|面积 (mm²)|面积 (px²)|平均值|标准差|最小值|最大值|单位|Study UID|SOP Instance UID",
         'lib_ms_measure':   "距离",
+        'lib_ms_angle':     "角度",
         'lib_ms_roi':       "椭圆",
         'lib_ms_polygon':   "多边形",
     },
@@ -3607,6 +3622,7 @@ class _ReadingDialog(QDialog):
 # ─────────────────────────────────────────────────────────────
 class LibraryPage(QWidget):
     open_files = pyqtSignal(list, str, str, str)     # file paths, cache key, the series to show first: its UID, a file of it
+    compare_files = pyqtSignal(list)        # two of (cache key, file paths)
     message    = pyqtSignal(str)              # for the main window's status bar
     # Studies about to go to the recycle bin: (their cache keys, a list that
     # takes the futures of reads still under way)
@@ -4468,6 +4484,16 @@ class LibraryPage(QWidget):
         self.memo.setMaximumHeight(_MEMO_HEIGHT_TYPED - line if typed else 16777215)        # no limit
         self.d_mixed.setVisible(mixed)      # last: Qt fits the window to it at once
 
+    def source_of(self, paths):
+        """What open_files would call the files of a study that were opened by their path, or '': they
+        are not registered, or it is not clear where.  What is de-identified or hidden there is so
+        for the viewer then, too, also if a link to it was opened."""
+        named, real = (self._library.places_of(paths, real=real) for real in (False, True))
+        places = named | real
+        strict = [at for at in places if at[1] in self._copies] or [at for at in places if at[1] in self._hiding]
+        places = sorted(strict)[:1] or named or real
+        return 'study:{}@{}'.format(*next(iter(places))) if len(places) == 1 else ''
+
     # hiding the diagnoses of teaching cases
     def hides_diagnosis(self, key):
         """Whether the viewer should not show what a study is described as.
@@ -5085,7 +5111,7 @@ class LibraryPage(QWidget):
             self.tags.setModified(False)
 
     # ── series strip and thumbnails ───────────────────────────
-    def _thumb_file(self, *series, kind='-c.png'):
+    def _thumb_file(self, *series, kind='-d.png'):
         """series: the UIDs of the study and the series, and the file: another may be another patient's."""
         name = hashlib.sha1('|'.join(series).encode('utf-8', 'replace')).hexdigest()[:24]
         return os.path.join(self._thumbs_dir, name + kind)
@@ -5156,9 +5182,10 @@ class LibraryPage(QWidget):
             pix.save(self._thumb_file(*series), 'PNG')
         except OSError:
             pass
-        # Named without the file, up to v4.10, and after the series alone, up to v4.9.0 and v4.7:
-        for *old, kind in ((*series[:2], '-c.png'), (series[1], '-c.png'), (series[1], '.png')):
-            with contextlib.suppress(OSError):  # it may be another patient's
+        # Up to v4.11 a radiograph with MONOCHROME1 was black where it is white.  Named without the
+        # file, up to v4.10, and after the series alone, up to v4.9.0 and v4.7, it may be another patient's:
+        for *old, kind in ((*series, '-c.png'), (*series[:2], '-c.png'), (series[1], '-c.png'), (series[1], '.png')):
+            with contextlib.suppress(OSError):
                 os.remove(self._thumb_file(*old, kind=kind))
         if gen != self._thumb_gen:
             return
@@ -5214,8 +5241,31 @@ class LibraryPage(QWidget):
         if n >= 0:
             self._open_row(self.model.rows[n], series_uid, root_id, picture)
 
+    def compare_selected(self):
+        """The two studies that are chosen, side by side in one tab."""
+        rows, only = self._selected_rows(), self._only_root()
+        if len(rows) != 2:
+            return
+        self._flush_edits()
+        parts = []
+        for row in rows:
+            found = self._files_to_open(row, only)
+            if not found:
+                return
+            parts.append(found)
+        self.compare_files.emit(parts)
+
     def _open_row(self, row, series_uid='', root_id=None, picture=''):
         """-> False if the user has to wait before any study can be opened."""
+        found = self._files_to_open(row, root_id)
+        if found:
+            key, paths = found
+            self.open_files.emit(paths, key, series_uid, picture)
+        return found is not False
+
+    def _files_to_open(self, row, root_id):
+        """(cache key, paths) of a study that is opened now, or None: it cannot be, and the user
+        knows why.  False: nothing can for the moment"""
         uid, rows, read_again = row['study_uid'], self.model.rows, []
 
         def ready(rid):
@@ -5234,13 +5284,13 @@ class LibraryPage(QWidget):
                 self.message.emit(self._tr('lib_msg_offline').format(name=offline))
             elif rid is not None or not any(read_again) or self._still_here([uid], root_id):
                 self.message.emit(self._tr('lib_msg_gone'))
-            return
+            return None
         self._library.mark_opened(uid)
         if row['status'] == STATUS_UNREAD:
             self._apply([uid], status=STATUS_ACTIVE)
             if uid == self._detail_uid:
                 self._check_status(STATUS_ACTIVE)
-        self.open_files.emit(paths, f"study:{uid}@{rid}", series_uid, picture)
+        return f"study:{uid}@{rid}", paths
 
     def _find_files(self, uid, places, ready=lambda rid: True):
         """The files of a study in the first of these places where there are any: the drive may
@@ -5388,6 +5438,9 @@ class LibraryPage(QWidget):
         menu = QMenu(self)
         a_open = menu.addAction(tr('lib_open'))
         a_open.setEnabled(row['online'])
+        two = self._selected_rows()
+        a_compare = menu.addAction(tr('lib_compare'))
+        a_compare.setEnabled(len(two) == 2 and all(r['online'] for r in two))
         menu.addSeparator()
         acts = {}
         for st in (STATUS_UNREAD, STATUS_ACTIVE, STATUS_DONE):
@@ -5428,6 +5481,8 @@ class LibraryPage(QWidget):
             return
         if chosen is a_open:
             self.open_selected()
+        elif chosen is a_compare:
+            self.compare_selected()
         elif chosen in acts:
             self._on_status_clicked(acts[chosen])
             self._check_status(acts[chosen])
@@ -6082,17 +6137,32 @@ class LibraryPage(QWidget):
     def measured_dialog(self, source, measured):
         """The same for what is open in a tab of the viewer: [(mark, headers of the
         files that have it)].  source: as in open_files, or a path."""
-        source = str(source or '')
-        uid, _at, rid = source.removeprefix('study:').rpartition('@') if source.startswith('study:') else ('',) * 3
-        rid = int(rid) if rid.isdecimal() else None
-        if rid in self._copies:         # (also while the study is not listed there: see _SEEN)
-            rows = self._measured_in(rid, uid, measured)
-        else:
-            i = self.model.row_of(uid)
-            if rid not in self._roots or i < 0 or rid not in dict(self.model.rows[i]['locations']):
-                rid = None
-            rows = [_measured_on(mark, list(map(index_record, headers))) for mark, headers in measured]
-        self._measured_dialog(rows, rid)
+        self.measured_parts([(source, measured)])
+
+    def measured_parts(self, parts):
+        """For a comparison: [(source, measured), (source, measured)]"""
+        rows, roots, copies = [], [], set()     # (whether they are de-identified: a folder can have both, too)
+        for source, measured in parts:
+            source = str(source or '')
+            uid, _at, rid = source.removeprefix('study:').rpartition('@') if source.startswith('study:') else ('',) * 3
+            rid = int(rid) if rid.isdecimal() else None
+            if rid in self._copies:     # (also while the study is not listed there: see _SEEN)
+                rows += self._measured_in(rid, uid, measured)
+                copies.add(True)
+            else:
+                i = self.model.row_of(uid)
+                if rid not in self._roots or i < 0 or rid not in dict(self.model.rows[i]['locations']):
+                    rid = None
+                found = [(mark, list(map(index_record, headers))) for mark, headers in measured]
+                copies |= {rec['is_a_copy'] for _mark, recs in found for rec in recs}
+                rows += [_measured_on(*x) for x in found]
+            roots.append(rid)
+        if len(copies) > 1 or len(set(roots)) > 1 and self._copies & set(roots):
+            self._tell(self._tr('lib_ms_apart'), self._tr('lib_ms_menu').rstrip('…'), False)
+            return
+        if len(set(roots)) > 1:
+            roots = [None]
+        self._measured_dialog(rows, roots[0])
 
     def _measured_dialog(self, rows, rid):
         """rows: [(study, mark, where it is, or None: not in the table)]"""

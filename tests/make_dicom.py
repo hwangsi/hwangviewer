@@ -281,6 +281,59 @@ def write_mixed(root):
                       patient_name='NOUID^DAYS', patient_id='N1')
 
 
+def _body(x, y, z, lesion):
+    """What is at a point of a made-up patient (mm; x to the left, y to the back, z to the head): the
+    liver is at the right, the spine at the back, and a lesion of this radius is in the liver."""
+    out = np.where((x / 130) ** 2 + (y / 90) ** 2 + (z / 220) ** 2 < 1, 300.0, 0.0)
+    out = np.where((x + 65) ** 2 + y ** 2 + (z - 20) ** 2 < 48 ** 2, 520.0, out)
+    out = np.where((x ** 2 + (y - 62) ** 2 < 15 ** 2) & (out > 0), 800.0, out)
+    return np.where((x + 70) ** 2 + (y + 10) ** 2 + (z - 20) ** 2 < lesion ** 2, 1000.0, out)
+
+
+def write_views(root):
+    """What the ways of looking at images can be tried with.  before, now: two MR studies of one patient,
+    whose heights are counted from points 40 mm apart, and in the second of which the lesion has grown
+    from 8 to 14 mm; each has axial and sagittal images and an ADC in mm2/s.  ct: of the same patient;
+    someone: another one's.  single: a radiograph with MONOCHROME1, and pixels twice as high as they are wide."""
+    axial, sagittal = ([1, 0, 0], [0, 1, 0]), ([0, 1, 0], [0, 0, -1])
+    size, spacing = 192, 1.5
+    steps = (np.arange(size) - (size - 1) / 2) * spacing
+    down, across = np.meshgrid(steps, steps, indexing='ij')
+
+    def study(name, series, lesion, highest=0.0, modality='MR', **tags):
+        uid, frame = generate_uid(), generate_uid()
+        for no, (description, n, (row, column)) in enumerate(series, 1):
+            series_uid, through = generate_uid(), np.cross(row, column)
+            for k in range(n):
+                middle = through * (k - (n - 1) / 2) * 5 + [0, 0, 20]
+                if row == sagittal[0]:
+                    middle = middle * [-1, 1, 1] + [-60, 0, 0]
+                x, y, z = (middle[i] + across * row[i] + down * column[i] for i in range(3))
+                values, path = _body(x, y, z, lesion), os.path.join(root, name, f'S{no}', f'{k + 1:03}.dcm')
+                write_file(path, study_uid=uid, series_uid=series_uid, series_number=no, series_description=description,
+                           instance_number=k + 1, modality=modality, size=size, **tags)
+                adc = 'ADC' in description
+                change(path, PixelData=(values * (2 if adc else 1)).astype(np.uint16).tobytes(), SliceThickness=5.0,
+                       ImagePositionPatient=[float(v) for v in middle + [0, 0, highest] + steps[0] * np.add(row, column)],
+                       ImageOrientationPatient=[*row, *column], PixelSpacing=[spacing] * 2, FrameOfReferenceUID=frame,
+                       **dict(RescaleSlope='1e-6', WindowCenter='0.001', WindowWidth='0.002') if adc else {})
+    one = dict(patient_name='LOOK^TWICE', patient_id='20000010')
+    study('before', [('T2 ax', 30, axial), ('T2 sag', 24, sagittal), ('ADC', 30, axial)], 8, 40.0, **one,
+          study_date='20260302', study_description='Liver MRI')
+    study('now', [('t2_sag', 24, sagittal), ('ADC map', 30, axial), ('t2_ax', 30, axial)], 14, **one,
+          study_date='20260914', study_description='Liver MRI follow-up')
+    study('ct', [('Portal', 30, axial)], 14, modality='CT', **one, study_date='20260914', study_description='Liver CT')
+    study('someone', [('T2 ax', 30, axial)], 20, patient_name='SOMEONE^ELSE', patient_id='20000011',
+          study_date='20260914', study_description='Liver MRI')
+    for no, (name, tags) in enumerate({'mono1': dict(PhotometricInterpretation='MONOCHROME1'),
+                                       'high': dict(Rows=size // 2, PixelSpacing=[2 * spacing, spacing])}.items(), 1):
+        path = os.path.join(root, 'single', f'{name}.dcm')
+        write_file(path, study_uid=generate_uid(), series_uid=generate_uid(), modality='CR', size=size, series_number=no,
+                   series_description=name, **one)
+        values = _body(across, down, 20.0, 14).astype(np.uint16)
+        change(path, **tags, PixelData=(values[::2] if name == 'high' else 1000 - values).tobytes())
+
+
 def write_demo(root):
     """A small made-up library: several patients, modalities and dates; among them
     a large series, a DWI with three b-values in one series, a clip in colour with
