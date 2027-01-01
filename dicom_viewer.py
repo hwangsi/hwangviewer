@@ -20,6 +20,7 @@ import sys
 import os
 import re
 import contextlib
+import itertools
 import json
 import time
 import math
@@ -43,7 +44,7 @@ except ImportError:
     PYDICOM_OK = False
 
 APP_NAME    = "HwangViewer"
-APP_VERSION = "4.10.0"
+APP_VERSION = "4.11.0"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -339,20 +340,20 @@ try:
         QListWidget, QFileDialog, QMessageBox, QInputDialog,
         QToolBar, QToolButton, QMenu, QProgressBar,
         QListWidgetItem, QPushButton,
-        QDialog, QStackedWidget, QStyle, QTabBar
+        QDialog, QStackedWidget, QStyle, QTabBar, QAbstractItemView
     )
     from PyQt6.QtCore import (
         Qt, QObject, pyqtSignal, QSize, QEvent, QRect, QPoint, QTimer, QSignalBlocker,
-        QTranslator, QSaveFile, QPointF, QRectF, QSizeF
+        QTranslator, QSaveFile, QPointF, QRectF, QSizeF, QMimeData
     )
     from PyQt6.QtGui import (
         QImage, QPixmap, QPainter, QPen, QColor,
         QFont, QFontMetrics, QPalette, QAction, QKeySequence, QCursor, QIcon, QImageWriter,
-        QPolygonF
+        QPolygonF, QDrag
     )
     import hv_marks as hvm
     import sqlite3
-    from hv_library import Library, PORTABLE_NAME, _person_name
+    from hv_library import Library, PORTABLE_NAME, _person_name, says_most, tell_apart
     from hv_library_ui import LibraryPage, as_image, STRINGS as _LIBRARY_STRINGS
     import hv_extend
     from hv_help import LANGS, TIP, TITLE, HelpWindow
@@ -370,21 +371,22 @@ _LEGACY_SETTINGS_PATH = Path(__file__).with_name('settings.json')
 
 _TRANSLATIONS = {
     'ko': {
-        'panel_placeholder':    "시리즈 목록에서 더블클릭\n또는 파일/폴더를 여기에 드롭",
+        'panel_placeholder':    "시리즈를 목록에서 끌어다 놓거나 더블클릭\n또는 파일/폴더를 여기에 드롭",
         'panel_video':          "동영상 압축(MPEG·H.264)으로 저장된 영상이라\n이 뷰어에서 열 수 없습니다",
         'panel_unreadable':     "이 영상은 읽을 수 없습니다",
         'clip_tip':             "재생 / 정지 (S), 끌어서 이동",
         'status_no_clip':       "활성 패널에 재생할 클립이 없습니다",
         'area_select_hint':     "✂️  영역을 좌클릭 드래그로 선택하세요  (Esc 취소)",
-        'sidebar_tip':          "  더블클릭 → 활성 패널 로드  |  ▲ ▼ 휠로 스크롤",
+        'sidebar_tip':          "  끌어서 패널에 놓기  |  더블클릭 → 활성 패널",
         'status_initial':       "File 메뉴 또는 드래그&드롭으로 DICOM 폴더 열기  |  T: 태그  R: 리셋  Ctrl+C: 복사",
         'status_no_dicom_found':    "DICOM 파일을 찾지 못했습니다.",
         'status_no_dicom_readable': "읽을 수 있는 DICOM 파일 없음.",
         'status_need_folder':   "먼저 DICOM 폴더를 열어주세요.",
         'status_cross_on':      "✛  Cross-reference ON  —  커서 위치 자동 지정  |  좌클릭=위치 변경  |  X=끄기",
         'status_cross_off':     "✛  Cross-reference OFF",
-        'status_panning_on':    "✋  Panning ON  —  좌클릭 드래그로 영상 위치 이동  |  슬라이스는 휠로  |  P 또는 R로 종료/리셋",
+        'status_panning_on':    "✋  Panning ON  —  좌클릭 드래그로 영상 위치 이동  |  슬라이스는 휠로  |  P 또는 Esc로 종료, Ctrl+G로 제자리",
         'status_panning_off':   "✋  Panning OFF",
+        'status_pointer':       "↖  Pointer  —  드래그: 넘기기  |  우클릭 드래그: W/L",
         'status_copy_image':    "✓  클립보드 복사 완료  —  PowerPoint에 Ctrl+V 로 붙여넣기",
         'status_copy_screen':   "✓  전체 패널 클립보드 복사 완료",
         'status_area_cancel':   "✂️  영역 캡처 취소",
@@ -429,6 +431,9 @@ _TRANSLATIONS = {
         'tab_close_one':        "이 환자만 닫기",
         'tab_close_every':      "모든 환자 닫기 ({n})",
         'mark_deleted':         "주석을 지웠습니다. Ctrl+Z로 되돌립니다.",
+        'mark_left_out':        "다른 검사이거나 같은 검사인지 알 수 없는 영상 {n}개에는 넣지 않았습니다.",
+        'marks_unclear':        "UID가 같은 다른 영상이 있어서, 어느 영상의 것인지 알 수 없는 주석 {n}개는 보이지 않습니다.",
+        'series_of_several':    "이 시리즈에는 여러 환자의 영상이 있습니다. 왼쪽 목록에서 고르세요.",
         'mark_cleared':         "주석 {n}개를 지웠습니다. Ctrl+Z로 되돌립니다.",
         'mark_text_title':      "글자 주석",
         'mark_text_label':      "영상에 적을 글:",
@@ -458,21 +463,22 @@ _TRANSLATIONS = {
         'status_loading_busy':  "불러오는 중입니다. 끝난 뒤에 다시 열어 주세요.",
     },
     'en': {
-        'panel_placeholder':    "Double-click in series list\nor drop file / folder here",
+        'panel_placeholder':    "Drag a series here from the list, or double-click it\nor drop file / folder here",
         'panel_video':          "This image is stored as compressed video (MPEG, H.264),\nwhich this viewer cannot open",
         'panel_unreadable':     "This image cannot be read",
         'clip_tip':             "Play / stop (S), drag to move",
         'status_no_clip':       "No clip to play in the active panel",
         'area_select_hint':     "✂️  Click and drag to select area  (Esc to cancel)",
-        'sidebar_tip':          "  Double-click → load to active panel  |  ▲ ▼ scroll",
+        'sidebar_tip':          "  Drag onto a panel  |  Double-click → active panel",
         'status_initial':       "Open DICOM folder via File menu or drag & drop  |  T: Tags  R: Reset  Ctrl+C: Copy",
         'status_no_dicom_found':    "No DICOM files found.",
         'status_no_dicom_readable': "No readable DICOM files.",
         'status_need_folder':   "Please open a DICOM folder first.",
         'status_cross_on':      "✛  Cross-reference ON  —  cursor auto-positioned  |  left-click=change position  |  X=off",
         'status_cross_off':     "✛  Cross-reference OFF",
-        'status_panning_on':    "✋  Panning ON  —  left-drag to move image  |  scroll for slices  |  P or R to exit/reset",
+        'status_panning_on':    "✋  Panning ON  —  left-drag to move image  |  scroll for slices  |  P or Esc to exit, Ctrl+G to reset",
         'status_panning_off':   "✋  Panning OFF",
+        'status_pointer':       "↖  Pointer  —  Drag: page through  |  Right-drag: W/L",
         'status_copy_image':    "✓  Copied to clipboard  —  Ctrl+V to paste into PowerPoint",
         'status_copy_screen':   "✓  All panels copied to clipboard",
         'status_area_cancel':   "✂️  Area capture cancelled",
@@ -517,6 +523,9 @@ _TRANSLATIONS = {
         'tab_close_one':        "Close this patient only",
         'tab_close_every':      "Close all patients ({n})",
         'mark_deleted':         "Annotation deleted. Ctrl+Z brings it back.",
+        'mark_left_out':        "Not put on {n} image(s) that are, or may be, of another study.",
+        'marks_unclear':        "Other images have the same UIDs: {n} annotation(s) are not shown, as they may be of either.",
+        'series_of_several':    "This series has images of several patients. Choose one in the list on the left.",
         'mark_cleared':         "Annotations deleted: {n}. Ctrl+Z brings them back.",
         'mark_text_title':      "Text annotation",
         'mark_text_label':      "Text on the image:",
@@ -546,21 +555,22 @@ _TRANSLATIONS = {
         'status_loading_busy':  "Still loading. Open it again when this has finished.",
     },
     'es': {
-        'panel_placeholder':    "Doble clic en la lista de series\no arrastre archivo/carpeta aquí",
+        'panel_placeholder':    "Arrastre aquí una serie de la lista, o doble clic en ella\no arrastre archivo/carpeta aquí",
         'panel_video':          "Esta imagen está guardada como vídeo comprimido (MPEG, H.264)\ny este visor no puede abrirla",
         'panel_unreadable':     "No se puede leer esta imagen",
         'clip_tip':             "Reproducir / detener (S), arrastrar para mover",
         'status_no_clip':       "No hay ningún clip en el panel activo",
         'area_select_hint':     "✂️  Arrastre para seleccionar área  (Esc para cancelar)",
-        'sidebar_tip':          "  Doble clic → cargar en panel activo  |  ▲ ▼ desplazar",
+        'sidebar_tip':          "  Arrastre a un panel  |  Doble clic → panel activo",
         'status_initial':       "Abrir carpeta DICOM desde menú Archivo o arrastrar y soltar  |  T: Etiquetas  R: Reset  Ctrl+C: Copiar",
         'status_no_dicom_found':    "No se encontraron archivos DICOM.",
         'status_no_dicom_readable': "Sin archivos DICOM legibles.",
         'status_need_folder':   "Por favor, abra primero una carpeta DICOM.",
         'status_cross_on':      "✛  Referencia cruzada ON  —  cursor posicionado  |  clic izq.=cambiar posición  |  X=apagar",
         'status_cross_off':     "✛  Referencia cruzada OFF",
-        'status_panning_on':    "✋  Paneo ON  —  arrastrar para mover imagen  |  rueda para cortes  |  P/R para salir/reset",
+        'status_panning_on':    "✋  Paneo ON  —  arrastrar para mover imagen  |  rueda para cortes  |  P o Esc para salir, Ctrl+G para reset",
         'status_panning_off':   "✋  Paneo OFF",
+        'status_pointer':       "↖  Pointer  —  Arrastrar: pasar cortes  |  Arrastrar der.: W/L",
         'status_copy_image':    "✓  Copiado al portapapeles  —  Ctrl+V para pegar en PowerPoint",
         'status_copy_screen':   "✓  Todos los paneles copiados",
         'status_area_cancel':   "✂️  Captura de área cancelada",
@@ -605,6 +615,9 @@ _TRANSLATIONS = {
         'tab_close_one':        "Cerrar solo este paciente",
         'tab_close_every':      "Cerrar todos los pacientes ({n})",
         'mark_deleted':         "Anotación eliminada. Ctrl+Z la recupera.",
+        'mark_left_out':        "No se ha puesto en {n} imagen(es) que son, o pueden ser, de otro estudio.",
+        'marks_unclear':        "Otras imágenes tienen los mismos UID: no se muestran {n} anotación(es), porque no se sabe de cuál son.",
+        'series_of_several':    "Esta serie tiene imágenes de varios pacientes. Elija uno en la lista de la izquierda.",
         'mark_cleared':         "Anotaciones eliminadas: {n}. Ctrl+Z las recupera.",
         'mark_text_title':      "Anotación de texto",
         'mark_text_label':      "Texto sobre la imagen:",
@@ -634,21 +647,22 @@ _TRANSLATIONS = {
         'status_loading_busy':  "Aún se está cargando. Ábralo de nuevo cuando termine.",
     },
     'ja': {
-        'panel_placeholder':    "シリーズ一覧でダブルクリック\nまたはファイル/フォルダをドロップ",
+        'panel_placeholder':    "シリーズを一覧からドラッグ、またはダブルクリック\nまたはファイル/フォルダをドロップ",
         'panel_video':          "動画圧縮（MPEG・H.264）で保存された画像のため\nこのビューアでは開けません",
         'panel_unreadable':     "この画像は読み込めません",
         'clip_tip':             "再生 / 停止 (S)、ドラッグで移動",
         'status_no_clip':       "アクティブパネルに再生できるクリップがありません",
         'area_select_hint':     "✂️  ドラッグで領域を選択  (Esc でキャンセル)",
-        'sidebar_tip':          "  ダブルクリック → アクティブパネルに読み込む  |  ▲ ▼ スクロール",
+        'sidebar_tip':          "  パネルへドラッグ  |  ダブルクリック → アクティブパネル",
         'status_initial':       "Fileメニューまたはドラッグ&ドロップでDICOMフォルダを開く  |  T: タグ  R: リセット  Ctrl+C: コピー",
         'status_no_dicom_found':    "DICOMファイルが見つかりません。",
         'status_no_dicom_readable': "読み取れるDICOMファイルがありません。",
         'status_need_folder':   "先にDICOMフォルダを開いてください。",
         'status_cross_on':      "✛  クロスリファレンス ON  —  カーソル自動配置  |  左クリック=位置変更  |  X=オフ",
         'status_cross_off':     "✛  クロスリファレンス OFF",
-        'status_panning_on':    "✋  パンモード ON  —  左ドラッグで画像移動  |  ホイールでスライス  |  P/Rで終了/リセット",
+        'status_panning_on':    "✋  パンモード ON  —  左ドラッグで画像移動  |  ホイールでスライス  |  P または Esc で終了、Ctrl+Gでリセット",
         'status_panning_off':   "✋  パンモード OFF",
+        'status_pointer':       "↖  Pointer  —  ドラッグ: スライス送り  |  右ドラッグ: W/L",
         'status_copy_image':    "✓  クリップボードにコピー完了  —  PowerPointでCtrl+Vで貼り付け",
         'status_copy_screen':   "✓  全パネルをクリップボードにコピー完了",
         'status_area_cancel':   "✂️  領域キャプチャをキャンセル",
@@ -693,6 +707,9 @@ _TRANSLATIONS = {
         'tab_close_one':        "この患者だけ閉じる",
         'tab_close_every':      "すべての患者を閉じる ({n})",
         'mark_deleted':         "注釈を削除しました。Ctrl+Zで元に戻せます。",
+        'mark_left_out':        "別の検査の、または同じ検査か分からない画像{n}枚には入れませんでした。",
+        'marks_unclear':        "UIDが同じ別の画像があり、どちらのものか分からない注釈{n}件は表示していません。",
+        'series_of_several':    "このシリーズには複数の患者の画像があります。左の一覧から選んでください。",
         'mark_cleared':         "注釈{n}個を削除しました。Ctrl+Zで元に戻せます。",
         'mark_text_title':      "文字の注釈",
         'mark_text_label':      "画像に書く文字:",
@@ -722,21 +739,22 @@ _TRANSLATIONS = {
         'status_loading_busy':  "読み込み中です。完了してからもう一度開いてください。",
     },
     'zh': {
-        'panel_placeholder':    "双击系列列表\n或将文件/文件夹拖放至此",
+        'panel_placeholder':    "从列表拖动序列到此处，或双击序列\n或将文件/文件夹拖放至此",
         'panel_video':          "此图像以视频压缩格式（MPEG、H.264）存储，\n本查看器无法打开",
         'panel_unreadable':     "无法读取此图像",
         'clip_tip':             "播放 / 停止 (S)，拖动可移动",
         'status_no_clip':       "活动面板中没有可播放的片段",
         'area_select_hint':     "✂️  拖动鼠标选择区域  (Esc 取消)",
-        'sidebar_tip':          "  双击 → 加载到活动面板  |  ▲ ▼ 滚动",
+        'sidebar_tip':          "  拖到面板  |  双击 → 活动面板",
         'status_initial':       "通过File菜单或拖放方式打开DICOM文件夹  |  T: 标签  R: 重置  Ctrl+C: 复制",
         'status_no_dicom_found':    "未找到DICOM文件。",
         'status_no_dicom_readable': "没有可读取的DICOM文件。",
         'status_need_folder':   "请先打开DICOM文件夹。",
         'status_cross_on':      "✛  交叉参考 ON  —  自动定位光标  |  左键单击=更改位置  |  X=关闭",
         'status_cross_off':     "✛  交叉参考 OFF",
-        'status_panning_on':    "✋  平移模式 ON  —  左键拖动移动图像  |  滚轮切换层面  |  P/R退出/重置",
+        'status_panning_on':    "✋  平移模式 ON  —  左键拖动移动图像  |  滚轮切换层面  |  P 或 Esc 退出，Ctrl+G 重置",
         'status_panning_off':   "✋  平移模式 OFF",
+        'status_pointer':       "↖  Pointer  —  拖动：翻页  |  右键拖动：W/L",
         'status_copy_image':    "✓  已复制到剪贴板  —  在PowerPoint中Ctrl+V粘贴",
         'status_copy_screen':   "✓  所有面板已复制到剪贴板",
         'status_area_cancel':   "✂️  区域截图已取消",
@@ -781,6 +799,9 @@ _TRANSLATIONS = {
         'tab_close_one':        "仅关闭此患者",
         'tab_close_every':      "关闭所有患者 ({n})",
         'mark_deleted':         "已删除标注。按 Ctrl+Z 恢复。",
+        'mark_left_out':        "有 {n} 幅图像属于或可能属于其他检查，未放入。",
+        'marks_unclear':        "有其他图像的 UID 相同，无法确定属于哪一幅的 {n} 个标注未显示。",
+        'series_of_several':    "此序列包含多位患者的图像，请在左侧列表中选择。",
         'mark_cleared':         "已删除 {n} 个标注。按 Ctrl+Z 恢复。",
         'mark_text_title':      "文字标注",
         'mark_text_label':      "写在图像上的文字:",
@@ -1495,6 +1516,15 @@ def _measure(kind, points, image, pixels):
     return hvm.region(kind, points, found, spacing, unit)
 
 
+def _who(image):
+    """What the header says of the patient, to the letter.  Of one that cannot be read: which file it is."""
+    try:
+        return [str(image[1].get(tag) or '')
+                for tag in ('PatientID', 'PatientName', 'PatientBirthDate', 'PatientIdentityRemoved')]
+    except Exception:
+        return str(image[0])
+
+
 class _Marks(QObject):
     """The annotations and key images on all images that are open (hv_marks).
 
@@ -1514,6 +1544,7 @@ class _Marks(QObject):
         self._on = {}            # (image UID, frame) -> {id: mark}
         self._ids = {}           # path of a file without a UID of its own -> _stand_in() of it
         self._shared = set()     # (UID, study UID) that different images have
+        self.told = ''           # what the status bar was given last about images left out
         self._unsaved = {}       # id -> mark
         self._done = []          # for undo: [[(mark before or None, mark after)]]
 
@@ -1550,6 +1581,16 @@ class _Marks(QObject):
             with ThreadPoolExecutor(min(8, len(paths))) as pool:
                 self._ids.update((path, found) for path, found in zip(paths, pool.map(read, paths)) if found)
 
+    def one_study(self, a, b):
+        """Whether what is drawn on image a may be put in the same place of b, too: a place in one
+        study says nothing in another, and a group or a series can have several patients, even
+        with one study UID.  Both are of one tab: hv_library.tell_apart has seen them together."""
+        whose = getattr(a[1], 'whose', None)
+        if whose is None or whose != getattr(b[1], 'whose', None) or not whose[2]:
+            return False
+        days = [_tag(ds, 'StudyDate', '') for ds in (a[1], b[1])]
+        return not (all(days) and days[0] != days[1]) and self._study_of(a) == self._study_of(b)
+
     def on(self, key):
         """What is on an image, the oldest first."""
         if key is None:
@@ -1557,12 +1598,23 @@ class _Marks(QObject):
         return sorted((m for m in self._on.get(key[:2], {}).values() if hvm.belongs(m, key[2])),
                       key=lambda m: m['id'])
 
-    def load(self, images):
-        """These have been opened: get what the library has on them."""
-        self._shared |= hvm.shared_uids(
-            ((hvm.image_of(image)[0], self._study_in(image[1])),
-             image[1].get('SeriesInstanceUID'), image[1].get('InstanceNumber'))
-            for image in dict(images).items() if image[1].get('SOPInstanceUID'))    # one frame of a file will do
+    def load(self, *tabs):
+        """These have been opened, the images of a tab: get what the library has on them.
+        -> how many of its marks are not shown, as different images have the UID"""
+        for images in tabs:
+            self._shared |= hvm.shared_uids(
+                ((hvm.image_of(image)[0], self._study_in(image[1])),
+                 image[1].get('SeriesInstanceUID') or image[1].get('SeriesNumber'), image[1].get('InstanceNumber'),
+                 image[1].get('StudyDate'), *image[1].whose[1:],
+                 # (without a study those of two folders are two, and '012' may not be who '12' is)
+                 not self._study_in(image[1]) and _who(image))
+                for image in dict(images).items() if image[1].get('SOPInstanceUID'))    # one frame of a file will do
+        images = [image for images in tabs for image in images]
+        shared = {}
+        for image in images:
+            at = hvm.image_of(image)[0], self._study_in(image[1])
+            if at in self._shared:
+                shared.setdefault(at[0], set()).add(at[1])
         for path in {str(image[0]) for image in images} & self._ids.keys():
             try:
                 there = os.stat(path)
@@ -1572,19 +1624,21 @@ class _Marks(QObject):
                 pass
         library = self._library()
         if library is None:
-            return
+            return 0
         try:
             make = library.marks_by_content()
             if make:
                 self._read_ids(images)
             uids = {key[0] for key in (self.key(image, make) for image in images) if key}
             marks = library.marks_on(uids)
+            unclear = library.marks_on(shared)
         except sqlite3.Error as exc:
             self.failed.emit(str(exc))
-            return
+            return 0
         for m in marks:
             if m['type'] in hvm.KINDS:
                 self._on.setdefault((m['image'], m['frame']), {})[m['id']] = m
+        return sum(m['type'] in hvm.KINDS and any(hvm.belongs(m, study) for study in shared[m['image']]) for m in unclear)
 
     def name_studies(self, images):
         """These have just been opened.  What was drawn on files without UIDs
@@ -1593,11 +1647,11 @@ class _Marks(QObject):
                   if (marks := [m for m in self.on(self.key(image)) if not m['study']])
                   and (study := self._study_of(image)) for m in marks], undoable=False)
 
-    def reload(self, images):
+    def reload(self, *tabs):
         """The library got some from elsewhere, or is another one now."""
         if self._library() is not None:
             self._on = {}
-            self.load(images)
+            self.load(*tabs)
             for m in self._unsaved.values():
                 self._place(m)
         self.changed.emit()
@@ -1715,6 +1769,7 @@ class DicomPanel(QWidget):
         self._drag_accum  = 0
         self._drag_moved  = False      # ?쒕옒洹?vs ?대┃ 援щ텇
         self._active      = False
+        self.aimed        = False     # a series dragged from the list would be shown here
         self._pixel_cache = {}
         self._prefetch    = {}         # idx -> Future from _prefetch_pool()
         self._prefetch_queued = False
@@ -1791,6 +1846,7 @@ class DicomPanel(QWidget):
         """
         self.player.stop()
         self._drawing      = None
+        self._crosshair    = None       # it was a place in the images that were here
         self.keys, self._windows, self._window_of = keys, {}, None
         self.series        = file_header_pairs
         self._index_images()
@@ -2288,6 +2344,11 @@ class DicomPanel(QWidget):
             if self._active:
                 p.setPen(QPen(QColor(0, 160, 255), 3))
                 p.drawRect(1, 1, self.width() - 2, self.height() - 2)
+        if self.aimed:
+            box = self.letterbox() or self.rect()
+            p.fillRect(box, QColor(79, 191, 115, 45))
+            p.setPen(QPen(QColor(79, 191, 115), 4))
+            p.drawRect(box.adjusted(2, 2, -2, -2))
 
     @staticmethod
     def _overlay_font(width):
@@ -2456,17 +2517,21 @@ class DicomPanel(QWidget):
 
     def _with_copies(self, mark):
         """A region that was drawn, and the same one on the other b-values of a
-        DWI and on the images of a synchronised group: one for each image, though
-        several panels may show it."""
+        DWI and on the images of this study in a synchronised group: one for each
+        image, though several panels may show it.  Says how many images were left out."""
         kind, points = mark['type'], mark['points']
-        out = [mark]
+        out, left = [mark], set()
         di = self.dwi_info
         here = di['slice_pidx'][self.idx] if di is not None and self.idx < len(di['slice_pidx']) else None
         if here is not None:
             for bval in di['b_values']:
                 i = di['table'].get((here, bval))
-                if i is not None and bval != di['slice_bval'][self.idx]:
+                if i is None or bval == di['slice_bval'][self.idx]:
+                    continue
+                if self._store.one_study(self.series[self.idx], self.series[i]):
                     out.append(self._new_mark(kind, points, i))
+                else:
+                    left.add(image_key(self.series[i]))
         sm, ds = self.sync_manager, self._get_ds()
         if sm is not None and sm.is_active and self._sync_selected and _has_position_tags(ds):
             # (An annotation counts from the corner of a pixel, DICOM from its centre.)
@@ -2482,12 +2547,18 @@ class DicomPanel(QWidget):
                 to = [_world_to_pixel(there, w) for w in world]
                 if any(at is None for at in to):
                     continue
+                if not self._store.one_study(self.series[self.idx], panel.series[i]):
+                    left.add(image_key(panel.series[i]))
+                    continue
                 panel.show_frame(i)
                 out.append(panel._new_mark(kind, [(r + 0.5, c + 0.5) for r, c in to]))
         first = {}
         for m in out:
             if m is not None:
                 first.setdefault((m['study'], m['image'], m['frame']), m)
+        if left:
+            self._store.told = tr('mark_left_out').format(n=len(left))
+            self.window().statusBar().showMessage(self._store.told, 8000)
         return list(first.values())
 
     # drawing
@@ -2717,6 +2788,8 @@ class DicomPanel(QWidget):
             key = self._store.key(self.series[self.idx], make=True)
             if key is None:
                 return False
+            if not self.show_annotations:           # hidden (T) in this tab, or since the tool was chosen
+                self.parentWidget().show_drawn()
             if tool == 'text':
                 text, ok = QInputDialog.getText(self, tr('mark_text_title'), tr('mark_text_label'))
                 if ok and text.strip():
@@ -2813,6 +2886,9 @@ class DicomPanel(QWidget):
     def _keep(self, mark):
         """Something has been drawn: keep it, a region also where it has copies."""
         if mark is not None:
+            bar = self.window().statusBar()
+            if bar.currentMessage() == self._store.told:
+                bar.clearMessage()              # that was about the one before
             self._store.put(self._with_copies(mark) if mark['type'] in ('roi', 'polygon') else [mark])
 
     # an outline, traced or point by point
@@ -2844,6 +2920,8 @@ class DicomPanel(QWidget):
         self.update()
 
     def stop_drawing(self):
+        """The left button is for something else now: so is not what is left of a drag."""
+        self._last_pos = None
         if self._drawing is not None:
             self._drawing = None
             self.update()
@@ -3592,8 +3670,6 @@ class DicomPanel(QWidget):
             self.window()._toggle_cross_link()
         elif self.is_outlining() and key == Qt.Key.Key_Backspace:
             self.undo_corner()
-        elif self.is_outlining() and key == Qt.Key.Key_Escape:
-            self.stop_drawing()
         elif self.is_outlining() and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.finish_outline()
         elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
@@ -3601,17 +3677,15 @@ class DicomPanel(QWidget):
                 self.window().statusBar().showMessage(tr('mark_deleted'), 5000)
             else:
                 super().keyPressEvent(event)
-        elif key == Qt.Key.Key_Escape:
-            if hasattr(self.window(), '_set_annotation_tool'):
-                self.window()._set_annotation_tool('none')
-            else:
-                super().keyPressEvent(event)
+        elif key == Qt.Key.Key_Escape and hasattr(self.window(), '_use_pointer'):
+            self.window()._use_pointer()
         else:
             super().keyPressEvent(event)
 
     def hideEvent(self, event):
         super().hideEvent(event)
         self.player.hold('hidden')      # another tab, the library, a minimised window
+        self.aimed = False
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -3623,12 +3697,48 @@ class DicomPanel(QWidget):
             _ensure_pool_warm()      # workers start before the drop lands
             event.accept()
         else:
+            self.dragMoveEvent(event)
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.accept()
+        elif self._series_in(event) is None:
+            self.dragLeaveEvent(event)              # (it may have been one until now)
             event.ignore()
+        else:
+            self.parentWidget().aim(self._seen_at(event))
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+
+    def dragLeaveEvent(self, event):
+        if self.parentWidget() is not None:         # (another layout meanwhile: this panel is on its way out)
+            self.parentWidget().aim(None)
 
     def dropEvent(self, event):
+        n = self._series_in(event)
+        self.dragLeaveEvent(event)
+        if n is not None:
+            panel = self._seen_at(event)
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.window()._show_series(n, panel)
+            return
         urls = event.mimeData().urls()
         if urls:
             self.window()._open_dropped([u.toLocalFile() for u in urls])
+
+    def _series_in(self, event):
+        """-> number in the list of this tab of the series that is dragged, or None: something else,
+        or it cannot be shown here now"""
+        win = self.window()
+        if not self.isVisible() or getattr(win, '_loading', True):
+            return None
+        return win.sidebar.lw.row_in(event.mimeData())
+
+    def _seen_at(self, event):
+        """The panel whose image is seen at the mouse: they can lie over each other."""
+        at = self.pos() + event.position().toPoint()
+        return self.parentWidget()._panel_at_global(at.x(), at.y()) or self
 
 
 # ?????????????????????????????????????????????????????????????
@@ -3815,6 +3925,8 @@ class ViewerGrid(QWidget):
         rows, cols = self.LAYOUTS[mode]
         n_panels   = rows * cols
 
+        for selector in self.findChildren(_AreaSelector):
+            selector.cancel()                   # while the panels are there that it gives back their look
         old_series   = [p.series[:] for p in self.panels]
         old_keys     = [p.keys for p in self.panels]
         old_tags     = self.panels[0].show_tags if self.panels else True
@@ -3862,6 +3974,8 @@ class ViewerGrid(QWidget):
 
         self._relayout_panels()
         self._activate(self.panels[0])
+        if hasattr(self.window(), '_show_mode'):
+            self.window()._show_mode()          # the new panels have the usual cursor
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -4066,6 +4180,19 @@ class ViewerGrid(QWidget):
 
     def _on_clicked(self, panel):
         self._activate(panel)
+
+    def aim(self, panel):
+        """Show in which panel a series would be if it were let go now; None: in none."""
+        for p in self.panels:
+            if p.aimed != (p is panel):
+                p.aimed = p is panel
+                p.update()
+
+    def show_drawn(self):
+        """Nobody can draw unseen.  (Of a case whose diagnosis is hidden, only what is drawn now.)"""
+        for p in self.panels:
+            if not p.show_annotations:
+                p.set_overlay_visibility(p.show_tags, True)
 
     def load_to_active(self, datasets):
         if self.active_panel:
@@ -4361,7 +4488,7 @@ class _AreaSelector(QWidget):
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._cancel = QTimer(self, singleShot=True, interval=0)
-        self._cancel.timeout.connect(lambda: self._finish(cancel=True))
+        self._cancel.timeout.connect(self.cancel)
         target.installEventFilter(self)
 
     def eventFilter(self, obj, event):
@@ -4370,9 +4497,12 @@ class _AreaSelector(QWidget):
             self._cancel.start()
         return False
 
+    def cancel(self):
+        self._finish(cancel=True)
+
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
-            self._finish(cancel=True)
+            self.cancel()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -4401,10 +4531,10 @@ class _AreaSelector(QWidget):
         self._done = True
         self.target.removeEventFilter(self)
         self.hide()
-        QApplication.processEvents()
         if cancel or self._start is None or self._cur is None:
             self.callback(None)
         else:
+            QApplication.processEvents()
             x1, y1 = self._start.x(), self._start.y()
             x2, y2 = self._cur.x(),   self._cur.y()
             rect = QRect(min(x1, x2), min(y1, y2),
@@ -4557,6 +4687,64 @@ class _LayoutPicker(QWidget):
         self.update()
 
 
+class _SeriesList(QListWidget):
+    """The series of a tab.  Any of them can be dragged onto the panel that is to show it."""
+    MIME = 'application/x-hwangviewer-series'
+    _fillings = itertools.count(1)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        for changed in (self.model().rowsInserted, self.model().rowsRemoved, self.model().modelReset):
+            changed.connect(self._sign_anew)
+        self._sign_anew()
+
+    def _sign_anew(self, *_):
+        """A row is what it was when the drag began in this list only, not in that of another tab
+        or window, and only until the list is filled again: then it can be another patient's."""
+        self._sign = f"{os.getpid()}:{next(self._fillings)}:"
+
+    def row_in(self, mime):
+        """-> row of the series that is dragged, or None if it is something else"""
+        said = bytes(mime.data(self.MIME)).decode('ascii', 'replace')
+        row = said.removeprefix(self._sign)
+        return int(row) if row != said and row.isdecimal() and int(row) < self.count() else None
+
+    def startDrag(self, _actions):
+        rows = [index.row() for index in self.selectedIndexes()]
+        if not rows:
+            return
+        mime = QMimeData()
+        mime.setData(self.MIME, f"{self._sign}{rows[0]}".encode())
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        picture = self._picture(self.item(rows[0]))
+        drag.setPixmap(picture)
+        drag.setHotSpot(QRectF(QPointF(0, 0), picture.deviceIndependentSize()).center().toPoint())
+        drag.exec(Qt.DropAction.CopyAction)
+
+    def _picture(self, item, side=96):
+        """The thumbnail, small enough to see where it goes."""
+        ratio = self.devicePixelRatioF()
+        pix = QPixmap(round(side * ratio), round(side * ratio))
+        pix.setDevicePixelRatio(ratio)
+        pix.fill(QColor(20, 20, 20))
+        p = QPainter(pix)
+        p.setOpacity(0.85)
+        box = QRect(0, 0, side, side)
+        if item.icon().isNull():
+            p.setPen(QColor(220, 220, 220))
+            p.drawText(box.adjusted(4, 4, -4, -4), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                       item.text().split('\n')[0])
+        else:
+            item.icon().paint(p, box)
+        p.setOpacity(1)
+        p.setPen(QPen(QColor(79, 191, 115), 2))
+        p.drawRect(box.adjusted(1, 1, -1, -1))
+        p.end()
+        return pix
+
+
 # ?????????????????????????????????????????????????????????????
 #  ?쒕━利??ъ씠?쒕컮
 # ?????????????????????????????????????????????????????????????
@@ -4630,7 +4818,7 @@ class SeriesSidebar(QWidget):
         self.up_btn.setAutoRepeatInterval(80)
         layout.addWidget(self.up_btn)
 
-        self.lw = QListWidget()
+        self.lw = _SeriesList()
         self.lw.setStyleSheet("""
             QListWidget {
                 background:#111;color:#ccc;
@@ -4684,8 +4872,9 @@ class SeriesSidebar(QWidget):
             f"{date}  [{modality}]"
         )
 
-    def populate(self, series_list, thumbnails=None):
+    def populate(self, series_list, thumbnails=None, several=False):
         """series_list: [(label, pairs), ...]
+        several: they are not all of one patient for sure, so each says whose it is
         thumbnails: [QPixmap or None, ...]  ??媛숈? 湲몄씠"""
         self.lw.clear()
 
@@ -4710,6 +4899,10 @@ class SeriesSidebar(QWidget):
             clips  = sum(1 for i in starts if is_clip(pairs[i][1]))
             count = len(starts)
             more  = f"   {count} image{'s' * (count != 1)}  {mod}" + (f"\n   {clips} clip{'s' * (clips > 1)}" if clips else '')
+            if several:
+                who = says_most(dict(pairs).values())           # (a file once)
+                name, pid = _person_name(_tag(who, 'PatientName', '')), _tag(who, 'PatientID', '')
+                more += ''.join(f"\n   {x}" for x in (name, pid) if x) or "\n   Anonymous"
             items_data.append((label, f"[{num}] {desc}\n{more}"))
             first_lines += more.split('\n')
 
@@ -4926,6 +5119,11 @@ class _StudyTabBar(QTabBar):
         super().tabRemoved(index)
         self.fit()
 
+    def wheelEvent(self, event):
+        """Not for the tabs.  Qt would go to the tab on the left, which is the library, as soon as
+        the mouse gets up here from the top panels while somebody pages through the images."""
+        event.ignore()
+
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.MiddleButton:
             i = self.tabAt(event.position().toPoint())
@@ -4970,6 +5168,8 @@ class _ViewerSession:
     def __init__(self):
         self.source      = None     # what is loaded: a path or the library's key; None = empty tab
         self.files       = []       # _as_they_are() when they were read
+        self.n_patients, self.unknown = 0, False        # hv_library.tell_apart
+        self.who         = None     # the header that says most about the patient
         self.title       = ''
         self.short_titles = ()          # for when the tabs do not fit, the shortest last
         self.tip         = ''
@@ -5262,6 +5462,7 @@ class DicomViewer(QMainWindow):
         self._stack.setCurrentWidget(self._session.page)
         self._select_tab(self._session)
         self._update_tab_strip()
+        self._show_mode()
 
         # statusBar 醫뚯륫???곴뎄 progress bar (?됱냼???④?)
         self._progress = QProgressBar()
@@ -5343,6 +5544,7 @@ class DicomViewer(QMainWindow):
         self._act(vm, "Fill Grid with Series", "", self._fill_grid_with_series)
 
         am = mb.addMenu("Annotation")
+        am.addAction(self._pointer_action)
         for tool in ('measure', 'arrow', 'text', 'roi', 'polygon'):
             am.addAction(self._annotation_actions[tool])
         am.addSeparator()
@@ -5462,6 +5664,10 @@ class DicomViewer(QMainWindow):
             painter.drawRect(11, 18, 10, 6)
             painter.drawLine(11, 6, 11, 13)
             painter.drawLine(21, 6, 21, 13)
+        elif kind == 'pointer':
+            painter.setBrush(fg)
+            painter.setPen(QPen(fg, 1))
+            painter.drawPolygon([QPoint(*at) for at in ((9, 5), (9, 24), (14, 20), (17, 27), (20, 26), (17, 19), (23, 18))])
         elif kind == 'measure':
             painter.setPen(QPen(warn, 2))
             painter.drawLine(6, 22, 26, 10)
@@ -5518,6 +5724,13 @@ class DicomViewer(QMainWindow):
     def _build_annotation_actions(self):
         labels = {'measure': 'Measure', 'arrow': 'Arrow', 'text': 'Text', 'roi': 'ROI',
                   'polygon': 'Polygon'}
+        # Which of these three is on says what the left button does: see _show_mode.
+        self._pointer_action = QAction(self._make_icon('pointer'), "Pointer", self)
+        self._pointer_action.setCheckable(True)
+        self._pointer_action.setShortcut(QKeySequence("Esc"))
+        self._pointer_action.triggered.connect(lambda: self._use_pointer())
+        self._pan_action = self._icon_action("✋ Pan", self._toggle_pan_mode)
+        self._pan_action.setCheckable(True)
         self._annotation_actions = {}
         for tool, label in labels.items():
             action = QAction(self._make_icon(tool), label, self)
@@ -5743,7 +5956,7 @@ class DicomViewer(QMainWindow):
             act("↺ W/L",           self._reset_active),
             act("↺ Pos",           self.reset_image_offset),
             act("✣ X-ref",         self._toggle_cross_link),
-            act("✋ Pan",          self._toggle_pan_mode),
+            self._pan_action,
             sep(),
             act("📋 Copy Img",     self.copy_active),
             act("🗂️ Copy Scr",    self.copy_all),
@@ -5753,6 +5966,7 @@ class DicomViewer(QMainWindow):
             act("💾 Save Scr",     self.save_all),
             act("💾 Save Area",    self.save_area),
             sep(),
+            self._pointer_action,
             self._annotation_actions['measure'],
             self._annotation_actions['arrow'],
             self._annotation_actions['text'],
@@ -5826,7 +6040,7 @@ class DicomViewer(QMainWindow):
                           spacing:{sp}px;padding:{tbp}px; }}
             QToolButton {{ color:#ccc;padding:{pv}px {ph}px;border-radius:4px;font-size:{fs}px; }}
             QToolButton:hover   {{ background:#333; }}
-            QToolButton:pressed {{ background:#004a8f; }}
+            QToolButton:pressed, QToolButton:checked:enabled {{ background:#004a8f; }}
             QToolButton:disabled {{ color:#5a5a5a; }}
             QWidget#tabStrip {{ background:#161616; border-bottom:1px solid #333; }}
             QTabBar {{ font-size:{fs_u}px; }}       /* what the widths of the tabs go by */
@@ -6232,10 +6446,14 @@ class DicomViewer(QMainWindow):
 
         # ?? 2?④퀎: SeriesInstanceUID 湲곗? 洹몃９??????????????????
         _t0 = time.perf_counter()  # ??TIMER: 洹몃９???쒖옉
+        session.n_patients, session.unknown = tell_apart(file_headers, self._study_of)
+        session.who = says_most(ds for _path, ds in file_headers)
         series_dict: dict = {}
         for fpath, ds in file_headers:
-            uid = str(getattr(ds, 'SeriesInstanceUID', 'unknown'))      # two patients can have the same
-            series_dict.setdefault((str(ds.get('StudyInstanceUID', '')), uid), []).append((fpath, ds))
+            # Two patients can have the same UIDs; without them a folder is one series, as in the library.
+            study, uid = str(ds.get('StudyInstanceUID') or ''), str(ds.get('SeriesInstanceUID') or '')
+            folder = '' if study and uid else os.path.dirname(str(fpath))
+            series_dict.setdefault((study, uid or 'unknown', folder, ds.whose), []).append((fpath, ds))
 
         def inst_sort(pair):
             try:
@@ -6244,7 +6462,7 @@ class DicomViewer(QMainWindow):
                 return 0.0
 
         self._series_list = []
-        for (_study, uid), pairs in series_dict.items():
+        for (_study, uid, _folder, _whose), pairs in series_dict.items():
             pairs.sort(key=inst_sort)
             pairs = [image for fpath, ds in pairs for image in images_of(fpath, ds)]
             ds0   = pairs[0][1]
@@ -6269,13 +6487,13 @@ class DicomViewer(QMainWindow):
         _log(f"[TIMER] 3단계 썸네일 생성:   {_t1-_t0:.3f}s  "
               f"({n_series}개 시리즈, 평균 {((_t1-_t0)/max(1,n_series)):.3f}s/시리즈)")
 
-        self.marks.load(session.images())
+        unclear = self.marks.load(session.images())
         self.marks.name_studies(session.images())
         self._offer_key_images(session)
 
         # ?ъ씠?쒕컮
-        self.sidebar.set_study(file_headers[0][1])
-        self.sidebar.populate(self._series_list, thumbs)
+        self.sidebar.set_study(session.who)
+        self.sidebar.populate(self._series_list, thumbs, session.n_patients > 1 or session.unknown)
         self._series_page = 0
 
         # ?? 4?④퀎: 泥??대?吏 ?⑤꼸 濡쒕뱶 ?????????????????????????
@@ -6306,7 +6524,7 @@ class DicomViewer(QMainWindow):
         session.study = hv_extend.Study(session)
         self._update_page_label()
         self._progress_hide()
-        self.statusBar().showMessage(msg + tr('status_multi_hint'))
+        self.statusBar().showMessage(tr('marks_unclear').format(n=unclear) if unclear else msg + tr('status_multi_hint'))
         return True
 
     # ── Library page ───────────────────────────────────────────
@@ -6332,6 +6550,7 @@ class DicomViewer(QMainWindow):
             for host in self._extensions.values():
                 host.library_shown(on)
         if changed and on:
+            _log(f"[VIEW] to the library ({sys._getframe(1).f_code.co_name})")      # nobody asked for it? from where
             self.library_page.focus_list()
             self.statusBar().showMessage(tr('lib_status_hint'))
         elif changed:
@@ -6410,16 +6629,16 @@ class DicomViewer(QMainWindow):
         if not firsts:
             return
         ds = firsts[0]
-        patients = {(_tag(d, 'PatientID', ''), _tag(d, 'PatientName', '')) for d in firsts}
-        pid = _tag(ds, 'PatientID', '')
-        name = _person_name(_tag(ds, 'PatientName', '')) or pid or 'Anonymous'
+        pid = _tag(session.who, 'PatientID', '')
+        name = _person_name(_tag(session.who, 'PatientName', '')) or pid or 'Anonymous'
         date = _fmt_date(_tag(ds, 'StudyDate', ''))
         mods = '/'.join(sorted({_tag(d, 'Modality', '') for d in firsts} - {''}))
         path = str(session.source) if os.path.exists(str(session.source)) else ''
-        if len(patients) > 1:
+        if session.n_patients > 1:
             folder = os.path.basename(path.rstrip('/\\')) or name
-            session.title, session.short_titles = tr('tab_patients').format(name=folder, n=len(patients)), ()
+            session.title, session.short_titles = tr('tab_patients').format(name=folder, n=session.n_patients), ()
             head = session.title
+            session.sidebar.study_info.setText(head)            # not the first of them; the list says whose is whose
         else:
             session.title = ' · '.join(x for x in (name, mods, date) if x)
             session.short_titles = ' · '.join(x for x in (name, mods) if x), name
@@ -6487,12 +6706,17 @@ class DicomViewer(QMainWindow):
     def _sync_session_ui(self):
         """Window-level state that follows the current tab."""
         self._update_page_label()
-        if self._annotation_tool != 'none':
-            cursor = Qt.CursorShape.CrossCursor
-        elif self._pan_mode:
-            cursor = Qt.CursorShape.OpenHandCursor
-        else:
-            cursor = Qt.CursorShape.ArrowCursor
+        self._show_mode()
+
+    def _show_mode(self):
+        """Let the buttons and the cursor over the images say what the left button does."""
+        tool, pan = self._annotation_tool, self._pan_mode
+        for name, action in self._annotation_actions.items():
+            action.setChecked(name == tool)
+        self._pan_action.setChecked(pan)
+        self._pointer_action.setChecked(tool == 'none' and not pan)
+        cursor = (Qt.CursorShape.CrossCursor if tool != 'none' else
+                  Qt.CursorShape.OpenHandCursor if pan else Qt.CursorShape.ArrowCursor)
         for p in self.viewer_grid.panels:
             p.setCursor(cursor)
 
@@ -6637,31 +6861,39 @@ class DicomViewer(QMainWindow):
         added = {a for host in self._extensions.values() for a in host.actions}      # these see to it themselves
         return [a for a in dict.fromkeys(acts) if a not in self._always_actions and a not in added]
 
-    def _open_from_library(self, paths, cache_key, series_uid):
+    def _open_from_library(self, paths, cache_key, series_uid, image):
         """A study chosen in the library: load its files, then bring the series
-        that was double-clicked (if any) to the active panel."""
+        that was double-clicked (if any) to the active panel.  image: the file
+        that is the picture of the series there."""
         if not self._load_candidates([Path(p) for p in paths], cache_key):
             self._show_library(True)
             return
         if series_uid:
-            self._focus_series(series_uid)
+            self._focus_series(series_uid, image)
 
-    def _focus_series(self, series_uid):
-        idx = next((i for i, (_label, pairs) in enumerate(self._series_list)
-                    if pairs and str(getattr(pairs[0][1], 'SeriesInstanceUID', ''))
-                    == series_uid), None)
-        if idx is None:
+    def _focus_series(self, series_uid, image=''):
+        found = [i for i, (_label, pairs) in enumerate(self._series_list)
+                 if pairs and str(getattr(pairs[0][1], 'SeriesInstanceUID', '')) == series_uid]
+        if len(found) > 1:              # one for each patient: that of the picture
+            found = [i for i in found if any(str(path) == str(Path(image)) for path, _ds in self._series_list[i][1])]
+            if not found:
+                self.statusBar().showMessage(tr('series_of_several'), 8000)
+        if not found:
             return
-        panels = self.viewer_grid.panels
-        if len(panels) > 1:
-            ps = self._page_size()
-            if idx // ps != self._series_page:
-                self._series_page = idx // ps
-                self._load_current_page()
-            if idx % ps < len(panels):
-                self.viewer_grid._activate(panels[idx % ps])
-        elif len(self._series_list) > 1:
-            self.viewer_grid.load_to_active(self._series_list[idx][1])
+        idx = found[0]
+        grid, ps, wanted = self.viewer_grid, self._page_size(), self._series_list[idx][1]
+
+        def shown():
+            """The panels that show it, the active one first: anything can have been put into any."""
+            return sorted((p for p in grid.panels if p.series and p.keys is None and p.series[0][1] is wanted[0][1]),
+                          key=lambda p: p is not grid.active_panel)
+        if not shown() and len(grid.panels) > 1 and idx // ps != self._series_page:
+            self._series_page = idx // ps
+            self._load_current_page()
+        if shown():
+            grid._activate(shown()[0])
+        else:
+            grid.load_to_active(wanted)
         self.sidebar.lw.setCurrentRow(idx)
 
     def start_library(self, show):
@@ -6699,6 +6931,11 @@ class DicomViewer(QMainWindow):
         if 0 <= idx < len(self._series_list):
             self.viewer_grid.load_to_active(self._series_list[idx][1])
             self.sidebar.lw.setCurrentRow(idx)
+
+    def _show_series(self, idx, panel):
+        """A series was dragged from the list onto a panel."""
+        self._activate_panel(panel)
+        self._on_series_double_click(idx)
 
     def _fill_grid_with_series(self):
         """?꾩옱 layout???⑤꼸 ?섎쭔???쒕━利덈? 梨꾩썙 ?ｌ쓬."""
@@ -6871,25 +7108,28 @@ class DicomViewer(QMainWindow):
     def _set_annotation_tool(self, tool):
         if tool == self._annotation_tool:
             tool = 'none'
-        self._annotation_tool = tool
-        for name, action in self._annotation_actions.items():
-            action.blockSignals(True)
-            action.setChecked(name == tool)
-            action.blockSignals(False)
-        for p in self.viewer_grid.panels:
-            p.stop_drawing()
+        self._annotation_tool, self._pan_mode = tool, False
+        self._show_mode()
+        for session in self._sessions:              # the tool is that of all tabs
+            for p in session.grid.panels:
+                p.stop_drawing()
         if tool != 'none':
-            self._pan_mode = False
-            for p in self.viewer_grid.panels:
-                p.setCursor(Qt.CursorShape.CrossCursor)
-                if not p.show_annotations:            # nobody can draw unseen
-                    p.set_overlay_visibility(p.show_tags, True)
+            self.viewer_grid.show_drawn()
             self.statusBar().showMessage(
                 tr('mark_outline') if tool == 'polygon' else f"Annotation: {tool}")
         else:
-            for p in self.viewer_grid.panels:
-                p.setCursor(Qt.CursorShape.ArrowCursor)
-            self.statusBar().showMessage("Annotation off")
+            self.statusBar().showMessage(tr('status_pointer'))
+
+    def _use_pointer(self):
+        """Pointer, Esc: no tool and no panning, whatever has the focus; what is half drawn is
+        dropped.  While an area is being chosen to be copied it ends only that."""
+        choosing = [s for s in self.viewer_grid.findChildren(_AreaSelector) if s.isVisible()]
+        for selector in choosing:
+            selector.cancel()
+        if choosing:
+            self._show_mode()               # (a click has switched the button)
+        else:
+            self._set_annotation_tool('none')
 
     # ── Annotations and key images ────────────────────────────
     def _study_of(self, image):
@@ -6915,7 +7155,7 @@ class DicomViewer(QMainWindow):
             self.library_page.marks_edited(studies)
 
     def _reload_marks(self):
-        self.marks.reload([image for session in self._sessions for image in session.images()])
+        self.marks.reload(*(session.images() for session in self._sessions))
 
     def _offer_key_images(self, session):
         session.sidebar.set_key_images(len(self.marks.key_images(session.images())))
@@ -6999,25 +7239,19 @@ class DicomViewer(QMainWindow):
 
     def _save_measurements(self):
         """What was measured in the study of this tab, as a table."""
-        rows = []
+        there = {}                      # (the same image may be there twice, and say two names)
         for _label, pairs in self._series_list:
-            seen = set()                            # (the same image may be there twice)
             for image in pairs:
-                key = self.marks.key(image)
-                if key and key not in seen:
-                    seen.add(key)
-                    rows += [(m, image[1]) for m in self.marks.on(key)
-                             if m['type'] in hvm.MEASURED and 'value' in m]
-        self.library_page.measured_dialog(self._session.source, rows)
+                there.setdefault(self.marks.key(image), []).append(image[1])
+        self.library_page.measured_dialog(self._session.source, [
+            (m, headers) for key, headers in there.items() for m in self.marks.on(key)
+            if m['type'] in hvm.MEASURED and 'value' in m])
 
     def _toggle_pan_mode(self):
-        if self._annotation_tool != 'none':
-            self._set_annotation_tool('none')
-        self._pan_mode = not self._pan_mode
-        cursor = (Qt.CursorShape.OpenHandCursor if self._pan_mode
-                  else Qt.CursorShape.ArrowCursor)
-        for p in self.viewer_grid.panels:
-            p.setCursor(cursor)
+        pan = not self._pan_mode
+        self._set_annotation_tool('none')
+        self._pan_mode = pan
+        self._show_mode()
         if self._pan_mode:
             self.statusBar().showMessage(tr('status_panning_on'))
         else:

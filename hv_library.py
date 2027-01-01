@@ -30,7 +30,8 @@ How it is put together
   * `mark` holds the annotations on images and the key images (hv_marks), by SOP
     instance UID: whichever copy of an image is opened, they are on it.  A
     collection has those of its studies in files of its own (_sync_marks).
-    `anon_mark` says which of them have been carried to de-identified copies.
+    `anon_mark` says which of them have been carried to de-identified copies, or
+    never will be: a file with the same UID shows something else (_is_on).
   * Saved filters of the study list are in `meta` (see Library.filters).
   * A rescan only reads files whose size or modification time changed.
 
@@ -40,6 +41,7 @@ transactions; the GUI thread reads and writes the small user edits.
 
 import contextlib
 import errno
+import filecmp
 import hashlib
 import itertools
 import json
@@ -55,10 +57,11 @@ import warnings
 from collections import Counter, deque
 from concurrent.futures import wait
 from datetime import datetime
-from functools import partial, wraps
+from functools import lru_cache, partial, wraps
 from types import SimpleNamespace
 
-from hv_dicom import pydicom, _is_image_header, _NON_DICOM_EXTS, _NON_DICOM_NAMES, _tag, is_cut_short
+from hv_dicom import (pydicom, _is_image_header, _NON_DICOM_EXTS, _NON_DICOM_NAMES, _read_dicom_header, _tag,
+                      images_of, is_cut_short, scale_between)
 import hv_anonymize as hva
 import hv_collection as hvc
 import hv_export as hve
@@ -239,15 +242,36 @@ _TO_READ = ("SELECT se.study_uid FROM file f JOIN series se ON se.id = f.series_
 def _index_rows(root_id, rel, size, mtime_ns, r, now, is_copy=False):
     """-> what _UPSERT_STUDY, _UPSERT_SERIES and _UPSERT_FILE take for a record
     of read_index_record.  is_copy: of a file in a collection of de-identified copies.
-    (The other two rows are those of every folder with that study.)"""
-    seen = _SEEN * r['is_a_copy']
+    (The other two rows are those of every folder with that study: see _write_rows.)"""
+    seen = _SEEN * is_copy
     return ((r['study_uid'], r['patient_name'], r['patient_id'], r['birth_date'], r['sex'], r['age'],
              r['study_date'], r['study_time'], r['description'], r['accession'],
              r['institution'], seen + r['referring'], now),
             (r['study_uid'], r['series_uid'], r['series_number'], r['series_desc'], r['modality'],
              seen + r['body_part']),
             (root_id, rel, size, mtime_ns, r['sop_uid'], r['study_uid'], r['series_uid'], r['instance_number'],
-             _SEEN * is_copy + json.dumps([r['patient_id'], r['patient_name'], r['birth_date']], ensure_ascii=False)))
+             seen + json.dumps([r['patient_id'], r['patient_name'], r['birth_date']], ensure_ascii=False)))
+
+
+# Whether a collection of de-identified copies lists a study (or a series of it): for (UID, UID or NULL)
+_IS_THEIRS = (f"SELECT 1 FROM study_root WHERE study_uid=?1 AND root_id {_IN_COPIES} AND {_IS_LISTED} "
+              "AND (?2 IS NULL OR EXISTS (SELECT 1 FROM series se CROSS JOIN file f ON f.series_id = se.id "
+              "WHERE se.study_uid=?1 AND se.series_uid=?2 AND f.root_id = study_root.root_id))")
+
+
+def _write_rows(conn, studies, series, files, is_copy=False):
+    """Those rows, of the files in one folder.  What a collection of de-identified copies
+    says of a study is not changed by one of them that is elsewhere: that may have been
+    given another date or description since.  (By an original with its UID it is: the
+    study is not listed in the collection then, up to the next scan.  See _SEEN.)"""
+    def is_theirs(study_uid, series_uid=None):
+        return not is_copy and conn.execute(_IS_THEIRS, (study_uid, series_uid)).fetchone() is not None
+
+    def who(study_uid):
+        return conn.execute("SELECT patient_name, patient_id FROM study WHERE study_uid=?", (study_uid,)).fetchone()
+    conn.executemany(_UPSERT_STUDY, [row for row in studies if not (is_theirs(row[0]) and who(row[0]) == row[1:3])])
+    conn.executemany(_UPSERT_SERIES, [row for row in series if not is_theirs(*row[:2])])
+    conn.executemany(_UPSERT_FILE, files)
 
 
 # For (study UID, folder id).  CROSS JOIN makes SQLite begin with the study: left
@@ -323,12 +347,19 @@ def read_index_record(path_str):
         ds = pydicom.dcmread(path_str, stop_before_pixels=True, force=True,
                              specific_tags=_INDEX_TAGS)
         return index_record(ds) if _is_image_header(ds) else None
-    except MemoryError:
-        return UNOPENED
-    except OSError as exc:
-        return None if exc.errno is None else UNOPENED      # (pydicom raises some of its own)
-    except Exception:
-        return None
+    except Exception as exc:
+        return UNOPENED if _is_unopened(exc) else None
+
+
+def _is_unopened(exc):
+    """Whether that says nothing about what is in the file.  (pydicom has an OSError of its own.)"""
+    return isinstance(exc, (MemoryError, OSError)) and not (type(exc) is OSError and exc.errno is None)
+
+
+def all_say(said):
+    """[(name, ID)] of files of which nobody can tell which one it is about -> (name, ID): only
+    what every one of them says, and None in place of the rest."""
+    return tuple(one.pop() if len(one) == 1 else None for one in map(set, zip(*said)))
 
 
 def index_record(ds):
@@ -1032,32 +1063,34 @@ def anon_prefix(text):
     return re.sub(r'[^A-Z0-9_-]', '', str(text).upper()).strip('-_')[:12]
 
 
-_NOBODY = frozenset(('', 'anonymous', 'anonymized', 'anonymised', 'anon', 'unknown', 'none',
-                     'noname', 'no name', 'patient', 'test'))
+_READ_AGAIN = 0.3, 0.6              # seconds before a file that could not be read is tried again
 
 
-def _look_for_identity(plan, texts):
-    """{key: [words]} of the texts to be carried to a de-identified copy in
-    which something was found that may say who the patient is.  All of them,
-    with no words, when the originals cannot be read to know what to look for."""
-    if not texts:
-        return {}
-    if 'known' not in plan:
-        known, read = set(), 0
-        for path in {f['series']: f['path'] for f in plan['files']}.values():
-            try:                               # one of each series: operators change
-                with warnings.catch_warnings():
-                    warnings.simplefilter('ignore')     # pydicom quotes values in its warnings
-                    known |= hva.text_identifiers(
-                        pydicom.dcmread(path, stop_before_pixels=True, force=True))
-                read += 1
-            except Exception:
-                continue
-        plan['known'] = known - _NOBODY if read else None
-    if plan['known'] is None:
-        return dict.fromkeys(texts, [])
-    found = {key: hva.found_in_text(text, plan['known']) for key, text in texts.items()}
-    return {key: words for key, words in found.items() if words}
+def read_identifiers(find, study_uid, paths):
+    """One worker task: who the study with these files is of -> (all that find(header) finds,
+    {path: whether it could be read, or None if it can tell nothing: a header that makes no
+    sense, or one of another study by now})."""
+    found, read = set(), {}
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')                 # pydicom quotes values in its warnings
+        for path in paths:
+            read[path] = None
+            try:
+                ds = pydicom.dcmread(path, stop_before_pixels=True, force=True)
+                if _is_image_header(ds) and _tag(ds, 'StudyInstanceUID') in ('', study_uid):
+                    found |= find(ds)
+                    read[path] = True
+            except Exception as exc:
+                if _is_unopened(exc):
+                    read[path] = False
+    return found, read
+
+
+def _which(root_id, rel, series, sop, size):
+    """What a file of a study can be known by when it is there again: the same image in its
+    place, or the same file in another one.  Nothing in it tells who the patient is."""
+    return ' '.join(hashlib.sha1(repr(x).encode()).hexdigest()[:20] for x in (
+        (root_id, rel, sop), (rel.rpartition('/')[2], series, sop, size)))
 
 
 def _same_patient(a, b):
@@ -1068,8 +1101,8 @@ def _same_patient(a, b):
     a patient of another hospital."""
     (id_a, name_a, born_a), (id_b, name_b, born_b) = (
         [str(x or '').strip().casefold() for x in p] for p in (a, b))
-    id_a, id_b = ('' if x in _NOBODY or not x.strip('0') else x for x in (id_a, id_b))
-    name_a, name_b = ('' if x in _NOBODY else x for x in (name_a, name_b))
+    id_a, id_b = ('' if x in hva.NOBODY or not x.strip('0') else x for x in (id_a, id_b))
+    name_a, name_b = ('' if x in hva.NOBODY else x for x in (name_a, name_b))
     if id_a != id_b:
         return False
     same_name = bool(name_a) and name_a == name_b
@@ -1083,7 +1116,7 @@ def _known(pid, name, born):
     """A patient (ID, name, birth date) without what says nothing: 'anonymous', '000'."""
     def said(x):
         x = ' '.join(x.casefold().split())
-        return '' if x in _NOBODY or not x.strip('0') else x
+        return '' if x in hva.NOBODY or not x.strip('0') else x
     return said(pid).lstrip('0'), said(name), born
 
 
@@ -1101,6 +1134,127 @@ def _are_two(a, b):
     words = [name.split() for name in (name_a, name_b)]
     return name_a.isascii() == name_b.isascii() and not set(words[0]) & set(words[1]) and not (
         ''.join(words[0]) in ''.join(words[1]) or ''.join(words[1]) in ''.join(words[0]))
+
+
+def _as_who(pid, name, born, removed=False):
+    pid, name = (' '.join(x.casefold().split()) for x in (pid, name))
+    return pid.lstrip('0') or pid, name, born if born[:4] > '1900' else '', removed
+
+
+def _who(ds):
+    """Whose a header says it is: (ID, name, birth date, whether it was de-identified), '' for
+    what it does not say.  Nobody was born in 1900: that is a date that was emptied."""
+    return _as_who(_tag(ds, 'PatientID'), _person_name(_tag(ds, 'PatientName')),
+                   _digits(_tag(ds, 'PatientBirthDate'), 8),
+                   _tag(ds, 'PatientIdentityRemoved').upper() == 'YES')
+
+
+class _Person:
+    """What several headers say of one patient.  whos: as from _who, one with a number first."""
+
+    def __init__(self, whos):
+        self.whos = list(dict.fromkeys(whos))
+        self.number, *_rest, self.removed = self.whos[0]
+        self.known = [_known(*who[:3]) for who in self.whos]
+        self.names, self.births = (
+            {''.join(filter(str.isalnum, who[n])) or who[n] for who in self.whos if who[n]} for n in (1, 2))
+
+    def is_not(self, other):
+        """Whether they are two patients, or may be: then nothing that belongs to the one is put
+        on the images of the other.  (_are_two is for a mark in the list of studies, which is of
+        use only if it is rare.)  With the same number a name may be written in another way;
+        without one the name and the birth date have to be the same."""
+        if self.removed != other.removed or self.number and other.number and self.number != other.number:
+            return True
+        if self.known[0][0] and other.known[0][0]:
+            return any(_are_two(a, b) for a in self.known for b in other.known)
+        return any(a and b and not a & b for a, b in ((self.names, other.names), (self.births, other.births)))
+
+    def has(self, other):
+        return other.names <= self.names and other.births <= self.births
+
+
+def _sort_out(loose, numbered=()):
+    """loose: persons that may be the same; numbered: others, of whom all are different.
+    -> (the persons there are, those that may be either of two)"""
+    people = [*numbered, *loose]
+    fits = [set() for _ in people]
+    for i in range(len(numbered), len(people)):
+        for j in range(i):
+            if not people[i].is_not(people[j]):
+                fits[i].add(j)
+                fits[j].add(i)
+    either = {i for i, others in enumerate(fits) if any(
+        b not in fits[a] and not (i < len(numbered) and people[i].has(people[a]) and people[i].has(people[b]))
+        for a, b in itertools.combinations(others, 2))}
+    found, done = [], set(either)
+    for i, person in enumerate(people):
+        if i not in done:
+            same = sorted(fits[i] - done)
+            done.update(same)
+            found.append(_Person([who for one in (person, *(people[j] for j in same)) for who in one.whos]))
+    return found, [people[i] for i in sorted(either)]
+
+
+def _rank(who):
+    """In the order of how much they say, with the numbers first."""
+    return not who[0], -sum(map(bool, who[:3])), who
+
+
+def tell_apart(images, study_of):
+    """Whose the files are that are opened together, [(path, header)]: some programs give those
+    of all patients the same UIDs.  Every header gets
+      who     what it says itself (_who)
+      whose   (its study, a number for the patient in it, whether that is sure).  What may be of
+              any of several patients of the study is by itself, and not sure.
+    study_of(image) -> the study of one without a UID, or ''
+    -> (the number of patients, whether there are files of which nobody can tell whose they are)"""
+    studies, asked = {}, {}
+    for image in images:
+        path, ds = image
+        ds.who = _who(ds)
+        study = str(ds.get('StudyInstanceUID') or '').strip()
+        if not study:
+            folder = os.path.dirname(str(path))
+            if (folder, ds.who) not in asked:
+                asked[folder, ds.who] = study_of(image) or folder
+            study = asked[folder, ds.who]
+        studies.setdefault(study, []).append(ds)
+    known, unknown = [], False
+    for study, headers in studies.items():
+        by_number, people, either = {}, [], []
+        for who in sorted({ds.who for ds in headers}, key=_rank):
+            by_number.setdefault(who[0], []).append(_Person([who]))
+        loose = by_number.pop('', [])
+        for same in by_number.values():                 # (there may be thousands)
+            for found, of_all in zip(_sort_out(same), (people, either)):
+                of_all += found
+        people, others = _sort_out(loose, people)
+        either += others
+        whose = {who: (study, n, n < len(people)) for n, one in enumerate([*people, *either]) for who in one.whos}
+        for ds in headers:
+            ds.whose = whose[ds.who]
+        known += people
+        unknown = unknown or bool(either)
+    # In two studies it is one patient if the number is the same or, where one has none, the name.
+    patients, by_key = [], {}
+    for one in sorted(known, key=lambda one: [_rank(who) for who in one.whos]):
+        names = {(False, name) for name in one.names}
+        keys = {(True, one.number)} if one.number else names
+        if not keys:
+            unknown = True
+            continue
+        found = sorted(set().union(*(by_key.get(key, ()) for key in keys)))
+        n = next((n for n in found if not patients[n].is_not(one)), len(patients))
+        patients[n:n + 1] = [_Person(patients[n].whos + one.whos) if n < len(patients) else one]
+        for key in keys | names:
+            by_key.setdefault(key, set()).add(n)
+    return max(len(patients), 1), unknown and bool(patients)
+
+
+def says_most(headers):
+    """The one that says most about whose they are, of headers that tell_apart has seen."""
+    return min(headers, key=lambda ds: _rank(ds.who))
 
 
 def _people(records, listed):
@@ -1394,6 +1548,8 @@ class Library:
             conn.execute("DELETE FROM study_root WHERE root_id=?", (root_id,))
             conn.execute("DELETE FROM study_fields WHERE root_id=?", (root_id,))
             conn.execute("DELETE FROM root WHERE id=?", (root_id,))
+            for key, files in conn.execute("SELECT key, value FROM meta WHERE key LIKE 'unread:%'").fetchall():
+                self._keep_unread(conn, key, json.loads(files))
             conn.executemany("DELETE FROM meta WHERE key=?", [
                 (f"{what}:{root_id}",) for what in (
                     'manifest', 'scanned', 'whole', 'entries', 'parts', 'marks', 'counted', 'folders', 'copies')])
@@ -1546,9 +1702,7 @@ class Library:
             # With all their studies and series, also those written before: the
             # index may have been emptied meanwhile, and a file whose series is
             # not there would be taken for one that is not DICOM.
-            conn.executemany(_UPSERT_STUDY, studies.values())
-            conn.executemany(_UPSERT_SERIES, series.values())
-            conn.executemany(_UPSERT_FILE, files)
+            _write_rows(conn, studies.values(), series.values(), files, is_anonymous)
             for written in studies, series, files:
                 written.clear()
 
@@ -1685,9 +1839,8 @@ class Library:
                     rows = [read[rel] for (rel,) in conn.execute(
                         "SELECT relpath FROM file WHERE root_id=? AND mtime_ns IS NULL AND series_id>0", (root_id,))
                         if rel in read]
-                    conn.executemany(_UPSERT_STUDY, {study[0]: study for study, _s, _f in rows}.values())
-                    conn.executemany(_UPSERT_SERIES, {one[:2]: one for _s, one, _f in rows}.values())
-                    conn.executemany(_UPSERT_FILE, [file for _s, _o, file in rows])
+                    _write_rows(conn, {study[0]: study for study, _s, _f in rows}.values(),
+                                {one[:2]: one for _s, one, _f in rows}.values(), [file for _s, _o, file in rows])
                 if rows:
                     self._recount(root_id, root)
                     with self._writing(root_id, root):
@@ -1818,14 +1971,15 @@ class Library:
     def series_of(self, study_uid, root_id):
         """Series of a study as stored in one folder, in series-number order:
         dicts with series_uid, number, description, modality, n_images,
-        mid_path (the middle file, for a thumbnail) and certain: False while it
-        may be another patient's (see unread)."""
+        mid_path (the middle file of study_files, for a thumbnail) and certain:
+        False while it may be another patient's (see unread)."""
         root = self.root_path(root_id)
         if root is None:
             return []
-        out, cur = [], None
-        for suid, num, desc, mod, rel, certain in self._conn().execute(
-                "SELECT se.series_uid, se.number, se.description, se.modality, f.relpath, f.mtime_ns IS NOT NULL "
+        out, cur, first = [], None, {}
+        for suid, num, desc, mod, rel, certain, *image in self._conn().execute(
+                "SELECT se.series_uid, se.number, se.description, se.modality, f.relpath, f.mtime_ns IS NOT NULL, "
+                "       f.sop_uid, se.id, f.instance_number "
                 f"{_FILES_OF_STUDY} "
                 "ORDER BY se.number IS NULL, se.number, se.series_uid, "
                 "         f.instance_number IS NULL, f.instance_number, f.relpath",
@@ -1834,7 +1988,7 @@ class Library:
                 cur = {'series_uid': suid, 'number': num, 'description': desc or '',
                        'modality': mod or '', 'certain': True, '_rels': []}
                 out.append(cur)
-            cur['_rels'].append(rel)
+            cur['_rels'].append(first.setdefault(tuple(image), rel) if image[0] else rel)    # not a second copy
             cur['certain'] = cur['certain'] and bool(certain)
         for s in out:
             rels = s.pop('_rels')
@@ -2025,35 +2179,126 @@ class Library:
                         (notes + n, measured + n * (kind in hvm.MEASURED), keys))
         return out
 
+    def _measured(self, study_uid):
+        return [m for m in self.marks_of(study_uid) if m['type'] in hvm.MEASURED and 'value' in m]
+
     def measurements(self, study_uid):
-        """[(mark, {'number', 'series', 'modality', 'image'} of where it is)]: what
-        was measured in a study, in the order of its images."""
-        marks = [m for m in self.marks_of(study_uid) if m['type'] in hvm.MEASURED and 'value' in m]
+        """[(mark, {'number', 'series', 'modality', 'image', 'patient'} of where it is)]:
+        what was measured in a study, in the order of its images.  patient: the
+        (name, ID) in that file, None in place of what cannot be told: several files
+        can have the same UID and say different things (those of two patients, or an
+        original and a copy without the name), and the file may be gone.  Whom the
+        study is listed under is no answer: that may be another of them."""
+        marks = self._measured(study_uid)
         files = self._conn().execute(
             "SELECT f.sop_uid, se.id, f.instance_number, se.number, se.description, se.modality, "
-            "       f.root_id, f.relpath FROM series se CROSS JOIN file f ON f.series_id = se.id "
+            "       f.patient, f.root_id, f.relpath, f.size, f.mtime_ns, se.series_uid "
+            "FROM series se CROSS JOIN file f ON f.series_id = se.id "
             f"WHERE se.study_uid=? AND {_COUNTS}", (study_uid,)).fetchall() if marks else []
-        shared = hvm.shared_uids(row[:3] for row in files)
-        where, others = {}, []
-        for sop, _series, image, number, desc, modality, *at in files:
-            place = dict(number=number, series=desc or '', modality=modality or '', image=image)
-            if sop and sop not in shared:
-                where[sop] = place
-            else:
-                others.append((at, place))
-        missing = {m['image'] for m in marks if m['image'].startswith('x-')}
-        for (rid, rel), place in others:        # these have to be read
-            if not missing:
-                break
-            try:
-                found = hvm.content_id(_abs(self.root_path(rid), rel))
-            except OSError:
+        shared, with_uid = hvm.shared_uids(row[:3] for row in files), {}
+        for row in files:
+            with_uid.setdefault(row[0], []).append(row)
+        # ('': one that is away.  Each file on a dead network drive would be waited for.)
+        roots = {rid: self.root_path(rid) if self.root_online(rid) else '' for rid in {row[7] for row in files}}
+
+        def says(row, look=False):
+            """(name, ID) in a file, or None for both if it is not the one that the index has, or
+            may not be.  look: read it, though the index has what it says."""
+            sop, _id, image, *_series, patient, rid, rel, size, mtime, series = row
+            who, path, there = patient and tuple(json.loads(patient)), _abs(roots[rid], rel), None
+            with contextlib.suppress(OSError):          # (gone, or on a drive that is: what it said then)
+                there = roots[rid] and os.stat(path)
+            changed = there and (there.st_size, there.st_mtime_ns) != (size, mtime)
+            if there and (look or changed or not who):          # (one of version 2 may not say)
+                rec = read_index_record(path)
+                same = rec and (rec['sop_uid'], rec['instance_number']) == (sop, image) and all(
+                    uid == known if uid else known.startswith('x') for uid, known in (
+                        (rec['study_uid'], study_uid), (rec['series_uid'], series)))
+                now = same and (rec['patient_id'], rec['patient_name'], rec['birth_date'])
+                if not same or (now != who if who else changed):
+                    return None, None
+                who = now
+            return (who[1], who[0]) if who else (None, None)
+
+        def place(row, rows, look=False):
+            """row: the image, or None; rows: the files that may be it."""
+            number, desc, modality = row[3:6] if row else (None, '', '')
+            return dict(number=number, series=desc or '', modality=modality or '', image=row[2] if row else None,
+                        patient=all_say(says(r, look) for r in rows))
+        images, where = {m['image'] for m in marks}, {}
+        for uid in images & with_uid.keys():
+            where[uid] = place(None if uid in shared else with_uid[uid][0], with_uid[uid])
+        missing = {uid for uid in images if uid.startswith('x-')}
+        own = not study_uid.startswith('x')             # (without one it may be another study's UID, too)
+        for uid, rows in with_uid.items():
+            if own and uid and uid not in shared and len({(row[6] or '').strip() for row in rows}) == 1:
                 continue
-            if found in missing:
-                where[found] = place
-                missing.discard(found)
-        nowhere = dict(number=None, series='', modality='', image=None)
+            for row in rows:            # these have to be read
+                if not missing:
+                    break
+                with contextlib.suppress(OSError):
+                    found = roots[row[7]] and hvm.content_id(_abs(roots[row[7]], row[8]))
+                    if found in missing:
+                        where[found] = place(row, [row], look=True)
+                        missing.discard(found)
+        nowhere = dict(number=None, series='', modality='', image=None, patient=(None, None))
         return sorted(((m, where.get(m['image'], nowhere)) for m in marks), key=hvm.in_order)
+
+    def measured_in(self, study_uid, root_id, marks=None):
+        """[(mark, record of the file it is on, as from index_record)] for a collection of
+        de-identified copies: what was measured in a study (or marks: these).  None for
+        the record: not for certain on an image there.  A file elsewhere can have the UIDs
+        of a copy, and what is drawn on it is on the copy, too.  So every file with the UID
+        has to be the same as the one there, and that the one of the last scan: another may
+        have been put in its place.  All that is said is from that file, too: the rows of a
+        study and its series are those of every folder that has it."""
+        marks = self._measured(study_uid) if marks is None else marks
+        roots, with_uid, here, ids, found = {}, {}, [], {}, {}
+        for row in self._conn().execute(        # (as _index_rows has them)
+                "SELECT f.root_id, f.relpath, f.size, f.mtime_ns, f.sop_uid, se.study_uid, se.series_uid, "
+                "f.instance_number, f.patient FROM series se CROSS JOIN file f ON f.series_id = se.id "
+                f"WHERE se.study_uid=? AND {_COUNTS} ORDER BY f.relpath", (study_uid,)).fetchall() if marks else ():
+            rid = row[0]
+            if rid not in roots:        # ('': one that is away.  Each file on a dead network drive would be waited for.)
+                roots[rid] = self.root_path(rid) if self.root_online(rid) else ''
+            path = _abs(roots[rid], row[1]) if roots[rid] else None
+            with_uid.setdefault(row[4], []).append((path, row[2]))
+            if rid == root_id and path:
+                here.append((path, tuple(row)))
+
+        def content(path):
+            if path not in ids:
+                ids[path] = None
+                with contextlib.suppress(OSError):
+                    ids[path] = path and hvm.content_id(path)
+            return ids[path]
+
+        def record(path, row, others):
+            """What it says, if it is that of the last scan, and the others are the same to the last byte"""
+            try:
+                st, rec = os.stat(path), read_index_record(path)
+                if rec and rec['is_a_copy'] and row == _index_rows(
+                        root_id, row[1], st.st_size, st.st_mtime_ns, rec, 0, is_copy=True)[2] and all(
+                        other and (other == path or filecmp.cmp(path, other, shallow=False)) for other in others):
+                    return rec
+            except OSError:
+                pass
+        filecmp.clear_cache()
+        images = {m['image'] for m in marks}
+        for path, row in here:
+            if row[4] in images and row[4] not in found:
+                found[row[4]] = record(path, row, [other for other, _size in with_uid[row[4]]])
+        missing = {uid for uid in images if uid.startswith('x-')}
+        for path, row in sorted(here, key=lambda file: len(with_uid[file[1][4]]) == 1):
+            if not missing:             # (all of a study may have to be read: those first that had to be told apart)
+                break
+            uid = content(path)
+            if uid in missing:          # (another large file may have that, too; one that is away or in use can not say)
+                found[uid] = record(path, row, [
+                    other for other, size in with_uid[row[4]]
+                    if content(other) == uid or not content(other) and size == row[2] > hvm.SEEN_WHOLE])
+                missing.discard(uid)
+        return [(m, found.get(m['image'])) for m in marks]
 
     def _sync_marks(self, root_id, root, studies):
         """Bring the annotations on a collection's images and its files of them
@@ -2646,6 +2891,7 @@ class Library:
             if sop and (sop, suid, image) in seen:
                 continue
             seen.add((sop, suid, image))
+            which = _which(source_id, rel, suid, sop, size)
             if sop in shared:                   # by its content, as one that has none
                 if copied(sop, suid, image) not in there:       # (v4.9.0 put the first one in as a single image)
                     sop = None
@@ -2661,7 +2907,7 @@ class Library:
                     series[file['dir']] = suid
             else:
                 labels[suid] = (number, desc or '')
-                file.update(series=suid, source_sop=sop,
+                file.update(series=suid, source_sop=sop, which=which,
                             sop=hva.new_uid(key['secret'], sop) if sop else None)
             files.append(file)
         if not files:
@@ -2674,7 +2920,8 @@ class Library:
                 f"SELECT DISTINCT f.patient {_FILES_OF_STUDY} AND f.patient IS NOT NULL ORDER BY f.patient",
                 (study_uid, source_id))] if series else []
         else:              # a new study's folder is named after its number: start_anonymous
-            plan.update(source_uid=study_uid, secret=key['secret'], labels=labels, who=info,
+            plan.update(source_uid=study_uid, source_root=source_id, source_now=self._root_now(source_id),
+                        secret=key['secret'], labels=labels, who=info,
                         fields=self._fields_to_carry(root_id, study_uid, fields_from))
         self._place(root_id, [plan])
         return plan
@@ -2713,8 +2960,8 @@ class Library:
         """Copy studies into a collection as copy_plan laid it out -> the result
         of hv_collection.copy_studies or hv_anonymize.anonymize_studies, the
         latter with that of _carry_fields as 'carried' and 'held_back', and that
-        of _carry_marks as 'marks' and also in 'held_back'.  'elsewhere': how many of
-        the studies were in the collection already, in another part than plan['into'].
+        of _carry_marks as 'marks', also in 'held_back', and 'unsure'.  'elsewhere': how
+        many of the studies were in the collection already, in another part than plan['into'].
         'error' is 'other' when the folder holds another collection by now."""
         folder, root = self._collection_path(root_id), self._root_now(root_id)
         anonymous = self._anon_key(root_id) is not None
@@ -2734,9 +2981,16 @@ class Library:
             res = hvc.copy_studies(folder, plans, lambda p: self.register_copy(root_id, p),
                                    is_cancelled, progress, _is_copy_of, is_cut_short)
         else:
+            def look(plan, typed=True):
+                return self._identities(plan, typed, is_cancelled, get_executor, discard_executor)
+
+            def look_first(plan):       # (when it is stopped later, a study that is in has its texts as well)
+                texts = plan['fields'] or any(m['type'] == 'text' for m in self.marks_of(plan['source_uid']))
+                return look(plan, False) and (not texts or plan['unread'] or look(plan))
+
             def go(stop_file=''):
                 return hva.anonymize_studies(
-                    folder, plans, lambda p: self.start_anonymous(root_id, p),
+                    folder, plans, look_first, lambda p: self.start_anonymous(root_id, p),
                     lambda p: self.undo_anonymous(root_id, p), run, is_cancelled, progress, stop_file, _is_copy_of)
             if any('reviewed' in p for p in plans):              # clips: these take long
                 with tempfile.TemporaryDirectory(prefix='hv-copy-', ignore_cleanup_errors=True) as tmp:
@@ -2749,10 +3003,16 @@ class Library:
         if self._root_now(root_id) != root:         # erased while the last file took its time
             return res
         if anonymous:
-            plans = [p for p in plans if not p.get('refused')]
-            res['carried'], res['held_back'] = self._carry_fields(root_id, folder, plans)
-            res['marks'], held = self._carry_marks(root_id, folder, plans)
+            for plan, series, why, _n in res['skipped']:
+                if why == hva.R_UNREAD and not plan.get('refused'):     # images that are not what they were
+                    plan['typed'] = None                                # when they were read: the texts wait
+                    self._note_unread(plan, self._unread(plan) | {
+                        f['which']: [plan['source_root'], None] for f in plan['files'] if f['series'] == series})
+            went = [p for p in plans if not p.get('refused')]
+            res['carried'], res['held_back'], early = self._carry_fields(root_id, folder, went, look)
+            res['marks'], held, res['unsure'], stopped = self._carry_marks(root_id, folder, went, look)
             res['held_back'] += held
+            res['cancelled'] |= early or stopped
         if res['left']:
             known = json.loads(self.setting(f"parts:{root_id}", '[]'))
             self.set_setting(f"parts:{root_id}", json.dumps(
@@ -2927,13 +3187,18 @@ class Library:
         the one they already have in this set if there is one, and make the
         study's folder.  Fills in plan['code'], ['days'] and ['dir'].
 
-        -> None, or R_NUMBERED.  That is when the study is in the collection already
+        -> None, or R_UNREAD, when _identities could not read one of its files: the others may
+        have a name in their descriptions that only this one would tell.  Or R_NUMBERED.
+        That is when the study is in the collection already
         with a number from another library: this one cannot tell by how many days its
         dates were moved, and one study must not have two numbers.  The same when this
         library has another number or date for it than the copies there: it was at work
         with an older state of the table.  Or when its number is on a study there that
         this library does not know: whose that is, only the other one can tell, and two
         people must not have one number."""
+        if plan.get('unread'):
+            plan['refused'] = True
+            return hva.R_UNREAD
         folder, key, conn = self._collection_path(root_id), self._anon_key(root_id), self._conn()
         uid, new_uid = plan['source_uid'], plan['study_uid']
         if plan['dir'] or plan['into']:
@@ -3048,68 +3313,188 @@ class Library:
                 if f in hvc.FIELDS.get(purpose, ()) and f != 'subject'
                 and not (f == 'reason' and fields.get('decision') != 'exclude')}
 
-    def _carry_fields(self, root_id, folder, plans):
+    def _carry_fields(self, root_id, folder, plans, look):
         """Give de-identified copies what was entered for their originals ->
         (number of studies that got something, [(plan, field, words)] of what
-        stays behind because of words that may say who the patient is).
+        stays behind because of words that may say who the patient is, whether
+        some were left for another time because look(plan) was stopped).
 
         Once per study: a field that was emptied or rewritten in the copy must
         not be filled again when images are added to it."""
         plans = [p for p in plans if p['fields'] and p['dir']
                  and os.path.isdir(os.path.join(folder, p['dir']))]
         if not plans:
-            return 0, []
+            return 0, [], False
         try:
             entries = (hvc.load_manifest(folder)[0] or {'studies': {}})['studies']
         except (OSError, ValueError):
             entries = {}
         conn = self._conn()
-        carried, held_back = 0, []
+        carried, held_back, stopped = 0, [], False
         for plan in plans:
             uid = plan['study_uid']
             if (self._fields(conn, root_id, uid) is not None
                     or hvc.fields_of(entries.get(uid, {})) is not None):
                 continue
-            found = _look_for_identity(plan, {
+            found = self._look_for_identity(plan, {
                 f: text for f, text in plan['fields'].items()
-                if not (isinstance(hvc.FIELD_KINDS.get(f), tuple) and text in hvc.FIELD_KINDS[f])})
+                if not (isinstance(hvc.FIELD_KINDS.get(f), tuple) and text in hvc.FIELD_KINDS[f])}, look)
+            if found is None:
+                stopped = True
+                continue
             self._give_code(plan)
+            if None in found.values():
+                held_back += [(plan, f, []) for f in hvc.FIELD_KINDS if f in plan['fields']]
+                continue
             with conn:
                 self._store_fields(conn, root_id, uid, {
                     f: text for f, text in plan['fields'].items() if f not in found})
             carried += len(found) < len(plan['fields'])
             held_back += [(plan, f, found[f]) for f in hvc.FIELD_KINDS if f in found]
-        return carried, held_back
+        return carried, held_back, stopped
 
-    def _carry_marks(self, root_id, folder, plans):
+    @staticmethod
+    def _look_for_identity(plan, texts, look):
+        """{key: [words]} of the texts to be carried to a de-identified copy in which something
+        was found that may say who the patient is.  All of them, with None, when it is not known
+        what to look for: they wait for the next time, when the files may be there.  None:
+        look(plan), which is _identities, was stopped."""
+        if not texts:
+            return {}
+        if not look(plan):
+            return None
+        if plan['typed'] is None:
+            return dict.fromkeys(texts)
+        found = {key: hva.found_in_text(text, plan['typed']) for key, text in texts.items()}
+        return {key: words for key, words in found.items() if words}
+
+    def _identities(self, plan, typed=True, is_cancelled=lambda: False, get_executor=None,
+                    discard_executor=None):
+        """Find out who the study of a plan is of: fill in plan['names'], what the headers of its
+        copies must not have, or if typed (that takes longer) plan['typed'], what to look for in
+        a text about it, None if that is not known.  plan['unread']: whether a file cannot be
+        read although its folder is there.  -> False if it was stopped before.
+
+        No choice of its files will do.  The name may be missing in one and be in the next, or in
+        those of the same study in another folder; another spelling, a former name or a second
+        number may be in a single one, and the index knows one spelling only.  So all of them are
+        read.  For those in a folder that is away there is what the index has.  One that cannot be
+        read now, because another program has it or it was moved, may be copied a moment later:
+        it is tried again, and then nothing of the study goes in (start_anonymous).
+
+        What could not be read is noted (_note_unread).  When a scan has taken it off the list,
+        nobody knows what was in it: the images that are left can go in, without what the index
+        had of it in their headers, but the texts wait until it is there again."""
+        key, find = ('typed', hva.text_identifiers) if typed else ('names', hva.patient_identifiers)
+        if key in plan:
+            return True
+        roots, files, source = {}, [], plan['source_root']
+        for rid, rel, who, *which in self._conn().execute(
+                "SELECT f.root_id, f.relpath, f.patient, se.series_uid, f.sop_uid, f.size "
+                "FROM series se CROSS JOIN file f ON f.series_id = se.id "
+                "WHERE se.study_uid=? ORDER BY f.root_id, f.relpath", (plan['source_uid'],)).fetchall():
+            if rid not in roots:        # (each file on a dead network drive would be waited for)
+                roots[rid] = self.root_path(rid) if self.root_online(rid) else None
+            files.append((rid, roots[rid] and _abs(roots[rid], rel), who, _which(rid, rel, *which)))
+        listed = {path for _rid, path, *_x in files}    # (a scan can have just missed them, or their folder)
+        files += [(source, f['path'], None, f['which']) for f in plan['files'] if f['path'] not in listed]
+        found, read = set(), {}
+        todo = paths = [path for _rid, path, *_x in files if path]
+        for pause in (0, *_READ_AGAIN):
+            time.sleep(pause)
+            for _offset, (some, those) in _read_in_batches(
+                    todo, get_executor, discard_executor, is_cancelled, settle=True,
+                    work=partial(read_identifiers, find, plan['source_uid'])):
+                found |= some
+                read.update(those)
+            if len(read) < len(paths) or is_cancelled():        # (the last batch may have taken its time)
+                return False
+            todo = [path for path in todo if read[path] is False]
+            if not 0 < len(todo) <= _BATCH:                     # (more: the drive is gone)
+                break
+        plan['unread'] = False in read.values()
+        own = any(read.get(path) for rid, path, *_x in files if rid == source)
+        unread = {which: [rid, who] for rid, path, who, which in files if not read.get(path) and (
+            read.get(path) is False or not who or (rid == source and not own))}
+        before = self._unread(plan)
+        there = {part for _rid, path, _who, which in files if read.get(path) for part in which.split()}
+        unread.update((which, x) for which, x in before.items() if there.isdisjoint(which.split()))
+        for who in filter(None, {x[2] for x in files} | {who for _rid, who in before.values()}):
+            ds = pydicom.Dataset()
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                ds.PatientID, ds.PatientName, ds.PatientBirthDate = json.loads(who)
+                found |= find(ds)
+        plan[key] = None if typed and unread else frozenset(found - hva.NOBODY)
+        if typed or plan['unread']:         # (else those before are still to be looked at for the texts)
+            self._note_unread(plan, unread if typed else before | unread)
+        return True
+
+    def _unread(self, plan):
+        """{_which(file): [folder, patient in the index or None]} of the study's files that could not
+        be read when they were to be looked at, and have not been since."""
+        return json.loads(self.setting(f"unread:{plan['source_uid']}", '{}'))
+
+    def _note_unread(self, plan, files):
+        if files != self._unread(plan):
+            with contextlib.suppress(_Gone), self._writing(plan['source_root'], plan['source_now']):
+                self._keep_unread(self._conn(), f"unread:{plan['source_uid']}", files)
+
+    @staticmethod
+    def _keep_unread(conn, key, files):
+        """The name goes with the folder it was in: what is left says that there was a file."""
+        roots = {rid for (rid,) in conn.execute("SELECT id FROM root")}
+        conn.execute("DELETE FROM meta WHERE key=?", (key,))
+        if files:
+            conn.execute("INSERT INTO meta(key, value) VALUES(?, ?)", (key, json.dumps(
+                {which: [rid, who if rid in roots else None] for which, (rid, who) in files.items()})))
+
+    def _carry_marks(self, root_id, folder, plans, look):
         """Give de-identified copies the annotations and key images of their
         originals -> (how many, [(plan, 'annotation', words)] of the studies with
-        texts that stay behind because they may say who the patient is).
+        texts that stay behind because they may say who the patient is (for another
+        time when there are no words: see _look_for_identity), [(plan, how
+        many)] of those with some that may not be on what the copy shows: _is_on, whether
+        some were left for another time because look(plan) was stopped).
 
         Each of them once: one that was deleted in the copy must not come back
         when images are added to it."""
         key, conn = self._anon_key(root_id), self._conn()
-        carried, held_back = 0, []
+        carried, held_back, unsure, stopped = 0, [], [], False
         for plan in plans:
             marks = [m for m in map(hvm.clean, self.marks_of(plan['source_uid']))
                      if m is not None and m['type'] in hvm.KINDS]
             if not marks or not plan['dir']:
                 continue
-            there = {n for _d, _dirs, names in os.walk(os.path.join(folder, plan['dir'])) for n in names}
-            new_uids = {f['source_sop']: f['sop'] for f in plan['files'] if f['sop']}
+            there = {n: os.path.join(d, n) for d, _dirs, names in os.walk(os.path.join(folder, plan['dir']))
+                     for n in names}
+            copies = {f['source_sop']: (f['path'], f['sop']) for f in plan['files'] if f['sop']}
             if any(m['image'].startswith('x-') for m in marks):         # files without a UID of their own
                 for path in (f['path'] for f in plan['files'] if not f['sop']):
                     try:
-                        new_uids[hvm.content_id(path)] = hva.new_uid(key['secret'], hva.sop_from_content(path))
+                        copies[hvm.content_id(path)] = path, hva.new_uid(key['secret'], hva.sop_from_content(path))
                     except OSError:
                         continue
-            new_uids = {old: new for old, new in new_uids.items() if hvc.file_name(new) in there}
+            copies = {image: (path, new, there[hvc.file_name(new)]) for image, (path, new) in copies.items()
+                      if hvc.file_name(new) in there}
             done = {i for (i,) in conn.execute("SELECT id FROM anon_mark WHERE set_id=?",
                                                (key['set_id'],))}
-            marks = [m for m in marks if m['image'] in new_uids and m['id'] not in done]
-            found = _look_for_identity(plan, {m['id']: m['text'] for m in marks if m['type'] == 'text'})
-            new = [hvm.new(m['type'], plan['study_uid'], new_uids[m['image']], m['frame'], **hvm.for_a_copy(m))
-                   for m in marks if m['id'] not in found]
+            marks = [m for m in marks if m['image'] in copies and m['id'] not in done]
+            is_on = self._is_on(plan['source_uid'], marks, copies)
+            sure = [m for m in marks if is_on[m['id']]]
+            found = self._look_for_identity(plan, {m['id']: m['text'] for m in sure if m['type'] == 'text'}, look)
+            if found is None:
+                stopped = True
+                continue
+            left = [m for m in marks if not is_on[m['id']]]
+            if left:
+                self._give_code(plan)
+                unsure.append((plan, len(left)))
+            # (On which it is will not be known later either, when one of the files is not in the
+            # list any more.  But one that could not be read now can be compared another time.)
+            marks = [m for m in marks if is_on[m['id']] is not None and found.get(m['id'], ()) is not None]
+            new = [hvm.new(m['type'], plan['study_uid'], copies[m['image']][1], m['frame'], **hvm.for_a_copy(m))
+                   for m in sure if m['id'] not in found]
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
                 self._put_marks(conn, new)
@@ -3119,8 +3504,73 @@ class Library:
             if found:
                 self._give_code(plan)
                 held_back.append((plan, 'annotation', list(dict.fromkeys(
-                    w for words in found.values() for w in words))))
-        return carried, held_back
+                    w for words in found.values() for w in words or ()))))
+        return carried, held_back, unsure, stopped
+
+    def _is_on(self, study_uid, marks, copies):
+        """{id of a mark: whether it is on what the copy of its image shows}.  copies: {image:
+        (original, its new UID, the copy)}.  A mark does not say on which file it was drawn, and
+        its copy has a UID that no other file has: afterwards nobody can tell.  So all files
+        with the UID, in whatever folder, have to show the same.  They need not be the same to
+        the last byte: a study that is sent twice is not.  False: one of them shows something
+        else.  None: one cannot be read, or the copy is there already and of another file."""
+        roots, files = {}, []
+        for rid, rel, size, sop in self._conn().execute(
+                "SELECT f.root_id, f.relpath, f.size, f.sop_uid FROM series se CROSS JOIN file f "
+                "ON f.series_id = se.id WHERE se.study_uid=?", (study_uid,)).fetchall() if marks else ():
+            if rid not in roots:        # (each file on a dead network drive would be waited for)
+                roots[rid] = self.root_path(rid) if self.root_online(rid) else None
+            files.append((sop, size, roots[rid] and _abs(roots[rid], rel)))
+
+        @lru_cache(maxsize=8)
+        def images(path):
+            read = _read_dicom_header(path)
+            return read and images_of(*read)
+
+        @lru_cache(maxsize=None)
+        def same(path, other, frame, is_copy=False):
+            a = other and images(other)
+            b = a and images(path)
+            if not b:
+                return None
+            return hva.same_pixels(b[max(frame, 1) - 1], a[max(frame, 1) - 1], is_copy)
+
+        def holds(mark, path, other, is_copy=False):
+            """Of a mark on one file, whether it is right on another"""
+            try:
+                found = same(path, other, mark['frame'], is_copy)
+                if found and mark.get('points'):
+                    a, b = (images(p)[max(mark['frame'], 1) - 1][1] for p in (path, other))
+                    found = scale_between(a, *mark['points']) == scale_between(b, *mark['points'])
+                return found
+            except Exception:           # a header that makes no sense, or no such frame
+                return None
+
+        @lru_cache(maxsize=None)
+        def others(image):
+            """The other files that may be the one with this mark; None for one that cannot be read"""
+            path, out = copies[image][0], []
+            size = next((s for _sop, s, p in files if p == path), 0)
+            for sop, its_size, other in files:
+                if other == path:
+                    continue
+                if sop == image:
+                    out.append(other)
+                elif image.startswith('x-') and its_size == size > hvm.SEEN_WHOLE:       # (see content_id)
+                    try:
+                        if other is None or hvm.content_id(other) == image:
+                            out.append(other)
+                    except OSError:
+                        out.append(None)
+            return out
+
+        def is_on(mark):
+            path, _uid, copy = copies[mark['image']]
+            answers = {holds(mark, path, other) for other in others(mark['image'])}
+            if False in answers:
+                return False
+            return None not in answers and holds(mark, path, copy, True) or None
+        return {m['id']: is_on(m) for m in marks}
 
     def _give_code(self, plan):
         if 'code' not in plan:                           # all its images were there already

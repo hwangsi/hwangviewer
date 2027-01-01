@@ -44,7 +44,7 @@ from PyQt6.QtWidgets import (
 from hv_dicom import _thumbnail, staying_awake
 from hv_library import (
     Behind, Library, NoLinkingKey, STATUS_UNREAD, STATUS_ACTIVE, STATUS_DONE, PORTABLE_NAME,
-    _is_inside, anon_prefix, index_record,
+    _is_inside, all_say, anon_prefix, index_record,
 )
 import hv_anonymize as hva
 import hv_collection as hvc
@@ -61,6 +61,7 @@ _READ_WAIT      = 4.5      # s; Windows calls a window "not responding" after 5
 _BIN_WAITS      = (0.2, 0.4, 0.6)    # s, between tries to move something to the recycle bin
 _AWAY           = {'other': 'lib_cl_other', 'unsure': 'lib_cl_unsure'}      # what Library.why_away says
 _STUDIES_MIME   = 'application/x-hwangviewer-studies'    # study UIDs dragged from the list
+_PICTURE        = Qt.ItemDataRole.UserRole + 1     # of a thumbnail: the file it was made from
 _SLACK          = 3        # lines below the last collection that count as on it
 _COLLECTIONS_DIR = 'HwangViewer Library'                  # where collections are kept by default
 
@@ -308,6 +309,8 @@ STRINGS = {
         'lib_an_r_regions':   "초음파: 영상의 위치를 알 수 없음",
         'lib_an_r_refused':   "확인 화면에서 뺐거나 보지 않은 초음파 영상",
         'lib_an_r_numbered':  "같은 번호를 다른 라이브러리에서 붙인 검사가 있음 (그 라이브러리를 먼저 가져오세요)",
+        'lib_an_r_unread':    "읽지 못한 파일이 있어 이름을 모두 확인하지 못함",
+        'lib_an_unread':      "읽지 못한 파일에만 이름이 적혀 있을 수 있습니다. 잠시 뒤에 다시 넣어 보세요. 그래도 안 되면 그 파일을 제자리에 되돌리고(빠진 드라이브는 연결하고) 원본이 있는 폴더를 모두 다시 스캔한 뒤 넣으세요. 파일이 빠진 채로 스캔하면 거기에만 있던 이름을 확인할 수 없습니다.",
         'lib_rv_title':      "초음파 영상 확인",
         'lib_rv_about':      "영상 바깥은 모두 검게 지웠습니다. 이름, 번호, 날짜가 남아 있지 않은지 한 장씩 봐 주세요. 남은 글자는 마우스로 끌어 지우거나 그 영상을 빼면 됩니다. 화면에 나온 영상만 넣습니다. 클립은 끝까지 봐 주세요.",
         'lib_rv_image':      "영상 {n}",
@@ -337,8 +340,12 @@ STRINGS = {
         'lib_an_kept_title':  "옮기지 않은 내용",
         'lib_an_kept':        "아래 {n}건은 환자가 누구인지 알 수 있는 글자가 있어서 '{name}' 컬렉션으로 옮기지 않았습니다. 필요하면 그 부분을 빼고 사본에 직접 적어 주세요. 원본에 적은 내용은 그대로 있습니다.",
         'lib_an_kept_head':   "번호|검사|칸|걸린 글자",
-        'lib_an_kept_unread': "(원본 파일을 읽지 못해 확인하지 못함)",
+        'lib_an_kept_unread': "(읽지 못한 원본 파일이 있어 확인하지 못함)",
         'lib_an_look_text':   "사본을 건네기 전에 옮긴 내용도 한 번 읽어 보세요. 별명, 직업, 사는 곳, 다른 사람이나 다른 병원의 이름, 영상 정보와 다르게 적은 이름은 프로그램이 알아보지 못합니다.",
+        'lib_an_unsure_title': "옮기지 않은 주석",
+        'lib_an_unsure':      "아래 검사의 주석과 대표 표시 {n}개는 사본의 영상에 그린 것인지 확실하지 않아 '{name}' 컬렉션으로 옮기지 않았습니다. 등록한 폴더에 UID가 같고 영상이 다른 파일이 또 있거나, 비교할 파일을 읽을 수 없거나, 전에 넣은 사본이 다른 파일로 만든 것입니다. 원본의 주석은 그대로 있습니다.",
+        'lib_an_unsure_head': "번호|검사|개수",
+        'lib_an_unsure_look': "연결되어 있지 않은 드라이브가 있으면 연결한 뒤 검사를 다시 넣어 보세요. 그래도 옮겨지지 않으면 사본을 열어 다시 그려 주세요.",
         'lib_cl_purpose':    "용도",
         'lib_pp_general':    "일반",
         'lib_pp_research':   "연구",
@@ -462,6 +469,8 @@ STRINGS = {
         'lib_ms_none':      "저장할 측정값이 없습니다. 거리, 타원, 다각형으로 잰 것이 표에 들어갑니다.",
         'lib_ms_done':      "측정값 {n}개를 저장했습니다: {path}",
         'lib_ms_names':     "측정값 {n}개를 저장했습니다. 환자 이름과 ID가 들어 있습니다: {path}",
+        'lib_ms_unknown':   "측정값 {n}개는 누구의 영상에서 잰 것인지 확실하지 않아, 표에 환자 이름이나 ID를 비워 두었습니다(파일에 원래 비어 있던 것은 세지 않았습니다).\n\n잰 영상의 파일이 등록한 폴더에 없거나 스캔한 뒤에 바뀌었습니다. 또는 UID가 같은 파일이 여럿이고 적힌 이름이나 ID가 서로 다릅니다.\n\n파일을 옮기거나 바꾼 적이 있으면 폴더를 다시 스캔한 뒤 저장해 보세요.",
+        'lib_ms_elsewhere': "측정값 {n}개는 이 컬렉션에 든 영상에서 잰 것인지 확실하지 않아 표에 넣지 않았습니다.\n\n잰 영상의 파일이 이 컬렉션에 없거나, 읽을 수 없거나, 스캔한 뒤 또는 검사를 연 뒤에 바뀌었습니다. 또는 UID가 같고 내용이 다른 파일이 등록한 다른 폴더에 있습니다. 그 폴더의 드라이브가 연결되어 있지 않으면 비교할 수 없습니다.\n\n드라이브를 연결하거나, 컬렉션을 다시 스캔하고 검사를 다시 연 뒤 저장해 보세요.",
         'lib_ms_head':      "환자|ID|검사일|검사명|종류|시리즈 번호|시리즈|영상 번호|프레임|측정|길이 (mm)|길이 (px)|면적 (mm²)|면적 (px²)|평균|표준편차|최소|최대|단위|Study UID|SOP Instance UID",
         'lib_ms_measure':   "거리",
         'lib_ms_roi':       "타원",
@@ -670,6 +679,8 @@ STRINGS = {
         'lib_an_r_regions':   "Ultrasound: position of the image unknown",
         'lib_an_r_refused':   "Ultrasound image that you took out or did not look at",
         'lib_an_r_numbered':  "Its number was given by another library (import that library first)",
+        'lib_an_r_unread':    "Names not all checked: a file cannot be read",
+        'lib_an_unread':      "A name may be in the very file that cannot be read. Add the study again in a moment. If that does not help, put the file back where it was (or connect the drive), scan all folders with originals again, and then add the study. If they are scanned without the file, a name that was only in there cannot be checked.",
         'lib_rv_title':      "Look at the ultrasound images",
         'lib_rv_about':      "Everything around the image has been blackened. Look at each one: is there a name, a number or a date left? Drag over text to erase it, or take the image out. Only images that have been on the screen go in. Watch clips to the end.",
         'lib_rv_image':      "Image {n}",
@@ -699,8 +710,12 @@ STRINGS = {
         'lib_an_kept_title':  "Text not carried over",
         'lib_an_kept':        "{n} item(s) did not go into '{name}' because something in them may tell who the patient is. Enter them in the copy without it if you need them. They are still there in the original.",
         'lib_an_kept_head':   "Number|Study|Field|Found",
-        'lib_an_kept_unread': "(could not be checked: the original files cannot be read)",
+        'lib_an_kept_unread': "(not checked: an original file cannot be read)",
         'lib_an_look_text':   "Read the texts that were carried over, too, before you pass the copies on. The program does not recognise nicknames, occupations, places, names of other people and hospitals, or a name spelled differently from the one in the images.",
+        'lib_an_unsure_title': "Annotations not carried over",
+        'lib_an_unsure':      "{n} annotation(s) and key image mark(s) of these studies did not go into '{name}': it is not certain that they were made on the image that is in the copy. Another file in a registered folder has the same UID and shows something else, or a file cannot be read to compare them, or the copy that is there already was made from another file. They are still there in the original.",
+        'lib_an_unsure_head': "Number|Study|Marks",
+        'lib_an_unsure_look': "If a drive is not connected, connect it and add the study again. If they still do not go along, open the copy and draw them there.",
         'lib_cl_purpose':    "Purpose",
         'lib_pp_general':    "General",
         'lib_pp_research':   "Research",
@@ -824,6 +839,8 @@ STRINGS = {
         'lib_ms_none':      "There is nothing to save. The table holds distances, ellipses and polygons.",
         'lib_ms_done':      "{n} measurements saved: {path}",
         'lib_ms_names':     "{n} measurements saved. The file holds patient names and IDs: {path}",
+        'lib_ms_unknown':   "For {n} of the measurements it is not certain whose image they were made on. The name or the ID of the patient is left empty in the table (those that are empty in the file itself are not counted).\n\nThe file of the image is not in the registered folders, or was changed after the scan. Or several files have the same UID, and the name or the ID in them is not the same.\n\nIf you moved or changed files, scan the folder again and save once more.",
+        'lib_ms_elsewhere': "Measurements left out of the table: {n}. It is not certain that they were made on an image in this collection.\n\nThe file of the image is not in this collection, cannot be read, or was changed after the scan or after the study was opened. Or a file in another registered folder has the same UID and other contents. If the drive of that folder is not connected, they cannot be compared.\n\nConnect the drive, or scan the collection and open the study again, and save once more.",
         'lib_ms_head':      "Patient|ID|Date|Description|Modality|Series no.|Series|Image no.|Frame|Measured with|Length (mm)|Length (px)|Area (mm²)|Area (px²)|Mean|SD|Min|Max|Unit|Study UID|SOP Instance UID",
         'lib_ms_measure':   "Distance",
         'lib_ms_roi':       "Ellipse",
@@ -1032,6 +1049,8 @@ STRINGS = {
         'lib_an_r_regions':   "Ecografía: no se sabe dónde está la imagen",
         'lib_an_r_refused':   "Ecografía que usted quitó o no revisó",
         'lib_an_r_numbered':  "Su número lo asignó otra biblioteca (impórtela primero)",
+        'lib_an_r_unread':    "Nombres sin comprobar: archivo ilegible",
+        'lib_an_unread':      "Puede que un nombre esté justo en el archivo que no se puede leer. Añada el estudio de nuevo en un momento. Si no funciona, devuelva el archivo a su sitio (o conecte la unidad), vuelva a explorar todas las carpetas con originales y añada el estudio. Si se exploran sin el archivo, no se podrá comprobar un nombre que solo estuviera en él.",
         'lib_rv_title':      "Revisar las ecografías",
         'lib_rv_about':      "Todo lo que rodea la imagen se ha borrado en negro. Mírelas una por una: ¿queda algún nombre, número o fecha? Arrastre sobre el texto para borrarlo o quite la imagen. Solo entran las imágenes que se hayan mostrado en la pantalla. Vea los clips hasta el final.",
         'lib_rv_image':      "Imagen {n}",
@@ -1061,8 +1080,12 @@ STRINGS = {
         'lib_an_kept_title':  "Texto no trasladado",
         'lib_an_kept':        "{n} elemento(s) no pasaron a '{name}' porque algo en ellos puede revelar quién es el paciente. Si los necesita, escríbalos en la copia sin ese dato. En el original se conservan.",
         'lib_an_kept_head':   "Número|Estudio|Campo|Encontrado",
-        'lib_an_kept_unread': "(no se pudo comprobar: no se pueden leer los archivos originales)",
+        'lib_an_kept_unread': "(sin comprobar: no se puede leer un original)",
         'lib_an_look_text':   "Lea también los textos trasladados antes de entregar las copias. El programa no reconoce apodos, profesiones, lugares, nombres de otras personas u hospitales, ni un nombre escrito de forma distinta a la de las imágenes.",
+        'lib_an_unsure_title': "Anotaciones no trasladadas",
+        'lib_an_unsure':      "{n} anotación(es) y marca(s) de imagen clave de estos estudios no pasaron a '{name}': no es seguro que se hicieran en la imagen que está en la copia. Otro archivo de una carpeta registrada tiene el mismo UID y muestra otra cosa, o no se puede leer un archivo para compararlos, o la copia que ya estaba se hizo de otro archivo. En el original se conservan.",
+        'lib_an_unsure_head': "Número|Estudio|Marcas",
+        'lib_an_unsure_look': "Si hay una unidad sin conectar, conéctela y añada el estudio otra vez. Si aun así no pasan, abra la copia y dibújelas allí.",
         'lib_cl_purpose':    "Uso",
         'lib_pp_general':    "General",
         'lib_pp_research':   "Investigación",
@@ -1186,6 +1209,8 @@ STRINGS = {
         'lib_ms_none':      "No hay nada que guardar. La tabla contiene distancias, elipses y polígonos.",
         'lib_ms_done':      "{n} mediciones guardadas: {path}",
         'lib_ms_names':     "{n} mediciones guardadas. El archivo contiene nombres e ID de pacientes: {path}",
+        'lib_ms_unknown':   "No es seguro de quién es la imagen de {n} de las mediciones. En la tabla, el nombre o el ID del paciente queda vacío (no se cuentan los que ya están vacíos en el archivo).\n\nEl archivo de la imagen no está en las carpetas registradas o cambió después del escaneo. O bien varios archivos tienen el mismo UID y el nombre o el ID que contienen no coincide.\n\nSi ha movido o cambiado archivos, vuelva a escanear la carpeta y guarde de nuevo.",
+        'lib_ms_elsewhere': "Mediciones que no se han incluido en la tabla: {n}. No es seguro que se hicieran en una imagen de esta colección.\n\nEl archivo de la imagen no está en esta colección, no se puede leer o cambió después del escaneo o después de abrir el estudio. O bien un archivo de otra carpeta registrada tiene el mismo UID y un contenido distinto. Si la unidad de esa carpeta no está conectada, no se pueden comparar.\n\nConecte la unidad, o vuelva a escanear la colección y a abrir el estudio, y guarde de nuevo.",
         'lib_ms_head':      "Paciente|ID|Fecha|Descripción|Modalidad|N.º de serie|Serie|N.º de imagen|Fotograma|Medido con|Longitud (mm)|Longitud (px)|Área (mm²)|Área (px²)|Media|DE|Mín.|Máx.|Unidad|Study UID|SOP Instance UID",
         'lib_ms_measure':   "Distancia",
         'lib_ms_roi':       "Elipse",
@@ -1394,6 +1419,8 @@ STRINGS = {
         'lib_an_r_regions':   "超音波：画像の位置が不明",
         'lib_an_r_refused':   "確認画面で外した、または見ていない超音波画像",
         'lib_an_r_numbered':  "同じ番号を別のライブラリが付けた検査があります（先にそのライブラリを取り込んでください）",
+        'lib_an_r_unread':    "読み取れないファイルがあり、氏名は未確認",
+        'lib_an_unread':      "読み取れないファイルにだけ氏名が書かれている可能性があります。しばらくしてからもう一度入れてください。それでもだめなら、そのファイルを元の場所に戻し（外したドライブは接続し）、元の画像があるフォルダーをすべて再スキャンしてから入れてください。ファイルがないままスキャンすると、そこにだけあった氏名は確認できません。",
         'lib_rv_title':      "超音波画像の確認",
         'lib_rv_about':      "画像の外側はすべて黒く消しました。氏名、番号、日付が残っていないか、1 枚ずつ確認してください。残った文字はマウスでドラッグして消すか、その画像を外してください。画面に表示された画像だけを入れます。動画は最後まで見てください。",
         'lib_rv_image':      "画像 {n}",
@@ -1423,8 +1450,12 @@ STRINGS = {
         'lib_an_kept_title':  "移さなかった内容",
         'lib_an_kept':        "次の {n} 件は、患者が誰かわかる文字が含まれているため「{name}」に移しませんでした。必要な場合は、その部分を除いてコピーに直接入力してください。元の内容はそのまま残っています。",
         'lib_an_kept_head':   "番号|検査|欄|見つかった文字",
-        'lib_an_kept_unread': "（元のファイルを読み取れず、確認できませんでした）",
+        'lib_an_kept_unread': "（読み取れない元のファイルがあり、未確認）",
         'lib_an_look_text':   "コピーを渡す前に、移した内容も一度読んでください。あだ名、職業、住んでいる場所、ほかの人や病院の名前、画像の情報と違う表記の氏名は、プログラムでは見分けられません。",
+        'lib_an_unsure_title': "移さなかった注釈",
+        'lib_an_unsure':      "次の検査の注釈と代表画像の印 {n} 個は、コピーの画像に描いたものか確かでないため「{name}」に移しませんでした。登録済みのフォルダーに同じ UID で画像の異なるファイルがほかにあるか、比較するファイルを読み込めないか、前に入れたコピーが別のファイルから作られています。元の注釈はそのまま残っています。",
+        'lib_an_unsure_head': "番号|検査|個数",
+        'lib_an_unsure_look': "接続されていないドライブがあれば、接続してから検査をもう一度入れてください。それでも移らない場合は、コピーを開いて描き直してください。",
         'lib_cl_purpose':    "用途",
         'lib_pp_general':    "一般",
         'lib_pp_research':   "研究",
@@ -1548,6 +1579,8 @@ STRINGS = {
         'lib_ms_none':      "保存する計測値がありません。表には距離、楕円、多角形で測ったものが入ります。",
         'lib_ms_done':      "計測値 {n} 件を保存しました: {path}",
         'lib_ms_names':     "計測値 {n} 件を保存しました。患者の氏名と ID が含まれています: {path}",
+        'lib_ms_unknown':   "計測値 {n} 件は、だれの画像で測ったものか確かでないため、表の患者名または ID を空にしました (ファイルにもともと書かれていないものは数えていません)。\n\n測った画像のファイルが登録したフォルダーにないか、スキャンの後に変わっています。または、同じ UID のファイルが複数あり、書かれている氏名や ID が異なります。\n\nファイルを移動または変更した場合は、フォルダーを再スキャンしてから保存し直してください。",
+        'lib_ms_elsewhere': "計測値 {n} 件は、このコレクションの画像で測ったものか確かでないため、表に入れませんでした。\n\n測った画像のファイルがこのコレクションにないか、読み込めないか、スキャンの後または検査を開いた後に変わっています。または、同じ UID で内容の異なるファイルが登録済みの別のフォルダーにあります。そのフォルダーのドライブが接続されていないと比較できません。\n\nドライブを接続するか、コレクションを再スキャンして検査を開き直してから保存し直してください。",
         'lib_ms_head':      "患者|ID|検査日|検査名|種別|シリーズ番号|シリーズ|画像番号|フレーム|計測|長さ (mm)|長さ (px)|面積 (mm²)|面積 (px²)|平均|標準偏差|最小|最大|単位|Study UID|SOP Instance UID",
         'lib_ms_measure':   "距離",
         'lib_ms_roi':       "楕円",
@@ -1756,6 +1789,8 @@ STRINGS = {
         'lib_an_r_regions':   "超声：图像位置不明",
         'lib_an_r_refused':   "在确认窗口中去掉或没有看过的超声图像",
         'lib_an_r_numbered':  "该编号由另一资料库分配（请先导入该资料库）",
+        'lib_an_r_unread':    "有文件无法读取，未能核对全部姓名",
+        'lib_an_unread':      "姓名可能只写在无法读取的那个文件里。请稍后重新放入。仍不行时，请先把该文件放回原处（未连接的驱动器请接上），重新扫描所有存放原始影像的文件夹，然后再放入。如果在缺少该文件的情况下扫描，就无法核对只在其中出现的姓名。",
         'lib_rv_title':      "确认超声图像",
         'lib_rv_about':      "图像区域以外的内容已全部涂黑。请逐张查看是否还留有姓名、编号或日期。剩下的文字可以用鼠标拖动擦除，也可以去掉该图像。只放入在屏幕上显示过的图像。动态图像请看到最后。",
         'lib_rv_image':      "图像 {n}",
@@ -1785,8 +1820,12 @@ STRINGS = {
         'lib_an_kept_title':  "未移入的内容",
         'lib_an_kept':        "以下 {n} 项含有可识别患者身份的文字，因此未移入“{name}”。如有需要，请去掉该部分后直接填写到副本中。原来的内容保持不变。",
         'lib_an_kept_head':   "编号|检查|栏目|发现的文字",
-        'lib_an_kept_unread': "（无法读取原文件，未能检查）",
+        'lib_an_kept_unread': "（有原文件无法读取，未能检查）",
         'lib_an_look_text':   "交出副本之前，也请阅读一遍移入的内容。程序无法识别绰号、职业、住处、其他人或其他医院的名称，以及与图像信息写法不同的姓名。",
+        'lib_an_unsure_title': "未移入的标注",
+        'lib_an_unsure':      "以下检查的 {n} 个标注和关键图像标记无法确定是否画在副本中的图像上，因此未移入“{name}”。可能是已注册的文件夹中还有 UID 相同但图像不同的文件，或无法读取要比较的文件，或之前放入的副本是由另一个文件制作的。原来的标注保持不变。",
+        'lib_an_unsure_head': "编号|检查|个数",
+        'lib_an_unsure_look': "如果有未连接的驱动器，请连接后再次添加该检查。如果仍未移入，请打开副本重新绘制。",
         'lib_cl_purpose':    "用途",
         'lib_pp_general':    "一般",
         'lib_pp_research':   "研究",
@@ -1910,6 +1949,8 @@ STRINGS = {
         'lib_ms_none':      "没有可保存的测量值。表格包含用距离、椭圆和多边形测得的值。",
         'lib_ms_done':      "已保存 {n} 个测量值: {path}",
         'lib_ms_names':     "已保存 {n} 个测量值，文件中含有患者姓名和 ID: {path}",
+        'lib_ms_unknown':   "有 {n} 个测量值无法确定是在哪位患者的图像上测得的，表格中的患者姓名或 ID 已留空（文件中原本为空的不计在内）。\n\n该图像的文件不在已注册的文件夹中，或在扫描后发生了变化；或者有多个文件的 UID 相同，但其中的姓名或 ID 不一致。\n\n如果移动或更改过文件，请重新扫描该文件夹后再保存。",
+        'lib_ms_elsewhere': "有 {n} 个测量值无法确定是否在此合集的图像上测得，因此未放入表格。\n\n该图像的文件不在此合集中、无法读取，或在扫描后或打开检查后发生了变化；或者已注册的其他文件夹中有 UID 相同但内容不同的文件。如果该文件夹所在的驱动器未连接，则无法比较。\n\n请连接驱动器，或重新扫描该合集并重新打开检查后再保存。",
         'lib_ms_head':      "患者|ID|检查日期|检查名称|类型|序列号|序列|图像号|帧|测量方式|长度 (mm)|长度 (px)|面积 (mm²)|面积 (px²)|平均值|标准差|最小值|最大值|单位|Study UID|SOP Instance UID",
         'lib_ms_measure':   "距离",
         'lib_ms_roi':       "椭圆",
@@ -2029,6 +2070,16 @@ def _dir_children(node, prefix):
     """(name, path, node) for the folders directly below, in natural order."""
     return [(name, f"{prefix}/{name}" if prefix else name, node.kids[name])
             for name in sorted(node.kids, key=_natural_key)]
+
+
+def _measured_on(mark, recs):
+    """A row for the table of measurements.  recs: what the files say that the image is in,
+    as from index_record."""
+    rec = recs[0]
+    return ({**rec, 'study_uid': mark['study']}, mark,
+            {'number': rec['series_number'], 'series': rec['series_desc'],
+             'modality': rec['modality'], 'image': rec['instance_number'],
+             'patient': all_say((r['patient_name'], r['patient_id']) for r in recs)})
 
 
 def _fmt_day(d8):
@@ -3469,7 +3520,7 @@ class _ExportDialog(_FormDialog):
 
 class _LeftOutDialog(QDialog):
     """What did not go into a de-identified collection or an export, and why:
-    one table for images, one for entered texts, or both.
+    a table for images, one for entered texts and one for annotations, those there are.
     parts: [(title, texts above, column names, column widths, rows, text below)]
     reveal: (text of a button, what it does)"""
 
@@ -3555,7 +3606,7 @@ class _ReadingDialog(QDialog):
 #  The page
 # ─────────────────────────────────────────────────────────────
 class LibraryPage(QWidget):
-    open_files = pyqtSignal(list, str, str)   # file paths, cache key, series uid to show first
+    open_files = pyqtSignal(list, str, str, str)     # file paths, cache key, the series to show first: its UID, a file of it
     message    = pyqtSignal(str)              # for the main window's status bar
     # Studies about to go to the recycle bin: (their cache keys, a list that
     # takes the futures of reads still under way)
@@ -3580,6 +3631,7 @@ class LibraryPage(QWidget):
         self._tr = tr
         self._thumbs_dir = str(thumbs_dir)
         self._roots = {}                   # id -> root dict
+        self._copies = set()               # ids of the collections of de-identified copies, also of those that were removed
         self._view = ('quick', 'all')      # or ('root', id) / ('dir', id, 'sub/folder')
         self._expanded = set()             # folder views whose subfolders are shown
         self._folded = set()               # collections whose sub-collections are not
@@ -3837,7 +3889,7 @@ class LibraryPage(QWidget):
         self.series.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.series.itemDoubleClicked.connect(
             lambda it: self.open_study(self._series_sig[0], it.data(Qt.ItemDataRole.UserRole) or '',
-                                       self._series_sig[1]))
+                                       self._series_sig[1], it.data(_PICTURE)))
         self.series.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.series.customContextMenuRequested.connect(self._series_menu)
         self._blank = QPixmap(THUMB_PX, THUMB_PX)
@@ -4091,6 +4143,7 @@ class LibraryPage(QWidget):
         keep = self._selected_uids()
         current = self._current_uid()
         self._roots = {r['id']: r for r in self._library.roots()}
+        self._copies |= set(filter(self._is_anonymous, self._roots))
         self._folders = {rid: self._library.folders(rid) for rid in self._roots}
         rows = [self._prepare(r) for r in self._library.studies()]
         if self._view[0] in ('root', 'dir') and self._view[1] not in self._roots:
@@ -5033,7 +5086,7 @@ class LibraryPage(QWidget):
 
     # ── series strip and thumbnails ───────────────────────────
     def _thumb_file(self, *series, kind='-c.png'):
-        """series: the UIDs of the study and the series."""
+        """series: the UIDs of the study and the series, and the file: another may be another patient's."""
         name = hashlib.sha1('|'.join(series).encode('utf-8', 'replace')).hexdigest()[:24]
         return os.path.join(self._thumbs_dir, name + kind)
 
@@ -5063,10 +5116,11 @@ class LibraryPage(QWidget):
             label = f"{num}{s['description'] or s['modality'] or ''}".strip()
             it = QListWidgetItem(QIcon(self._blank), label or '—')
             it.setData(Qt.ItemDataRole.UserRole, s['series_uid'])
+            it.setData(_PICTURE, s['mid_path'])
             it.setToolTip(f"{label}\n{self._tr('lib_n_images').format(n=s['n_images'])}"
                           f"  {s['modality']}")
             self.series.addItem(it)
-            series = (row['study_uid'], s['series_uid'])
+            series = (row['study_uid'], s['series_uid'], s['mid_path'])
             pix = QPixmap(self._thumb_file(*series))              # (null if there is no such file)
             if not s['certain']:
                 pass                          # it may be another patient's, see _certain
@@ -5102,9 +5156,10 @@ class LibraryPage(QWidget):
             pix.save(self._thumb_file(*series), 'PNG')
         except OSError:
             pass
-        for kind in ('-c.png', '.png'):         # named after the series alone, up to v4.9.0 and v4.7:
+        # Named without the file, up to v4.10, and after the series alone, up to v4.9.0 and v4.7:
+        for *old, kind in ((*series[:2], '-c.png'), (series[1], '-c.png'), (series[1], '.png')):
             with contextlib.suppress(OSError):  # it may be another patient's
-                os.remove(self._thumb_file(series[1], kind=kind))
+                os.remove(self._thumb_file(*old, kind=kind))
         if gen != self._thumb_gen:
             return
         for i in range(self.series.count()):
@@ -5147,8 +5202,9 @@ class LibraryPage(QWidget):
         if uid is not None:
             self.open_study(uid, series_uid)
 
-    def open_study(self, study_uid, series_uid='', root_id=None):
-        """This one, whatever is chosen in the list by now.  root_id: the folder that what was
+    def open_study(self, study_uid, series_uid='', root_id=None, picture=''):
+        """This one, whatever is chosen in the list by now.  picture: the file that stands for
+        the series there.  root_id: the folder that what was
         clicked belongs to, and only from there: another may not hide the diagnosis.  Where they
         are hidden it is always the collection shown, also for a thumbnail of the view before."""
         only = self._only_root()
@@ -5156,9 +5212,9 @@ class LibraryPage(QWidget):
         self._flush_edits()
         n = self.model.row_of(study_uid)
         if n >= 0:
-            self._open_row(self.model.rows[n], series_uid, root_id)
+            self._open_row(self.model.rows[n], series_uid, root_id, picture)
 
-    def _open_row(self, row, series_uid='', root_id=None):
+    def _open_row(self, row, series_uid='', root_id=None, picture=''):
         """-> False if the user has to wait before any study can be opened."""
         uid, rows, read_again = row['study_uid'], self.model.rows, []
 
@@ -5184,7 +5240,7 @@ class LibraryPage(QWidget):
             self._apply([uid], status=STATUS_ACTIVE)
             if uid == self._detail_uid:
                 self._check_status(STATUS_ACTIVE)
-        self.open_files.emit(paths, f"study:{uid}@{rid}", series_uid)
+        self.open_files.emit(paths, f"study:{uid}@{rid}", series_uid, picture)
 
     def _find_files(self, uid, places, ready=lambda rid: True):
         """The files of a study in the first of these places where there are any: the drive may
@@ -5402,13 +5458,13 @@ class LibraryPage(QWidget):
         study, rid = self._series_sig[:2]
         if (only := self._only_root()) is not None:     # as in open_study: they may be those of the view before
             rid = only
-        series = item.data(Qt.ItemDataRole.UserRole) or ''
+        series, picture = item.data(Qt.ItemDataRole.UserRole) or '', item.data(_PICTURE)
         menu = QMenu(self)
         a_open = menu.addAction(self._tr('lib_open'))
         a_export = menu.addAction(self._tr('lib_ex_series'))
         chosen = menu.exec(self.series.viewport().mapToGlobal(pos))
         if chosen is a_open:
-            self.open_study(study, series, rid)
+            self.open_study(study, series, rid, picture)
         elif chosen is a_export:
             self.export_studies_dialog([study], rid, series)
 
@@ -5595,13 +5651,14 @@ class LibraryPage(QWidget):
         self._copy_text = ''
         self._show_work()
         carried, held_back = res.get('carried'), res.get('held_back')
-        self._log("[LIBRARY] copy to collection #{}: {} new, {} there, {} failed{}{}{}{}{}{}{}".format(
+        self._log("[LIBRARY] copy to collection #{}: {} new, {} there, {} failed{}{}{}{}{}{}{}{}".format(
             rid, res['new'], res['old'], res['failed'],
             f", {len(res['review'])} to look at" if res.get('review') else "",
             f", {sum(n for *_x, n in res['skipped'])} left out" if res.get('skipped') else "",
             f", fields of {carried} studies" if carried else "",
             f", {res['marks']} annotations" if res.get('marks') else "",
             f", {len(held_back)} fields held back" if held_back else "",
+            f", {sum(n for _p, n in res['unsure'])} annotations left behind" if res.get('unsure') else "",
             "  [stopped]" if res['cancelled'] else "",
             f"  [error: {res['error']}]" if res['error'] else ""))
         if rid not in self._roots:
@@ -5664,7 +5721,7 @@ class LibraryPage(QWidget):
         if first is None:
             return second
         none = {'new': 0, 'old': 0, 'failed': 0, 'carried': 0, 'marks': 0, 'elsewhere': 0,
-                'skipped': [], 'held_back': []}
+                'skipped': [], 'held_back': [], 'unsure': []}
         return {**second, **{k: first.get(k, zero) + second.get(k, zero) for k, zero in none.items()}}
 
     def _tell_copied(self, rid, res):
@@ -5697,17 +5754,26 @@ class LibraryPage(QWidget):
             parts.append((
                 tr('lib_an_left_title'),
                 [tr('lib_an_left').format(
-                    name=name, new=new, n=f"{sum(n for *_x, n in res['skipped']):,}")],
+                    name=name, new=new, n=f"{sum(n for *_x, n in res['skipped']):,}")]
+                + [tr('lib_an_unread')] * any(why == hva.R_UNREAD for _p, _s, why, _n in res['skipped']),
                 tr('lib_an_left_head').split('|'), (290, 180, 80),
                 [self._left_out_row(*x) for x in res['skipped']], tr('lib_an_look')))
         if held_back:
             parts.append((
                 tr('lib_an_kept_title'),
-                [tr('lib_an_kept').format(name=name, n=f"{len(held_back):,}")],
+                [tr('lib_an_kept').format(name=name, n=f"{len(held_back):,}")]
+                + [tr('lib_an_unread')] * any(not words for *_x, words in held_back),
                 tr('lib_an_kept_head').split('|'), (110, 290, 110),
                 [(plan['code'], self._who(plan), tr(f'lib_f_{field}'),
                   ',  '.join(words) or tr('lib_an_kept_unread'))
                  for plan, field, words in held_back], tr('lib_an_look_text')))
+        if res.get('unsure'):
+            parts.append((
+                tr('lib_an_unsure_title'),
+                [tr('lib_an_unsure').format(name=name, n=f"{sum(n for _p, n in res['unsure']):,}")],
+                tr('lib_an_unsure_head').split('|'), (110, 390, 80),
+                [(plan['code'], self._who(plan), f"{n:,}") for plan, n in res['unsure']],
+                tr('lib_an_unsure_look')))
         in_window = parts and (warn == self._warn or res['cancelled'])
         if in_window:
             parts[0][1].insert(0, text)
@@ -5998,31 +6064,42 @@ class LibraryPage(QWidget):
         for i in sorted(self.model.row_of(uid) for uid in uids):
             r = self.model.rows[i] if i >= 0 else None
             if r is not None and r['marks'][1]:
-                rows += [(r, mark, where)
-                         for mark, where in self._library.measurements(r['study_uid'])]
+                rows += (self._measured_in(rid, r['study_uid']) if self._is_anonymous(rid) else
+                         [(r, mark, where) for mark, where in self._library.measurements(r['study_uid'])])
         self._measured_dialog(rows, rid)
 
+    def _measured_in(self, rid, uid, opened=None):
+        """Those of a collection of de-identified copies: all that is said of them is
+        from the files there.  opened: only these, as for measured_dialog.  The file may
+        be another than the one that is open, which has to say the same."""
+        found = self._library.measured_in(uid, rid, opened and [mark for mark, _headers in opened])
+        rows = [_measured_on(mark, [rec]) if rec and all(index_record(ds) == rec for ds in headers)
+                else (None, mark, None)
+                for (mark, rec), (_mark, headers) in zip(found, opened or [(None, ())] * len(found))]
+        return sorted((row for row in rows if row[2]), key=lambda row: hvm.in_order(row[1:])) + [
+            row for row in rows if not row[2]]
+
     def measured_dialog(self, source, measured):
-        """The same for what is open in a tab of the viewer: [(mark, header)].
-        source: as in open_files, or a path."""
+        """The same for what is open in a tab of the viewer: [(mark, headers of the
+        files that have it)].  source: as in open_files, or a path."""
         source = str(source or '')
         uid, _at, rid = source.removeprefix('study:').rpartition('@') if source.startswith('study:') else ('',) * 3
-        rid = int(rid) if rid.isdecimal() and int(rid) in self._roots else None
-        i = self.model.row_of(uid)
-        if i < 0 or rid not in dict(self.model.rows[i]['locations']):
-            rid = None
-        rows = []
-        for mark, ds in measured:
-            rec = index_record(ds)
-            rows.append(({**rec, 'study_uid': mark['study']}, mark,
-                         {'number': rec['series_number'], 'series': rec['series_desc'],
-                          'modality': rec['modality'], 'image': rec['instance_number']}))
+        rid = int(rid) if rid.isdecimal() else None
+        if rid in self._copies:         # (also while the study is not listed there: see _SEEN)
+            rows = self._measured_in(rid, uid, measured)
+        else:
+            i = self.model.row_of(uid)
+            if rid not in self._roots or i < 0 or rid not in dict(self.model.rows[i]['locations']):
+                rid = None
+            rows = [_measured_on(mark, list(map(index_record, headers))) for mark, headers in measured]
         self._measured_dialog(rows, rid)
 
     def _measured_dialog(self, rows, rid):
+        """rows: [(study, mark, where it is, or None: not in the table)]"""
         tr = self._tr
-        if not rows:
-            self._tell(tr('lib_ms_none'), tr('lib_ms_menu').rstrip('…'), False)
+        if not any(where for _study, _mark, where in rows):
+            self._tell(tr('lib_ms_elsewhere').format(n=f"{len(rows):,}") if rows else tr('lib_ms_none'),
+                       tr('lib_ms_menu').rstrip('…'), False)
             return
         name = tr('lib_ms_name').format(name=self._root_name(rid)).strip()
         path = self._ask_table(tr('lib_ms_title'), name, names=not self._is_anonymous(rid))
@@ -6033,10 +6110,16 @@ class LibraryPage(QWidget):
         """Write [(study, mark, where it is)] to a file -> whether it was."""
         self._flush_edits()
         names = not self._is_anonymous(rid)
-        saved = self._save_table(path, self._table_of(rows, rid), names)
+        found = [row for row in rows if row[2]]
+        saved = self._save_table(path, self._table_of(found, rid), names)
         if saved:
             self.message.emit(self._tr('lib_ms_names' if names else 'lib_ms_done')
-                              .format(n=f"{len(rows):,}", path=path))
+                              .format(n=f"{len(found):,}", path=path))
+            told = {'lib_ms_elsewhere': len(rows) - len(found),
+                    'lib_ms_unknown': sum(None in where['patient'] for _study, _mark, where in found)}
+            if any(told.values()):
+                self._tell('\n\n'.join(self._tr(key).format(n=f"{n:,}") for key, n in told.items() if n),
+                           self._tr('lib_ms_menu').rstrip('…'), False)
         return saved
 
     def _table_of(self, rows, rid):
@@ -6049,10 +6132,11 @@ class LibraryPage(QWidget):
         patient, pid, *rest = tr('lib_ms_head').split('|')
         table = [[patient, *([] if anonymous else [pid]), *(tr(f'lib_f_{f}') for f in fields), *rest]]
         for study, mark, where in rows:
+            name, pid = (x or '' for x in where['patient'])
             i = self.model.row_of(study['study_uid'])
             entered = self.model.rows[i]['fields'].get(rid, {}) if i >= 0 else {}
             table.append([
-                study['patient_name'], *([] if anonymous else [study['patient_id']]),
+                name, *([] if anonymous else [pid]),
                 *(_choice_text(tr, f, entered.get(f, '')) for f in fields),
                 _fmt_day(study['study_date']), study['description'], where['modality'],
                 where['number'], where['series'], where['image'], mark['frame'] or None,

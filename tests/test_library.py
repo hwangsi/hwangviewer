@@ -4,6 +4,7 @@
 """
 
 import contextlib
+import itertools
 import json
 import os
 import pickle
@@ -24,8 +25,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hv_library                                   # noqa: E402
 from hv_library import Library                      # noqa: E402
 from make_dicom import numbers_again, write_file, write_study, write_twins      # noqa: E402
-from pydicom import dcmread                         # noqa: E402
+from pydicom import Dataset, dcmread                # noqa: E402
+from pydicom.dataelem import RawDataElement          # noqa: E402
+from pydicom.tag import Tag                          # noqa: E402
 from pydicom.uid import generate_uid                # noqa: E402
+from pydicom.valuerep import PersonName              # noqa: E402
 
 
 def as_version(version, db_path):
@@ -451,6 +455,164 @@ class ScanTests(LibraryCase):
                     ('1', 'ONE', ''), ('1', 'ONE X', ''), ('2', 'TWO', ''), ('', '', ''))}, listed)), others)
         self.assertEqual(hv_library._people({json.dumps(p) for p in (
             ('1', '홍길동', '19700101'), ('1', 'HONG GILDONG', '19800101'))}, ('홍길동', '1')), [('HONG GILDONG', '1')])
+
+    @staticmethod
+    def header(pid='', name='', born='', study='1.1', removed=''):
+        ds = Dataset()
+        ds.PatientID, ds.PatientName, ds.PatientBirthDate, ds.PatientIdentityRemoved = pid, name, born, removed
+        ds.StudyInstanceUID = study
+        return ds
+
+    @staticmethod
+    def told(headers, study_of=lambda image: ''):
+        """-> ([the headers of one patient of a study, as '013'], what tell_apart says)"""
+        images = [(os.path.join('folder', str(i)), ds) for i, ds in enumerate(headers)]
+        said = hv_library.tell_apart(images, study_of)
+        whose = {}
+        for i, ds in enumerate(headers):
+            whose[ds.whose] = whose.get(ds.whose, '') + str(i)
+        return sorted(whose.values()), said
+
+    def test_whose_images_are_not_put_together(self):
+        def together(a, b):
+            both = [self.told([self.header(*who) for who in people])[0] for people in ((a, b), (b, a))]
+            self.assertEqual(both[0], both[1])
+            return both[0] == ['01']
+        for a, b in ((('000123', '김민', ''), ('123', 'KIM^MIN', '')),                       # written in two ways
+                     (('1', '김민', '20000101'), ('1', 'KIM^MIN', '20000101')),
+                     (('1', 'ONE', '19700101'), ('1', 'ONE', '19710101')),                   # one number: corrected
+                     (('', 'HONG^GIL DONG', '19700101'), ('', 'hong^gil-dong', '19700101')),
+                     (('', 'ONE', '19700101'), ('', 'ONE', '19000101')),                     # an emptied date
+                     (('1', 'KIM^MIN', '20000101'), ('', 'KIM^MIN', '')),
+                     (('', '', ''), ('1', 'ONE', '19700101')),
+                     (('', '', ''), ('', '', '')),
+                     (('000', 'ANONYMOUS', ''), ('000', 'ANONYMOUS', ''))):
+            with self.subTest(a=a, b=b):
+                self.assertTrue(together(a, b))
+        for a, b in ((('', '', '20000101'), ('', '', '19820303')),
+                     (('', 'KIM^MIN', '20000101'), ('', 'KIM^MIN', '19820303')),
+                     (('1', 'KIM^MIN', '20000101'), ('', 'KIM^MIN', '19820303')),
+                     (('1', 'KIM^MIN', '20000101'), ('2', 'KIM^MIN', '20000101')),
+                     (('1', 'ONE', '19700101'), ('1', 'TWO', '19800101')),                   # of another hospital
+                     # a birth date is no proof, twins have one: without two numbers the name has to be the same
+                     (('', 'KIM^MIN', '20000101'), ('', 'KIM^SUN', '20000101')),
+                     (('1', 'KIM^MIN', '20000101'), ('', 'KIM^SUN', '20000101')),
+                     (('', 'KIM^MIN', '20000101'), ('', '박서준', '20000101')),
+                     (('', 'KIM^MIN', '20000101'), ('', '김민', '20000101')),
+                     (('1', 'KIM^MIN', '20000101'), ('', '박서준', '20000101')),
+                     (('', 'LEE^JIN', '20000101'), ('', 'LEE^INJ', '20000101')),
+                     (('', 'KIM^JI MIN', '20000101'), ('', 'KIM^MIN JI', '20000101')),
+                     (('', 'ONE', '19000101'), ('', '하나', '19000101')),
+                     (('1', 'ONE', '19700101'), ('000', 'ONE', '19700101')),
+                     # of a copy that says nobody
+                     (('1', 'ONE', '19700101'), ('000', 'ANONYMOUS', '')),
+                     (('1', 'ONE', '19700101'), ('', 'ANONYMOUS', '')),
+                     (('1', 'ONE', ''), ('1', 'ONE', '', '1.1', 'YES')),
+                     (('1', 'ONE', ''), ('', '', '', '1.1', 'YES'))):
+            with self.subTest(a=a, b=b):
+                self.assertFalse(together(a, b))
+        one, two = (hv_library._Person([hv_library._as_who(pid, 'KIM MIN', '20000101')]) for pid in ('1', '000'))
+        self.assertTrue(one.is_not(two))
+
+    def test_a_series_with_the_files_of_several_patients(self):
+        one, two = ('1', 'KIM^MIN', '20000101'), ('2', 'LEE^TWO', '19820303')
+        for people, wanted, said in (
+                ((one, one, one), ['012'], (1, False)),
+                ((one, two, one, two), ['02', '13'], (2, False)),
+                ((one, ('', '', ''), ('0001', '김민', '20000101')), ['012'], (1, False)),
+                ((('', '', ''), one, two), ['0', '1', '2'], (2, True)),                      # whose is the first?
+                ((('', '', ''), ('', 'KIM^MIN', ''), two, one), ['0', '13', '2'], (2, True)),
+                ((('1', '', ''), ('', 'A', ''), ('', 'B', '')), ['0', '1', '2'], (2, True)),  # or the number?
+                ((('1', '', '20000101'), ('', 'KIM', ''), ('', 'LEE', '')), ['0', '1', '2'], (2, True)),
+                ((('1', '', ''), ('1', 'A', ''), ('1', 'B', ''), ('2', 'C', '')), ['0', '1', '2', '3'], (3, True)),
+                ((('1', 'A', ''), ('1', '', ''), ('2', 'B', '')), ['01', '2'], (2, False)),
+                # a number that has the name in both ways, or two dates; and one that has not
+                ((('01', 'KIM MIN', ''), ('1', '김민', ''), ('', 'KIM^MIN', ''), ('', '김민', '')), ['0123'], (1, False)),
+                ((('1', 'A', '19700101'), ('1', 'A', '19710101'), ('', 'A', '19700101'), ('', '', '19710101')), ['0123'],
+                 (1, False)),
+                ((('1', 'A', ''), ('', 'A', '19700101'), ('', 'A', '19710101')), ['0', '1', '2'], (2, True)),
+                ((('', 'A', ''), ('1', 'A', '19700101'), ('2', 'A', '')), ['0', '1', '2'], (2, True)),
+                ((('', 'A', '19700101'), ('1', 'A', '19700101'), ('2', 'A', '')), ['0', '1', '2'], (2, True)),
+                ((('1', 'A', ''), ('1', '', ''), ('', 'A', '')), ['012'], (1, False)),
+                ((('', 'BETA', ''), ('2', 'BETA', ''), ('1', '', ''), ('1', 'ALPHA', '')), ['01', '23'], (2, False))):
+            for order in itertools.permutations(range(len(people))):
+                with self.subTest(people=people, order=order):
+                    headers = [self.header(*people[i]) for i in order]
+                    parts, found = self.told(headers)
+                    parts = sorted(''.join(sorted(str(order[int(i)]) for i in part)) for part in parts)
+                    self.assertEqual((parts, found), (sorted(wanted), said))
+                    unsure = {i for i, ds in zip(order, headers) if not ds.whose[2]}
+                    self.assertEqual(unsure, {0} if said[1] else set())
+                    self.assertEqual(hv_library.says_most(headers).PatientID.lstrip('0'), '1')
+
+    def test_a_header_that_is_written_wrongly_is_no_reason_not_to_open_the_folder(self):
+        proper, no_charset, odd = self.header('1', '김민'), self.header('1'), self.header()
+        no_charset.PatientName = PersonName('김민'.encode('euc-kr'))
+        odd[0x00100010] = RawDataElement(Tag(0x00100010), 'US', 3, b'abc', 0, False, True)
+        odd[0x00100020] = RawDataElement(Tag(0x00100020), 'LO', 5, b'1\\1\\2', 0, False, True)
+        odd.PatientBirthDate = '1970'
+        self.assertEqual(self.told([proper, no_charset, odd]), (['012'], (1, False)))
+        self.assertEqual(no_charset.who, proper.who)
+
+    def test_how_many_patients_there_are(self):
+        one, two = ('1', 'KIM^MIN', '20000101'), ('2', 'LEE^TWO', '19820303')
+        for people, wanted in ((((*one, '1.1'), (*one, '1.2')), (1, False)),
+                               (((*one, '1.1'), (*two, '1.2'), (*one, '1.3')), (2, False)),
+                               ((one, ('0001', '김민', '20000101', '1.2')), (1, False)),
+                               ((('', '', '', '1.1'), ('', '', '', '1.2')), (1, False)),     # nothing is said of any
+                               ((one, ('', '', '', '1.2')), (1, True)),                      # not said to be the same
+                               ((one, ('', 'KIM^MIN', '', '1.2')), (1, False)),
+                               ((one, ('', 'KIM^MIN', '19820303', '1.2')), (2, False)),
+                               ((('', 'KIM^MIN', ''), ('5', '', '', '1.2')), (2, False)),
+                               ((one, two, ('3', 'PARK', '')), (3, False)),
+                               # the one name is that of the second number, whatever comes first
+                               ((('', 'BETA', ''), ('B', 'BETA', ''), ('A', '', ''), ('A', 'ALPHA', '')), (2, False)),
+                               ((('', 'BETA', '', '1.1'), ('B', 'BETA', '', '1.2'), ('A', '', '', '1.3'),
+                                 ('A', 'ALPHA', '', '1.4')), (2, False))):
+            for order in itertools.permutations(people):
+                with self.subTest(people=order):
+                    self.assertEqual(self.told([self.header(*who) for who in order])[1], wanted)
+
+    def test_which_study_files_without_a_uid_are_of(self):
+        """As the library has them, and it is asked once for each patient of a folder."""
+        asked = []
+        def study_of(image):
+            asked.append(image[0])
+            return {'k1': 'x2-1', 'k2': 'x2-1'}.get(os.path.basename(os.path.dirname(image[0])), '')
+        def whose(*folders):
+            images = [(os.path.join(folder, str(i)), self.header('1', 'ONE', study='')) for i, folder in enumerate(folders)]
+            self.assertEqual(hv_library.tell_apart(images, study_of), (1, False))
+            return len({ds.whose for _path, ds in images})
+        self.assertEqual((whose('k1', 'k2'), whose('a', 'a'), whose('a', 'b'), whose('a', 'k1')), (1, 1, 2, 2))
+        asked.clear()
+        whose(*['a'] * 5)
+        self.assertEqual(len(asked), 1)
+
+    def test_thousands_of_patients_are_told_apart_soon(self):
+        """A program that gives every file another ID, or another name."""
+        for people, unknown in ([(f'A{i}', 'X', '19700101') for i in range(3000)], False), (
+                [('', f'A{i}', '') for i in range(1000)], False), (
+                [(f'A{i}', 'X', '') for i in range(3000)] + [('', '', '')], True):
+            headers = [self.header(*who) for who in people]
+            before = time.perf_counter()
+            self.assertEqual(self.told(headers)[1], (len(headers) - unknown, unknown))
+            self.assertLess(time.perf_counter() - before, 3)
+
+    def test_the_picture_of_a_series_is_a_file_that_is_opened(self):
+        """Of two copies of an image only the first is, and with the same UIDs they may be of two patients."""
+        study, series, sops = generate_uid(), generate_uid(), [generate_uid() for _ in range(3)]
+        for folder, pid in (('a', 'X1'), ('b', 'X2')):
+            for k, sop in enumerate(sops, 1):
+                write_file(os.path.join(self.data, folder, f'{k}.dcm'), study_uid=study, series_uid=series, sop_uid=sop,
+                           instance_number=k, patient_id=pid, patient_name=pid)
+        rid = self.lib.add_root(self.data)[0]
+        self.lib.scan_root(rid)
+        found, = [s for s in self.lib.series_of(study, rid)]
+        self.assertEqual(found['n_images'], 6)
+        files = self.lib.study_files(study, rid)
+        self.assertEqual({os.path.basename(os.path.dirname(path)) for path in files}, {'a'})
+        self.assertIn(found['mid_path'], files)
+        self.assertEqual(os.path.basename(found['mid_path']), '2.dcm')
 
     def test_images_of_a_study_that_all_have_the_same_uid(self):
         """Taken for copies of one image, only the first was opened."""

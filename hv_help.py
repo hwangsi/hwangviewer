@@ -106,6 +106,13 @@ _VIEWER = (
             ("{double}, Space", (
                 "그 패널만 크게 ↔ 여러 패널", "This panel alone ↔ all panels", "Solo este panel ↔ varios paneles",
                 "そのパネルだけ ↔ 複数パネル", "仅此面板 ↔ 多面板")),
+            (("왼쪽 목록에서 {drop}", "{drop} from the list on the left", "{drop} desde la lista de la izquierda",
+              "左の一覧から{drop}", "从左侧列表{drop}"), (
+                "그 시리즈를 원하는 패널에. 놓을 패널에 초록 테두리가 보임",
+                "Shows the series in the panel where you let go; it gets a green frame first",
+                "Muestra la serie en el panel donde la suelte; antes aparece un marco verde",
+                "放したパネルにそのシリーズを表示。対象のパネルは緑の枠で示される",
+                "在松开处的面板中显示该序列；目标面板会先显示绿色边框")),
             (("왼쪽 목록 {double}", "{double} in the list on the left", "{double} en la lista de la izquierda",
               "左の一覧を{double}", "在左侧列表中{double}"), (
                 "그 시리즈를 활성 패널에", "Shows the series in the active panel", "Muestra la serie en el panel activo",
@@ -161,10 +168,12 @@ _VIEWER = (
                 "Intro. Un punto atrás: Retroceso",
                 "輪郭をドラッグしてなぞるか、1 点ずつクリック。閉じる: ダブルクリック、最初の点、右クリック、Enter。1 点戻す: Backspace",
                 "沿轮廓拖动描绘，或逐点单击。闭合：双击、第一个点、右键、Enter。退回一点：Backspace")),
-            ("Esc", (
-                "도구 끄기, 그리던 윤곽 그만두기", "Put the tool away, give up the outline being drawn",
-                "Dejar la herramienta, abandonar el contorno empezado", "ツールを終了、描きかけの輪郭を中止",
-                "退出工具，放弃正在绘制的轮廓")),
+            ("Pointer, Esc", (
+                "보통 화살표로 돌아가기. 고른 도구와 Pan이 꺼지고, 그리던 것은 버림",
+                "Back to the plain pointer: no tool, no Pan; what is half drawn is dropped",
+                "Volver al puntero normal: sin herramienta ni Pan; lo dibujado a medias se descarta",
+                "通常のポインターに戻る。選んだツールと Pan を終了し、描きかけは破棄",
+                "回到普通指针：退出所选工具和 Pan，未画完的内容会丢弃")),
             ("{left}", (
                 "주석을 잡아 옮기기 (값도 다시 계산). 값이 적힌 상자만 옮길 수도 있음",
                 "Move an annotation by its line (its values are measured again), or only the box with the values",

@@ -13,14 +13,15 @@ from pathlib import Path
 from unittest import mock
 
 import pydicom
+from pydicom.uid import generate_uid
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    from PyQt6.QtCore import QEvent, QPointF, Qt
-    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl
+    from PyQt6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QMouseEvent, QWheelEvent
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QToolButton
     import dicom_viewer as dv
@@ -30,7 +31,7 @@ except ImportError:
     HAVE_QT = False
 
 from hv_library import Library                      # noqa: E402
-from make_dicom import write_study                  # noqa: E402
+from make_dicom import write_b_value, write_file, write_mixed, write_study     # noqa: E402
 from qt_cleanup import close_viewer                 # noqa: E402
 from qt_wait import Waits, until_idle               # noqa: E402
 
@@ -780,7 +781,7 @@ class ViewerTabTests(Waits, unittest.TestCase):
         self.pump(0.2)
         said.clear()
 
-        def between(_paths, key, _series):
+        def between(_paths, key, _series, _picture):
             self.assertEqual(key, f'study:{self.uid_b}@{rid}')
             move(True)
             page._library.scan_root(rid)
@@ -977,6 +978,439 @@ class ViewerTabTests(Waits, unittest.TestCase):
         self.assertEqual(close.shortcut().toString(), 'Ctrl+W')
         close.trigger()
         self.assertEqual(self.titles(), ['KIM YOUNGHEE · MR · 2026-12-24'])
+
+    def wheel(self, widget, at, turned):
+        self.app.sendEvent(widget, QWheelEvent(
+            QPointF(at), QPointF(widget.mapToGlobal(at)), QPoint(), QPoint(0, turned), Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+
+    def test_the_wheel_over_the_tabs_leaves_the_study_on_screen(self):
+        """Paging through the images with the wheel, the mouse gets up to the tabs: the viewer
+        went to the library by itself."""
+        win, tabs = self.win, self.win._tabs
+        win._load_path(self.a)
+        first = win._session
+        win._load_path(self.b)
+        places = [tabs.tabRect(i).center() for i in range(tabs.count())] + [
+            QPoint(tabs.width() - 5, tabs.height() // 2)]
+        for session in (win._session, first):
+            self.click_tab(session)                                 # (a click goes there, as ever)
+            self.assertIs(win._session, session)
+            for at in places:
+                for turned in (120, -120, 360, -360, *[30] * 8, *[-30] * 8):
+                    self.wheel(tabs, at, turned)
+                    self.assertEqual((win._session is session, self.on_library()), (True, False), (at, turned))
+        panel = win.viewer_grid.panels[0]
+        idx = panel.idx
+        self.wheel(panel, panel.rect().center(), 120)
+        self.assertEqual(panel.idx, idx - 1)
+
+    # ── series dragged from the list on the left ──────────────
+    def dragged(self, kind, panel, mime, at=None):
+        at = at or panel.rect().center()
+        if kind is QDragLeaveEvent:
+            event = QDragLeaveEvent()
+        else:
+            event = kind(QPointF(at) if kind is QDropEvent else at, Qt.DropAction.CopyAction, mime,
+                         Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+            event.ignore()
+        {QDragEnterEvent: panel.dragEnterEvent, QDragMoveEvent: panel.dragMoveEvent,
+         QDragLeaveEvent: panel.dragLeaveEvent, QDropEvent: panel.dropEvent}[kind](event)
+        return event
+
+    def mime_of(self, row, sidebar=None):
+        """What the list hands over when this row is dragged."""
+        lw, given = (sidebar or self.win.sidebar).lw, []
+
+        class Drag(dv.QDrag):
+            def exec(self, action):
+                given.append((self.mimeData(), self.pixmap(), self.hotSpot(), action))
+
+        lw.setCurrentRow(row)
+        with mock.patch.object(dv, 'QDrag', Drag):
+            lw.startDrag(Qt.DropAction.CopyAction)
+        (mime, picture, spot, action), = given
+        size = picture.deviceIndependentSize()
+        self.assertEqual((size.width(), size.height(), spot, action), (96, 96, QPoint(48, 48), Qt.DropAction.CopyAction))
+        copy = QMimeData()                  # (the drag takes its own along)
+        for name in mime.formats():
+            copy.setData(name, mime.data(name))
+        return copy
+
+    def shown(self):
+        return [str(p.series[0][1].SeriesDescription) if p.series else None for p in self.win.viewer_grid.panels]
+
+    def aimed(self):
+        return [i for i, p in enumerate(self.win.viewer_grid.panels) if p.aimed]
+
+    def test_a_series_is_dragged_onto_a_panel(self):
+        win = self.win
+        win._load_path(self.a)
+        grid, panels = win.viewer_grid, win.viewer_grid.panels
+        self.assertEqual((self.shown(), grid.active_panel), (['T2', 'DWI', 'ADC', None], panels[0]))
+        adc = self.mime_of(2)
+        # What a drop would do is seen before: in the panel under the mouse, and in no other.
+        for n in (1, 3):                                    # one with images, and an empty one
+            self.assertTrue(self.dragged(QDragEnterEvent, panels[n], adc).isAccepted())
+            self.assertEqual(self.aimed(), [n])
+            self.assertTrue(self.dragged(QDragMoveEvent, panels[n], adc).isAccepted())
+            green = panels[n].grab().toImage()
+            box = panels[n].letterbox() or panels[n].rect()
+            at = QPointF(box.left() + 2, box.center().y()) * green.devicePixelRatio()
+            self.assertEqual(green.pixelColor(at.toPoint()).getRgb()[:3], (79, 191, 115))
+            self.dragged(QDragLeaveEvent, panels[n], adc)
+            self.assertEqual(self.aimed(), [])
+        self.assertEqual(self.shown(), ['T2', 'DWI', 'ADC', None])
+        # There, not in the one that was active.
+        for n, then in ((3, ['T2', 'DWI', 'ADC', 'ADC']), (0, ['ADC', 'DWI', 'ADC', 'ADC'])):
+            self.dragged(QDragEnterEvent, panels[n], adc)
+            event = self.dragged(QDropEvent, panels[n], adc)
+            self.assertEqual((event.isAccepted(), event.dropAction()), (True, Qt.DropAction.CopyAction))
+            self.assertEqual((self.shown(), grid.active_panel, self.aimed()), (then, panels[n], []))
+            self.assertEqual(win.sidebar.lw.currentRow(), 2)
+        self.assertEqual(win._stack.currentWidget(), win._session.page)
+
+    def test_what_is_not_a_series_of_this_tab_is_not_taken(self):
+        win = self.win
+        win._load_path(self.a)
+        other = win._session.sidebar
+        foreign = self.mime_of(1, other)            # (this tab has a row 1 as well)
+        win._load_path(self.b)
+        panel, before = win.viewer_grid.panels[0], self.shown()
+        broken = []
+        for said in (b'', b'x', b'0', win.sidebar.lw._sign.encode(), f'{win.sidebar.lw._sign}2'.encode(),
+                     f'{win.sidebar.lw._sign}-1'.encode(), b'\xff\xfe'):
+            broken.append(QMimeData())
+            broken[-1].setData(win.sidebar.lw.MIME, said)
+        text = QMimeData()
+        text.setText('0')
+        for mime in (foreign, text, *broken):
+            for kind in (QDragEnterEvent, QDragMoveEvent):
+                self.assertFalse(self.dragged(kind, panel, mime).isAccepted())
+            self.dragged(QDropEvent, panel, mime)
+            self.assertEqual((self.shown(), self.aimed()), (before, []))
+        # Files and folders are, as ever.
+        files, opened = QMimeData(), []
+        files.setUrls([QUrl.fromLocalFile(self.c)])
+        for kind in (QDragEnterEvent, QDragMoveEvent):
+            self.assertTrue(self.dragged(kind, panel, files).isAccepted())
+        self.assertEqual(self.aimed(), [])
+        with mock.patch.object(win, '_open_dropped', opened.append):
+            self.dragged(QDropEvent, panel, files)
+        self.assertEqual([[os.path.normpath(p) for p in x] for x in opened], [[os.path.normpath(self.c)]])
+        # Nor while something else is being loaded into the tab.
+        mime = self.mime_of(1)
+        win._loading = True
+        self.dragged(QDropEvent, panel, mime)
+        win._loading = False
+        self.assertEqual(self.shown(), before)
+
+    def test_dropped_where_panels_lie_over_each_other(self):
+        """It goes to the one whose image is seen there."""
+        win = self.win
+        win._load_path(self.a)
+        grid = win.viewer_grid
+        grid.set_image_offset(-150, 0)
+        left, right = grid.panels[:2]
+        mime = self.mime_of(2)
+        for wanted, below in ((left, right), (right, left)):
+            wanted.raise_()
+            shared = wanted.letterbox().translated(wanted.pos()).intersected(below.letterbox().translated(below.pos()))
+            self.assertGreater(shared.width(), 10)
+            at = shared.center()
+            self.dragged(QDragMoveEvent, below, mime, at - below.pos())
+            self.assertTrue(wanted.aimed and not below.aimed)
+            before = below.series
+            self.dragged(QDropEvent, below, mime, at - below.pos())
+            self.assertEqual(str(wanted.series[0][1].SeriesDescription), 'ADC')
+            self.assertIs(grid.active_panel, wanted)
+            self.assertIs(below.series, before)
+            wanted.load_series(win._series_list[0][1])
+
+    def test_the_list_was_filled_again_while_a_series_was_dragged(self):
+        """The row that was taken hold of can be a series of another patient by then."""
+        win = self.win
+        win._load_path(self.a)
+        grid, held = win.viewer_grid, self.mime_of(1)
+        self.assertTrue(self.dragged(QDragEnterEvent, grid.panels[3], held).isAccepted())
+        shutil.rmtree(self.a)
+        write_study(self.a, series=[(1, 'New-1', 2), (2, 'New-2', 2), (3, 'New-3', 2)],
+                    patient_name='SOMEBODY^ELSE', patient_id='N9', modality='MR', study_date='20261225')
+        self.assertTrue(win._load_path(self.a))
+        self.assertIs(win.viewer_grid, grid)
+        then = self.shown()
+        self.assertEqual(then, ['New-1', 'New-2', 'New-3', None])
+        for kind in (QDragMoveEvent, QDropEvent):
+            self.assertFalse(self.dragged(kind, grid.panels[3], held).isAccepted())
+            self.assertEqual((self.shown(), self.aimed()), (then, []))
+        # What is taken hold of now goes there; opened again unchanged, the list is the same.
+        held = self.mime_of(1)
+        self.assertTrue(win._load_path(self.a))
+        self.dragged(QDropEvent, grid.panels[3], held)
+        self.assertEqual(self.shown(), [*then[:3], 'New-2'])
+        # Nor does the list of a tab that has been closed come back in that of another.
+        signs = {win.sidebar.lw._sign}
+        for _ in range(5):
+            win._close_all_sessions()
+            win._load_path(self.a)
+            self.assertNotIn(win.sidebar.lw._sign, signs)
+            signs.add(win.sidebar.lw._sign)
+
+    def test_the_view_changes_while_a_series_is_dragged(self):
+        win = self.win
+        win._load_path(self.b)
+        other = win._session
+        win._load_path(self.a)
+        session, grid = win._session, win.viewer_grid
+        before = self.shown()
+        for away in (lambda: win._show_library(True), lambda: self.click_tab(other)):
+            held, panel = self.mime_of(2), grid.panels[1]
+            self.dragged(QDragMoveEvent, panel, held)
+            self.assertTrue(panel.aimed)
+            away()
+            self.assertFalse(panel.aimed)                   # (perhaps it is let go somewhere else)
+            for kind in (QDragMoveEvent, QDropEvent):       # still on its way to the panel that was there
+                self.assertFalse(self.dragged(kind, panel, held).isAccepted())
+            self.click_tab(session)
+            self.assertEqual((self.shown(), self.aimed()), (before, []))
+        # Another layout: the panels are others, too.
+        held, panel = self.mime_of(2), grid.panels[1]
+        self.dragged(QDragMoveEvent, panel, held)
+        win._change_layout('1x1')
+        self.dragged(QDragLeaveEvent, panel, held)
+        for kind in (QDragMoveEvent, QDropEvent):
+            self.assertFalse(self.dragged(kind, panel, held).isAccepted())
+        self.assertEqual((self.shown(), self.aimed()), (['T2'], []))
+        # Something is being loaded: nothing is offered that would not be done.
+        held, win._loading = self.mime_of(2), True
+        self.assertFalse(self.dragged(QDragEnterEvent, grid.panels[0], held).isAccepted())
+        self.assertEqual(self.aimed(), [])
+        win._loading = False
+        self.dragged(QDragMoveEvent, grid.panels[0], held)
+        win._loading = True
+        self.dragged(QDropEvent, grid.panels[0], held)
+        win._loading = False
+        self.assertEqual((self.shown(), self.aimed()), (['T2'], []))
+
+    def test_a_series_asked_for_in_the_library_is_the_one_that_is_active(self):
+        """Also when the panels do not show the series in their order any more."""
+        win, page = self.win, self.win.library_page
+        page.add_folders([self.data])
+        self.wait_idle()
+
+        def ask(n, shown, at):
+            self.win._show_library(True)
+            self.open_study(self.uid_a, self.series_a[n])
+            self.assertFalse(self.on_library())
+            active = win.viewer_grid.active_panel
+            self.assertEqual((str(active.series[0][1].SeriesInstanceUID), win.sidebar.lw.currentRow()),
+                             (self.series_a[n], n))
+            self.assertEqual((self.shown(), win.viewer_grid.panels.index(active)), (shown, at))
+        ask(0, ['T2', 'DWI', 'ADC', None], 0)
+        ask(2, ['T2', 'DWI', 'ADC', None], 2)
+        panels = win.viewer_grid.panels
+        win._show_series(2, panels[0])
+        ask(1, ['ADC', 'DWI', 'ADC', None], 1)
+        win._show_series(2, panels[3])
+        ask(2, ['ADC', 'DWI', 'ADC', 'ADC'], 3)         # the active one of several
+        win.viewer_grid._activate(panels[1])
+        ask(2, ['ADC', 'DWI', 'ADC', 'ADC'], 0)
+        panels[0].wl = 77.0
+        ask(2, ['ADC', 'DWI', 'ADC', 'ADC'], 0)
+        self.assertEqual(panels[0].wl, 77.0)            # left as it was
+        win.viewer_grid._activate(panels[3])
+        ask(0, ['ADC', 'DWI', 'ADC', 'T2'], 3)          # nowhere to be seen: in the active one
+        # Two pages of two; one panel.
+        win._change_layout('1x2')
+        win._load_current_page()
+        ask(2, ['ADC', 'ADC'], 0)
+        win._show_series(0, win.viewer_grid.panels[1])
+        ask(0, ['ADC', 'T2'], 1)
+        win._change_layout('1x1')
+        ask(1, ['DWI'], 0)
+
+    def test_whose_series_they_are_in_a_folder_of_several_patients(self):
+        win = self.win
+        win._load_path(self.data)
+        lw = win.sidebar.lw
+        for i, (_label, pairs) in enumerate(win._series_list):
+            name, pid = {'A1': ('KIM YOUNGHEE', 'A1'), 'B2': ('이철수', 'B2'),
+                         'C3': ('PARK MINSU', 'C3')}[pairs[0][1].PatientID]
+            self.assertEqual([x.strip() for x in lw.item(i).text().split('\n')[-2:]], [name, pid])
+        self.assertEqual(win.sidebar.study_info.text(), 'data (3명)')
+        win._load_path(self.a)
+        self.assertNotIn('KIM', win.sidebar.lw.item(0).text())      # one patient: above the list
+        self.assertIn('YOUNGHEE', win.sidebar.study_info.text())
+
+    def test_a_series_with_the_files_of_several_patients(self):
+        """Programs that give everybody the same UIDs: no row may have the name of one and the
+        images of another."""
+        win, folder = self.win, os.path.join(self.data, 'mixed')
+        study, series = generate_uid(), generate_uid()
+
+        def write(name, series, who, b, number=1):
+            pid, patient, born = who
+            write_b_value(os.path.join(folder, name), b, 2, study_uid=study, series_uid=series, series_number=number,
+                          patient_id=pid, patient_name=patient, birth_date=born)
+
+        def rows():
+            lw = win.sidebar.lw
+            return [[x.strip() for x in lw.item(i).text().split('\n')[2:]] for i in range(lw.count())]
+        first, second = ('X1', 'FIRST^ONE', '19700101'), ('X2', 'SECOND^TWO', '19800101')
+        write('a', series, first, 0)
+        write('b', series, second, 1000)
+        self.assertTrue(win._load_path(folder))
+        self.assertEqual(rows(), [['FIRST ONE', 'X1'], ['SECOND TWO', 'X2']])
+        self.assertEqual(win.sidebar.study_info.text(), 'mixed (2명)')
+        for panel, (pid, name, _born) in zip(win.viewer_grid.panels, (first, second)):
+            self.assertIsNone(panel.dwi_info)
+            self.assertEqual({str(ds.PatientID) for _path, ds in panel.series}, {pid})
+            self.assertEqual(panel._corner_text(panel._get_ds())[0][0], name)
+        write('c', generate_uid(), ('X3', 'THIRD^THREE', '19900101'), 0, 2)
+        self.assertTrue(win._load_path(folder))
+        self.assertEqual(rows(), [['FIRST ONE', 'X1'], ['SECOND TWO', 'X2'], ['THIRD THREE', 'X3']])
+        self.assertEqual(win.sidebar.study_info.text(), 'mixed (3명)')
+        self.assertIn('mixed (3명)', win._tabs.tabText(win._tab_index(win._session)))
+        # nobody is said to be somebody
+        write('a', series, ('', '', ''), 0)
+        self.assertTrue(win._load_path(folder))
+        self.assertEqual(rows(), [['Anonymous'], ['SECOND TWO', 'X2'], ['THIRD THREE', 'X3']])
+        self.assertEqual(win.sidebar.study_info.text(), 'mixed (2명)')
+        write('d', series, first, 0)
+        self.assertTrue(win._load_path(folder))
+        self.assertEqual(sorted(rows()), [['Anonymous'], ['FIRST ONE', 'X1'], ['SECOND TWO', 'X2'], ['THIRD THREE', 'X3']])
+
+    def test_a_picture_in_the_library_opens_the_patient_it_is_of(self):
+        """Two patients with the same UIDs are one series there, with the middle file as its picture;
+        opened they are two."""
+        win, page = self.win, self.win.library_page
+        for name, sizes in (('second', (1, 2)), ('first', (3, 1))):
+            with self.subTest(name):
+                folder, study, series = os.path.join(self.data, name), generate_uid(), generate_uid()
+                k = 0
+                for pid, n in zip(('X1', 'X2'), sizes):
+                    for _ in range(n):
+                        k += 1
+                        write_file(os.path.join(folder, f'{k}.dcm'), study_uid=study, series_uid=series, patient_id=pid,
+                                   patient_name=f'{name}^{pid}', instance_number=k, series_description=name)
+                rid = page._library.add_root(folder)[0]
+                page._library.scan_root(rid)
+                win._show_library(True)
+                page._show_view(('root', rid))
+                page.reload()
+                page.table.selectRow(0)
+                self.pump_until(lambda: page.series.count() and folder in page.series.item(0).data(hv_library_ui._PICTURE))
+                item, = (page.series.item(i) for i in range(page.series.count()))
+                picture = item.data(hv_library_ui._PICTURE)
+                wanted = {'second': 'X2', 'first': 'X1'}[name]
+                self.assertEqual(str(pydicom.dcmread(picture).PatientID), wanted)
+                for other in (None, 0, 1):                          # whichever was active before
+                    if other is not None:
+                        win.viewer_grid._activate(win.viewer_grid.panels[other])
+                        win._show_library(True)
+                    page.series.itemDoubleClicked.emit(item)
+                    panel = win.viewer_grid.active_panel
+                    self.assertEqual({str(ds.PatientID) for _path, ds in panel.series}, {wanted})
+                    row = win.sidebar.lw.currentRow()
+                    self.assertIs(win._series_list[row][1], panel.series)
+                    self.assertIn(wanted, win.sidebar.lw.item(row).text())
+                    self.assertEqual(len(win._series_list), 2)
+                # it is not there any more: none of them is said to be the one
+                win.viewer_grid._activate(win.viewer_grid.panels[1])
+                win._focus_series(series, os.path.join(folder, 'gone.dcm'))
+                self.assertIs(win.viewer_grid.active_panel, win.viewer_grid.panels[1])
+                self.assertEqual(win.statusBar().currentMessage(), dv.tr('series_of_several'))
+        # the menu of the picture is another way
+        with mock.patch.object(hv_library_ui, 'QMenu') as menu:
+            menu.return_value.exec.return_value = opens = object()
+            menu.return_value.addAction.side_effect = [opens, object()]
+            win._show_library(True)
+            win._session.grid._activate(win._session.grid.panels[1])
+            page._series_menu(page.series.visualItemRect(page.series.item(0)).center())
+        self.assertEqual({str(ds.PatientID) for _path, ds in win.viewer_grid.active_panel.series}, {'X1'})
+
+    def test_a_picture_is_kept_under_the_file_it_was_made_from(self):
+        """When there are more files another is in the middle, and it may be another patient's."""
+        page, folder = self.win.library_page, os.path.join(self.data, 'grows')
+        study, series = generate_uid(), generate_uid()
+
+        def write(k, pid):
+            path = os.path.join(folder, f'{k}.dcm')
+            write_file(path, study_uid=study, series_uid=series, patient_id=pid, patient_name=pid, instance_number=k)
+            if pid:
+                ds = pydicom.dcmread(path)
+                ds.PixelData = (4095 - ds.pixel_array).astype('<u2').tobytes()
+                ds.save_as(path)
+        shown = []
+        for files in (((1, ''),), ((2, 'X2'), (3, 'X2'))):
+            for file in files:
+                write(*file)
+            rid = page._library.add_root(folder)[0]
+            page._library.scan_root(rid)
+            self.win._show_library(True)
+            page._show_view(('root', rid))
+            page.reload()
+            page.table.selectRow(0)
+            self.pump_until(lambda: page.series.count() and page.series.item(0).data(hv_library_ui._PICTURE).endswith(
+                f'{files[0][0]}.dcm') and all(job.done() for job in page._thumb_jobs))
+            self.pump(0.1)
+            shown.append(page.series.item(0).icon().pixmap(100, 100).toImage())
+        self.assertNotEqual(shown[0], shown[1])
+
+    def test_what_one_patient_and_nobody_look_like(self):
+        """A study that does not say whose it is, beside one that does: the list tells which is which."""
+        win, folder = self.win, os.path.join(self.data, 'beside')
+        for k, who in enumerate((dict(patient_id='X1', patient_name='FIRST^ONE'),
+                                 dict(patient_id='', patient_name='', birth_date='')), 1):
+            write_study(os.path.join(folder, str(k)), series=((k, 'T2', 1),), **who)
+        self.assertTrue(win._load_path(folder))
+        rows = [win.sidebar.lw.item(i).text() for i in range(win.sidebar.lw.count())]
+        self.assertEqual([('FIRST ONE' in row, 'Anonymous' in row) for row in rows], [(True, False), (False, True)])
+        self.assertTrue(win._session.title.startswith('FIRST ONE'))
+        shutil.rmtree(os.path.join(folder, '2'))
+        self.assertTrue(win._load_path(folder))
+        self.assertNotIn('FIRST ONE', win.sidebar.lw.item(0).text())
+
+    def test_what_the_regression_list_opens(self):
+        win = self.win
+        write_mixed(self.data)
+        for folder, title, sizes in (('mixed', 'mixed (3명)', [1, 5, 5, 5]), ('nouids', 'NOUID DAYS', [5, 5]),
+                                     ('copies', 'copies (2명)', [3, 3])):
+            self.assertTrue(win._load_path(os.path.join(self.data, folder)))
+            self.assertEqual(win._session.title.split(' · ')[0], title)
+            self.assertEqual(sorted(len(pairs) for _label, pairs in win._series_list), sizes)
+
+    def test_one_patient_whose_name_is_written_in_two_ways(self):
+        win, folder = self.win, os.path.join(self.data, 'ways')
+        study, series = generate_uid(), generate_uid()
+        for k, (pid, name) in enumerate((('', ''), ('000123', 'KIM^MIN'), ('123', '김민')), 1):
+            write_file(os.path.join(folder, f'{k}.dcm'), study_uid=study, series_uid=series, instance_number=k,
+                       series_number=9, patient_id=pid, patient_name=name, birth_date='20000101')
+            write_file(os.path.join(folder, f'{k}b.dcm'), study_uid=study, series_uid=generate_uid(),
+                       series_number=k, patient_id=pid, patient_name=name, birth_date='20000101')
+        self.assertTrue(win._load_path(folder))
+        self.assertEqual([len(pairs) for _label, pairs in win._series_list], [1, 1, 1, 3])
+        self.assertEqual([x.split()[0] for x in win.sidebar.study_info.text().split('\n')[:2]], ['KIM^MIN', '000123'])
+        self.assertTrue(win._session.title.startswith('KIM MIN · '))                # not those of the first file: it has none
+        self.assertEqual([win.sidebar.lw.item(i).text().count('KIM') for i in range(4)], [0] * 4)
+
+    def test_the_mouse_drags_a_series_out_of_the_list(self):
+        win, begun = self.win, []
+        win._load_path(self.a)
+        lw = win.sidebar.lw
+        places = [lw.visualItemRect(lw.item(i)).center() for i in range(3)]
+        with mock.patch.object(lw, 'startDrag', lambda _a: begun.append(lw.currentRow())):
+            QTest.mousePress(lw.viewport(), Qt.MouseButton.LeftButton, pos=places[1])
+            QTest.mouseMove(lw.viewport(), places[1] + QPoint(4, 0))        # a click that is not steady
+            self.assertEqual(begun, [])
+            for x in (30, 60):
+                QTest.mouseMove(lw.viewport(), places[1] + QPoint(x, 0))
+            QTest.mouseRelease(lw.viewport(), Qt.MouseButton.LeftButton, pos=places[1])
+        self.assertEqual(begun[:1], [1])
+        win.viewer_grid._activate(win.viewer_grid.panels[3])
+        for click in (QTest.mouseClick, QTest.mouseDClick):                             # as ever
+            click(lw.viewport(), Qt.MouseButton.LeftButton, pos=places[0])
+        self.assertEqual(self.shown(), ['T2', 'DWI', 'ADC', 'T2'])
 
     # ── toolbar ───────────────────────────────────────────────
     def test_no_button_of_the_toolbar_is_hidden(self):

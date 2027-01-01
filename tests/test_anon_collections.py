@@ -1,6 +1,7 @@
 """Collections of de-identified copies in the library: python -m unittest discover -s tests"""
 
 import contextlib
+import itertools
 import json
 import os
 import shutil
@@ -9,20 +10,23 @@ import tempfile
 import threading
 import time
 import unittest
+import zlib
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from unittest import mock
 
 import pydicom
-from pydicom.uid import generate_uid
+from pydicom.uid import DeflatedExplicitVRLittleEndian, generate_uid
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hv_anonymize as hva                                         # noqa: E402
 import hv_collection as hvc                                        # noqa: E402
+import hv_library                                                  # noqa: E402
 import hv_marks as hvm                                             # noqa: E402
 from hv_library import Library, NoLinkingKey, anon_prefix, _same_patient   # noqa: E402
-from make_dicom import region, write_file, write_study, write_twins, write_us    # noqa: E402
+from make_dicom import (                                           # noqa: E402
+    change, in_one_image, region, write_file, write_study, write_twins, write_us)
 from test_anonymize import look_at                                 # noqa: E402
 from test_library import as_version                                # noqa: E402
 
@@ -88,6 +92,28 @@ class Case(unittest.TestCase):
                       for d, _s, names in os.walk(folder) for n in names)
 
 
+    @contextlib.contextmanager
+    def away(self, path, first=1, last=10 ** 6):
+        """A file is not there from the first to the last time that the names are looked for in it,
+        and there again when the images are copied."""
+        aside, count = os.path.join(self.dir, 'aside'), itertools.count(1)
+
+        def put(there):
+            if there != os.path.exists(path):
+                os.replace(*((aside, path) if there else (path, aside)))
+
+        def look(find, study, paths, work=hv_library.read_identifiers):
+            if path in paths:
+                put(not first <= next(count) <= last)
+            try:
+                return work(find, study, paths)
+            finally:
+                put(True)
+        with mock.patch.object(hv_library, 'read_identifiers', look), \
+                mock.patch.object(hv_library, '_READ_AGAIN', (0.001, 0.001)):
+            yield
+
+
 class Copying(Case):
     def test_studies_become_numbered_patients(self):
         a1 = self.study('a1', study_date='20260110')
@@ -118,6 +144,246 @@ class Copying(Case):
             self.assertFalse([p for p in self.files(folder) if needle in p], needle)
         secret = self.lib._conn().execute("SELECT secret FROM anon_set").fetchone()[0]
         self.assertNotIn(secret, text)
+
+    def test_a_name_that_only_another_image_has(self):
+        """Of the same series, or of the same study in another folder.  The description tells it in all."""
+        who = 'HONG^GILDONG=洪吉童=홍길동', '12345678'
+        uid = self.study('a', *who, series=((1, 'T1 HONG GILDONG', 3), (2, 'T2 12345678', 2), (3, 'Axial', 1)))
+        there = os.path.join(self.dir, 'there')
+        shutil.copytree(os.path.join(self.src, 'a'), there)
+        paths = [os.path.join(self.src, 'a', p) for p in self.files(os.path.join(self.src, 'a'))]
+        src = self.lib.add_root(self.src)[0]
+
+        def copies(name, where):
+            """Of the study with the patient in some of the images -> the descriptions in the copies"""
+            for k, path in enumerate(paths):
+                ds = pydicom.dcmread(path)
+                ds.PatientName, ds.PatientID = who if k in where else ('', '')
+                ds.save_as(path)
+            self.lib.scan_root(src)
+            col = self.lib.create_anonymous(name, self.home, 'HCC')
+            self.assertEqual(self.add(col, [uid], src)['new'], 6)
+            folder = self.lib.root_path(col)
+            for path in self.files(folder):
+                for word in ('HONG', 'GILDONG', '12345678'):
+                    self.assertNotIn(word, path)
+                    self.assertNotIn(word.encode(), read(os.path.join(folder, path)))
+            return [pydicom.dcmread(os.path.join(folder, p)).get('SeriesDescription')
+                    for p in self.files(folder) if p.endswith('.dcm')]
+        for k in range(6):
+            with self.subTest(k):
+                self.assertEqual(copies(f'C{k}', (k,)), [None] * 5 + ['Axial'])
+        rid = self.lib.add_root(there)[0]
+        self.lib.scan_root(rid)
+        self.assertEqual(copies('there', ()), [None] * 5 + ['Axial'])
+        self.lib.remove_root(rid)
+        self.assertEqual(copies('all', range(6)), [None] * 5 + ['Axial'])
+
+    def n_numbers(self):
+        """How many studies have a number, also those of which nothing is in the collection"""
+        return self.lib._conn().execute("SELECT COUNT(*) FROM anon_study").fetchone()[0]
+
+    def told(self, col):
+        """All that is written in a collection, and the names of its files"""
+        folder = self.lib.root_path(col)
+        return b''.join(read(os.path.join(folder, p)) + p.encode() for p in self.files(folder))
+
+    def test_what_one_image_tells_about_the_patient(self):
+        """Another spelling, a former name, a second number.  The index knows none of these."""
+        name, those = in_one_image()
+        uids = [self.study(f'{n}{k}', name=name, pid=f'1234{n}{k}', birth='',
+                           series=((1, f'T1 {word}', 3), (2, 'Axial', 1)))
+                for n, (_tag, _value, word) in enumerate(those) for k in range(3)]
+        for n, (tag, value, _word) in enumerate(those):
+            for k in range(3):
+                folder = os.path.join(self.src, f'{n}{k}')
+                change(os.path.join(folder, self.files(folder)[k]), **{tag: value})
+        col, src = self.lib.create_anonymous('HCC', self.home, 'HCC'), self.scan()
+        self.assertEqual(self.add(col, uids, src)['new'], 4 * 12)
+        text = self.told(col)
+        for _tag, _value, word in those:
+            with self.subTest(word):
+                self.assertNotIn(word.encode(), text)
+                self.assertNotIn(word.replace(' ', '_').encode(), text)
+        self.assertIn(b'Axial', text)
+
+    def test_an_image_that_cannot_be_read_when_the_names_are_looked_for(self):
+        """It is there again a moment later, when the images are copied.  Only this one has the name."""
+        uid = self.study('a', name='', series=((1, 'T1 HONG', 40),))
+        folder = os.path.join(self.src, 'a')
+        path = os.path.join(folder, self.files(folder)[-1])
+        change(path, PatientName='HONG^GILDONG')
+        src, n = self.scan(), 0
+        with ThreadPoolExecutor(2) as pool:
+            for get in (None, lambda: pool):
+                n += 1
+                col = self.lib.create_anonymous(f'C{n}', self.home, 'HCC')
+                before = self.n_numbers()
+                with self.away(path):
+                    res = self.add(col, [uid], src, get_executor=get)
+                (_plan, _series, why, images), = res['skipped']
+                self.assertEqual((why, images, res['new'], res['failed'], res['cancelled']),
+                                 (hva.R_UNREAD, 40, 0, 0, False))
+                self.assertEqual((self.n_numbers(), self.files(self.lib.root_path(col))), (before, [hvc.MANIFEST]))
+                with self.away(path, last=2):                    # it does not take that long
+                    res = self.add(col, [uid], src, get_executor=get)
+                self.assertEqual((res['new'], res['skipped']), (40, []))
+                self.assertNotIn(b'HONG', self.told(col))
+
+    def test_a_drive_that_is_gone_is_not_tried_again(self):
+        """Each of the files may have to be waited for."""
+        uid = self.study('a', series=((1, 'T1', 40),))
+        src, col = self.scan(), self.lib.create_anonymous('HCC', self.home, 'HCC')
+        plan = self.lib.copy_plan(col, uid, src)
+        os.rename(self.src, self.src + '.x')
+        with mock.patch.object(hv_library, 'read_identifiers', wraps=hv_library.read_identifiers) as looked:
+            res = self.lib.copy_into(col, [plan])
+        self.assertEqual([x[2:] for x in res['skipped']], [(hva.R_UNREAD, 40)])
+        self.assertEqual(sum(len(c.args[2]) for c in looked.call_args_list), 40)
+
+    def test_an_image_in_another_folder_that_cannot_be_read(self):
+        uid, two = self.study('a', name='', series=((1, 'T1 HONG', 1),)), self.study('b', pid='2')
+        there = os.path.join(self.dir, 'there')
+        path = os.path.join(there, '1.dcm')
+        write_file(path, study_uid=uid, series_uid='1.2.3', patient_name='HONG', patient_id='12345678')
+        src, rid = self.scan(), self.lib.add_root(there)[0]
+        self.lib.scan_root(rid)
+        col = self.lib.create_anonymous('HCC', self.home, 'HCC')
+        with self.away(path):
+            res = self.add(col, [uid, two], src)
+        self.assertEqual((res['new'], [x[2:] for x in res['skipped']]), (5, [(hva.R_UNREAD, 1)]))
+        os.remove(path)                                          # for good
+        self.lib.scan_root(rid)
+        res = self.add(col, [uid, two], src)
+        self.assertEqual((res['new'], res['old'], res['skipped']), (1, 5, []))
+        self.assertNotIn(b'HONG', self.told(col))                # the index knew that one
+
+    def test_an_image_that_was_changed_after_that(self):
+        """What it says about the patient now was not looked for in the others."""
+        uid = self.study('a', name='', series=((1, 'T1', 12),))
+        folder = os.path.join(self.src, 'a')
+        path = os.path.join(folder, self.files(folder)[5])
+        src, col = self.scan(), self.lib.create_anonymous('HCC', self.home, 'HCC')
+        start = self.lib.start_anonymous
+        with mock.patch.object(self.lib, 'start_anonymous', lambda *args: change(
+                path, PatientName='HONG^GILDONG', SeriesDescription='T1 HONG') or start(*args)):
+            res = self.add(col, [uid], src)
+        self.assertEqual((res['new'], res['failed'], [x[2:] for x in res['skipped']]),
+                         (11, 0, [(hva.R_UNREAD, 1)]))
+        self.assertNotIn(b'HONG', self.told(col))
+        res = self.add(col, [uid], src)
+        self.assertEqual((res['new'], res['old'], res['skipped']), (1, 11, []))
+        self.assertNotIn(b'HONG', self.told(col))
+
+    def test_an_image_that_a_scan_has_just_missed(self):
+        uid = self.study('a', name='', series=((1, 'T1 HONG', 3),))
+        path = os.path.join(self.src, 'a', self.files(os.path.join(self.src, 'a'))[2])
+        change(path, PatientName='HONG^GILDONG')
+        src = self.scan()
+        for online in (True, False):
+            col = self.lib.create_anonymous(f'C{online}', self.home, 'HCC')
+            plan = self.lib.copy_plan(col, uid, src)
+            os.rename(path, path + '.x')
+            self.lib.scan_root(src)
+            os.rename(path + '.x', path)
+            self.lib._online[src] = online
+            self.assertEqual(self.lib.copy_into(col, [plan])['new'], 3)
+            self.assertNotIn(b'HONG', self.told(col))
+            self.lib._online[src] = True
+            self.lib.scan_root(src)
+
+    def test_a_damaged_image_does_not_keep_the_others_out(self):
+        uid = self.study('a', series=((1, 'T1 HONG', 3),))
+        path = os.path.join(self.src, 'a', self.files(os.path.join(self.src, 'a'))[2])
+        src = self.scan()
+        whole = read(path)
+        ds = pydicom.dcmread(path)
+        ds.file_meta.TransferSyntaxUID = DeflatedExplicitVRLittleEndian
+        ds.save_as(path)
+        packed = read(path)
+        with self.assertRaises(zlib.error):                      # as reading it does
+            zlib.decompress(packed[-99:])
+        for n, what in enumerate((b'', b'\0' * 200, whole[:200], packed[:400] + b'\xff' * 400)):
+            with self.subTest(n):
+                with open(path, 'wb') as f:
+                    f.write(what)
+                res = self.add(col := self.lib.create_anonymous(f'C{n}', self.home, 'HCC'), [uid], src)
+                self.assertEqual(res['new'], 2)
+                self.assertNotIn(b'HONG', self.told(col))
+
+    def test_a_file_that_is_of_another_study_by_now(self):
+        """Its patient is nobody of this study.  Whose it was, the index has."""
+        uid = self.study('a', name='', pid='', series=((1, 'T1 HONG', 1), (2, 'Portal phase', 1)))
+        other = write_file(os.path.join(self.dir, 'there', '1.dcm'), study_uid=uid, series_uid='1.2.3',
+                           patient_name='HONG', patient_id='')
+        src, rid = self.scan(), self.lib.add_root(os.path.join(self.dir, 'there'))[0]
+        self.lib.scan_root(rid)
+        write_file(os.path.join(self.dir, 'there', '1.dcm'), study_uid='1.2.4', series_uid='1.2.3', sop_uid=other,
+                   patient_name='PORTAL^JOE', patient_id='')
+        col = self.lib.create_anonymous('HCC', self.home, 'HCC')
+        self.add(col, [uid], src)
+        self.assertNotIn(b'HONG', self.told(col))
+        self.assertIn(b'Portal phase', self.told(col))
+
+    def test_words_for_nobody_are_no_names(self):
+        uid = self.study('a', name='', pid='', birth='', series=((1, 'TEST unknown primary', 2),))
+        folder = os.path.join(self.src, 'a')
+        change(os.path.join(folder, self.files(folder)[1]), PatientName='UNKNOWN', PatientID='TEST')
+        src, col = self.scan(), self.lib.create_anonymous('HCC', self.home, 'HCC')
+        self.assertEqual(self.add(col, [uid], src)['new'], 2)
+        root = self.lib.root_path(col)
+        self.assertEqual([pydicom.dcmread(os.path.join(root, p)).get('SeriesDescription')
+                          for p in self.files(root) if p.endswith('.dcm')].count('TEST unknown primary'), 1)
+
+    def test_stopped_while_it_looks_who_it_is(self):
+        """Nothing has begun: no number, no folder.  With and without the workers."""
+        uid = self.study('a', series=((1, 'Axial', 100),))
+        src, col = self.scan(), self.lib.create_anonymous('HCC', self.home, 'HCC')
+        with ThreadPoolExecutor(2) as pool:
+            for get in (None, lambda: pool):
+                looked = []
+
+                def look(find, study, paths, work=hv_library.read_identifiers):
+                    looked.extend(paths)
+                    return work(find, study, paths)
+                with mock.patch.object(hv_library, 'read_identifiers', look):
+                    res = self.add(col, [uid], src, is_cancelled=lambda: bool(looked), get_executor=get)
+                self.assertEqual((res['cancelled'], res['new'], res['failed']), (True, 0, 0))
+                self.assertLess(len(looked), 100)
+                self.assertEqual((self.n_numbers(), self.files(self.lib.root_path(col))), (0, [hvc.MANIFEST]))
+        self.assertEqual(self.add(col, [uid], src)['new'], 100)
+
+    def test_stopped_when_it_has_looked_at_the_last(self):
+        uid = self.study('a', series=((1, 'Axial', 3),))
+        src, col, looked = self.scan(), self.lib.create_anonymous('HCC', self.home, 'HCC'), []
+
+        def look(*args, work=hv_library.read_identifiers):
+            looked.append(1)
+            return work(*args)
+        with mock.patch.object(hv_library, 'read_identifiers', look):
+            res = self.add(col, [uid], src, is_cancelled=lambda: bool(looked))
+        self.assertEqual((res['cancelled'], res['new'], len(looked), self.n_numbers()), (True, 0, 1, 0))
+
+    def test_a_name_that_only_a_folder_that_is_away_has(self):
+        """The index knows it."""
+        uid = self.study('a', series=((1, 'T1 HONG', 1), (2, 'Axial', 1)))
+        there = os.path.join(self.dir, 'there')
+        shutil.copytree(os.path.join(self.src, 'a'), there)
+        for path in (os.path.join(self.src, 'a', p) for p in self.files(os.path.join(self.src, 'a'))):
+            ds = pydicom.dcmread(path)
+            ds.PatientName = ''
+            ds.save_as(path)
+        src, rid = self.scan(), self.lib.add_root(there)[0]
+        self.lib.scan_root(rid)
+        self.lib._online[rid] = False
+        col = self.lib.create_anonymous('HCC', self.home, 'HCC')
+        with mock.patch.object(hv_library, 'read_identifiers', wraps=hv_library.read_identifiers) as looked:
+            self.add(col, [uid], src)
+        paths = [path for c in looked.call_args_list for path in c.args[2]]
+        self.assertEqual((len(paths), [p for p in paths if there in p]), (2, []))          # (each would wait)
+        text = b''.join(read(os.path.join(d, n)) for d, _s, names in os.walk(self.lib.root_path(col)) for n in names)
+        self.assertNotIn(b'HONG', text)
+        self.assertIn(b'Axial', text)
 
     def test_adding_later_keeps_the_number_and_adds_nothing_twice(self):
         a1 = self.study('a1')
@@ -242,6 +508,151 @@ class Copying(Case):
         (row,) = self.rows(col)
         self.assertEqual(sorted(pydicom.dcmread(f).InstanceNumber for f in self.lib.study_files(row['study_uid'], col)),
                          [1, 2, 3, 4])
+
+    def test_a_copy_that_is_changed_elsewhere(self):
+        """It has the UIDs of the one in the collection, or of its study.  What is said there of a
+        study and what was measured in it is from the files there, and from nothing else."""
+        uid = self.study('a', series=((1, 'Axial', 4),))
+        src = self.scan()
+        col = self.lib.create_anonymous('HCC', self.home, 'HCC')
+        self.add(col, [uid], src)
+        copy = self.rows(col)[0]['study_uid']
+        files = self.lib.study_files(copy, col)
+
+        def changed(path, dest, **tags):
+            ds = pydicom.dcmread(path)
+            for tag, value in tags.items():
+                setattr(ds, tag, value)
+            ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            ds.save_as(dest)
+        for path in files:                                      # (its own files do change it)
+            changed(path, path, StudyDescription='Liver', SeriesDescription='HBP')
+        self.lib.scan_root(col)
+        (row,) = self.rows(col)
+        self.assertEqual((row['description'], self.lib.series_of(copy, col)[0]['description']), ('Liver', 'HBP'))
+        there = [os.path.join(self.dir, 'pacs', f'{k}.dcm') for k in range(4)]
+        other = dict(StudyDate='19980706', StudyDescription='EXTERNAL', SeriesDescription='EXTERNAL', SeriesNumber=7)
+        changed(files[0], there[0], SOPInstanceUID='2.25.77', **other)
+        changed(files[1], there[1], PixelData=bytes(len(pydicom.dcmread(files[1]).PixelData)), **other)
+        shutil.copy(files[2], there[2])
+        changed(files[0], there[3], SOPInstanceUID='2.25.78', SeriesInstanceUID='2.25.79', **other)
+        self.assertTrue(all(hva.is_a_copy(pydicom.dcmread(path)) for path in there))
+
+        def said():
+            (row,) = self.rows(col)
+            return [row[k] for k in ('patient_name', 'study_date', 'description')], [
+                (s['number'], s['description']) for s in self.lib.series_of(copy, col)]
+        before, (away,) = said(), {self.lib.add_root(os.path.dirname(there[0]))[0]}
+        for k in range(3):
+            self.assertEqual(self.lib.scan_root(away)['read'], 4)
+            self.assertEqual(said(), before)
+            self.assertEqual(sorted(s['number'] for s in self.lib.series_of(copy, away)), [1, 7])
+            if k:                                               # (read outside a scan)
+                with self.lib._conn() as conn:
+                    conn.execute("UPDATE file SET mtime_ns=NULL WHERE root_id=?", (away,))
+                self.lib.read_again({away: [os.path.basename(path) for path in there]})
+                self.assertEqual(said(), before)
+            for path in there:
+                os.utime(path, ns=(0, k * 10 ** 9))
+        self.lib.scan_root(away)
+        # what the collection says counts when it has been read by this version
+        with self.lib._conn() as conn:
+            conn.execute("UPDATE study SET referring='', description='OLD' WHERE study_uid=?", (copy,))
+        self.assertEqual(self.rows(col), [])
+        os.utime(there[0], ns=(0, 0))
+        self.lib.scan_root(away)
+        self.assertEqual([r['description'] for r in self.rows(away)], ['EXTERNAL'])
+        self.assertEqual(self.rows(col), [])
+        self.lib.scan_root(col)
+        self.assertEqual(said(), before)
+
+        sops = [str(pydicom.dcmread(path).SOPInstanceUID) for path in files]
+        marks = [hvm.new('measure', copy, image, 0, points=[[1, 1], [9, 9]], value={'length': 9.05, 'unit': 'mm'})
+                 for image in (*sops, '2.25.77', hvm.content_id(files[3]), hvm.content_id(files[1]),
+                               hvm.content_id(there[1]), '9.9')]
+        self.lib.put_marks(marks)
+
+        def found(only=None):
+            """The file that each is on, by what is said of it"""
+            got = self.lib.measured_in(copy, col, only)
+            for m, rec in got:
+                if rec:
+                    self.assertEqual((rec['study_date'], rec['description'], rec['series_desc'], rec['patient_name']),
+                                     (row['study_date'], 'Liver', 'HBP', 'HCC-001'))
+            got = {m['id']: rec and sops.index(rec['sop_uid']) for m, rec in got}
+            return [got[m['id']] for m in only or marks]
+        self.assertEqual(found(), [0, None, 2, 3, None, 3, 1, None, None])
+        self.assertEqual(found(marks[2:4]), [2, 3])
+        new = {**marks[0], 'id': 'not in the library'}
+        self.assertEqual(found([new]), [0])
+        self.assertEqual(self.lib.measured_in(copy, col, []), [])
+        self.lib._online[away] = False                          # nothing to compare with
+        self.assertEqual(found(), [0, None, None, 3, None, 3, 1, None, None])
+        shutil.move(os.path.dirname(there[0]), os.path.join(self.dir, 'unplugged'))
+        self.lib.refresh_online()
+        self.assertEqual(found(), [0, None, None, 3, None, 3, 1, None, None])
+        self.lib.remove_root(away)
+        self.assertEqual(found()[2:], [2, 3, None, 3, 1, None, None])
+        # another file by now
+        changed(files[0], files[0], PatientName='KIM^YOUNGHEE')
+        changed(files[2], files[2], SOPInstanceUID='2.25.80')
+        changed(files[3], files[3], StudyInstanceUID='2.25.81')
+        self.assertEqual(found()[2:], [None, None, None, None, 1, None, None])
+        self.assertIsNone(found()[0])
+        os.remove(files[1])
+        self.assertEqual(set(found()), {None})
+        shutil.move(self.lib.root_path(col), os.path.join(self.dir, 'gone'))
+        self.lib.refresh_online()
+        self.assertEqual(set(found()), {None})
+
+    def test_a_large_copy_that_is_changed_in_the_middle(self):
+        """content_id does not see it: the first and the last megabyte are the same."""
+        os.makedirs(self.src)
+        uid = generate_uid()
+        write_file(os.path.join(self.src, '1.dcm'), study_uid=uid, series_uid=generate_uid(), size=1100)
+        col = self.lib.create_anonymous('HCC', self.home, 'HCC')
+        self.add(col, [uid], self.scan())
+        copy = self.rows(col)[0]['study_uid']
+        (path,) = self.lib.study_files(copy, col)
+        there = os.path.join(self.dir, 'pacs', '1.dcm')
+        os.makedirs(os.path.dirname(there))
+        whole = read(path)
+        self.assertGreater(len(whole), hvm.SEEN_WHOLE)
+        middle = len(whole) // 2
+        with open(there, 'wb') as f:
+            f.write(whole[:middle] + bytes([whole[middle] ^ 1]) + whole[middle + 1:])
+        self.assertEqual(hvm.content_id(path), hvm.content_id(there))
+        marks = [hvm.new('measure', copy, image, 0, points=[[1, 1], [9, 9]], value={'length': 9.05, 'unit': 'mm'})
+                 for image in (str(pydicom.dcmread(path).SOPInstanceUID), hvm.content_id(path))]
+
+        def found():
+            return [rec is not None for _m, rec in self.lib.measured_in(copy, col, marks)]
+        self.assertEqual(found(), [True, True])
+        away = self.lib.add_root(os.path.dirname(there))[0]
+        self.lib.scan_root(away)
+        self.assertEqual(found(), [False, False])
+        self.lib._online[away] = False
+        self.assertEqual(found(), [False, False])
+        self.lib._online[away] = True
+        shutil.copyfile(path, there)
+        self.assertEqual(found(), [True, True])
+        st = os.stat(there)                                     # the same is not remembered of a file: it can
+        with open(there, 'r+b') as f:                           # change and keep its size and its time
+            f.seek(middle)
+            f.write(bytes([whole[middle] ^ 1]))
+        os.utime(there, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertEqual(found(), [False, False])
+        shutil.copyfile(path, there)
+        self.lib._online[away] = False                          # (of the same size: who knows)
+        self.assertEqual(found(), [False, False])
+        self.lib._online[away] = True
+        with open(there, 'ab') as f:
+            f.write(bytes(2))
+        self.lib.scan_root(away)
+        self.assertEqual(found(), [False, True])
+        self.lib._online[away] = False
+        self.assertEqual(found(), [False, True])
 
     def test_copies_that_an_earlier_version_mixed_up_are_read_again(self):
         """The new UIDs of two patients with the same ones are the same again.  (Not with the
@@ -508,9 +919,8 @@ class Copying(Case):
         b = self.study('b', name='KIM', pid='2222', birth='19800101')
         src = self.scan()
         col = self.lib.create_anonymous('HCC', self.home, 'HCC')
-        calls = []
         with mock.patch.object(hva, '_one_file', side_effect=AssertionError):
-            res = self.add(col, [a], src, is_cancelled=lambda: calls.append(1) or len(calls) > 2)
+            res = self.add(col, [a], src, is_cancelled=lambda: self.n_numbers() > 0)
         self.assertEqual((res['cancelled'], res['new']), (True, 0))
         self.assertEqual(self.files(self.lib.root_path(col)), [hvc.MANIFEST])
         self.add(col, [b], src)

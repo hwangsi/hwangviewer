@@ -95,6 +95,24 @@ def write_file(path, *, study_uid, series_uid, sop_uid=None, modality='CT',
     return sop_uid
 
 
+def change(path, **tags):
+    """Write other values into a file"""
+    ds = pydicom.dcmread(path)
+    for tag, value in tags.items():
+        setattr(ds, tag, value)
+    ds.save_as(path)
+
+
+def in_one_image():
+    """What a single image of a study may tell about the patient, when all of them have this name
+    -> it, [(the tag, its value, how it is written in a text)]"""
+    number = Dataset()
+    number.PatientID = 'BETA423'
+    return '=洪吉童=홍길동', [
+        ('PatientName', 'HONG^GILDONG=洪吉童=홍길동', 'HONG GILDONG'), ('OtherPatientNames', 'BETA^UNIQUE', 'BETA UNIQUE'),
+        ('OtherPatientIDsSequence', [number], 'BETA423'), ('PatientBirthDate', '19930415', '19930415')]
+
+
 def us_frame(k, rows=120, columns=160):
     """The picture in frame k as RGB: four colours, and a white bar of 4 columns
     that is k columns further to the right in each frame."""
@@ -223,6 +241,44 @@ def write_twins(one, two, same=('series', 'sop'), n=3):
         os.makedirs(two, exist_ok=True)
         ds.save_as(os.path.join(two, f'{k}.dcm'))
     return study, other, series
+
+
+def write_b_value(folder, b, n=5, **tags):
+    """MR images of one b-value: {b}-1.dcm, ..."""
+    for k in range(1, n + 1):
+        path = os.path.join(folder, f'{b}-{k}.dcm')
+        write_file(path, modality='MR', series_description='DWI', instance_number=k, **tags)
+        ds = pydicom.dcmread(path)
+        ds.DiffusionBValue = float(b)
+        ds.save_as(path)
+
+
+def write_mixed(root):
+    """Two b-values that are not one DWI.  mixed: of two patients with the same UIDs, and
+    another series, of a third, and a file that does not say whose it is.  nouids: of two days of
+    one patient, each in its folder.  copies: images, and those of a program that de-identified
+    them and left the UIDs; it is made here with other pixels, so that the values tell."""
+    folder, study, series = os.path.join(root, 'mixed'), generate_uid(), generate_uid()
+    for b, who in ((0, 'ONE'), (1000, 'TWO')):
+        write_b_value(folder, b, study_uid=study, series_uid=series, patient_name=f'{who}^MIXED', patient_id=who)
+    write_b_value(os.path.join(folder, 'more'), 50, study_uid=study, series_uid=generate_uid(), series_number=2,
+                  patient_name='THREE^MIXED', patient_id='THREE')
+    write_b_value(os.path.join(folder, 'nobody'), 2000, 1, study_uid=study, series_uid=series, patient_name='',
+                  patient_id='', birth_date='')
+    study, series, sops = generate_uid(), generate_uid(), [generate_uid() for _ in range(3)]
+    for name, pid in (('ORIGINAL^COPIED', 'C1'), ('CODE-002', 'CODE-002')):
+        for k, sop in enumerate(sops, 1):
+            path = os.path.join(root, 'copies', pid, f'{k}.dcm')
+            write_file(path, study_uid=study, series_uid=series, sop_uid=sop, instance_number=k, patient_name=name,
+                       patient_id=pid)
+            if pid != 'C1':
+                ds = pydicom.dcmread(path)
+                ds.PatientIdentityRemoved = 'YES'
+                ds.PixelData = (4095 - ds.pixel_array).astype(np.uint16).tobytes()
+                ds.save_as(path)
+    for b, day in ((0, '20261101'), (1000, '20261102')):
+        write_b_value(os.path.join(root, 'nouids', day), b, study_uid='', series_uid='', study_date=day,
+                      patient_name='NOUID^DAYS', patient_id='N1')
 
 
 def write_demo(root):

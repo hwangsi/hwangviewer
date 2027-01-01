@@ -1,12 +1,12 @@
 # Hwang Viewer — Claude Code Context
 
 ## 현재 버전
-v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 만들기, 라이브러리 도움말, 여러 파일을 동시에 복사. 그 전: v4.9.6 (2026-12-29) — numpy가 프로세스마다 코어 수만큼 예약하던 메모리. 그 전: v4.9.5 (2026-12-29) — 같은 이름의 다른 환자 파일로 바뀐 폴더를 다시 열 때의 이름, 그리고 4.9.0부터 4.9.4까지 미뤄 둔 작은 결함: 가린 컬렉션의 사본만 쓰는 복사와 내보내기, 지워진 파일과 끊긴 폴더에서 열기, 초음파의 축척이 다른 영역, 화면 화소까지 잡는 끝점, 목록에서 뺀 폴더의 이름 지우기. 그 전: v4.9.4 (2026-12-28) — 고해상도 모니터: 화면의 화소만큼 그리는 영상, 이름을 가리지 않는 `∞`, 화면을 채우는 시작 창, 휠과 더블클릭, 여백 없는 `Copy Img`, 세로 모니터의 배치. 그 전: 4.x 마감은 v4.9.3 — 다른 모듈을 위한 확장 지점, 판을 고르는 빌드, 경계·네트워크 시험, 늦게 끝난 스캔이 지운 폴더를 되살리지 않기, 스캔에서 열지 못한 파일을 다음에 다시 읽기. 그 전: 이전 버전의 라이브러리를 이어받은 뒤 첫 스캔이 끝나기 전의 복사, 내보내기, 빼기는 v4.9.2, UID가 겹치는 자료(두 환자의 시리즈 UID가 같은 것, 한 스터디의 영상 UID가 모두 같은 것, 여러 환자의 파일이 섞인 스터디의 표시)는 v4.9.1, 저장되는 주석과 대표 영상, 다각형 ROI, 측정값 표는 v4.9.0, 초음파 익명화 사본(영상 바깥을 지우고 확인 창에서 본 것만)은 v4.8.1, 컬러 영상, 다중 프레임과 클립 재생, 초음파 거리는 v4.8.0, 스터디 목록·폴더 계층·색인 내보내기/가져오기·뷰어 스터디 탭은 v4.3.0, 컬렉션은 v4.4.0, 익명화 사본은 v4.5.0, 연구·교육 컬렉션(입력 칸, 진단 가리기, 검사 목록 저장)은 v4.6.0, 검사 내보내기(DICOMDIR, NIfTI)와 저장된 필터는 v4.7.0
+v4.11.0 (2027-01-01) — 시리즈를 끌어다 패널에 놓기, `Pointer`(`Esc`), 휠로 탭이 바뀌지 않기. 그 전: v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 만들기, 라이브러리 도움말, 여러 파일을 동시에 복사. 그 전: v4.9.6 (2026-12-29) — numpy가 프로세스마다 코어 수만큼 예약하던 메모리. 그 전: v4.9.5 (2026-12-29) — 같은 이름의 다른 환자 파일로 바뀐 폴더를 다시 열 때의 이름, 그리고 4.9.0부터 4.9.4까지 미뤄 둔 작은 결함: 가린 컬렉션의 사본만 쓰는 복사와 내보내기, 지워진 파일과 끊긴 폴더에서 열기, 초음파의 축척이 다른 영역, 화면 화소까지 잡는 끝점, 목록에서 뺀 폴더의 이름 지우기. 그 전: v4.9.4 (2026-12-28) — 고해상도 모니터: 화면의 화소만큼 그리는 영상, 이름을 가리지 않는 `∞`, 화면을 채우는 시작 창, 휠과 더블클릭, 여백 없는 `Copy Img`, 세로 모니터의 배치. 그 전: 4.x 마감은 v4.9.3 — 다른 모듈을 위한 확장 지점, 판을 고르는 빌드, 경계·네트워크 시험, 늦게 끝난 스캔이 지운 폴더를 되살리지 않기, 스캔에서 열지 못한 파일을 다음에 다시 읽기. 그 전: 이전 버전의 라이브러리를 이어받은 뒤 첫 스캔이 끝나기 전의 복사, 내보내기, 빼기는 v4.9.2, UID가 겹치는 자료(두 환자의 시리즈 UID가 같은 것, 한 스터디의 영상 UID가 모두 같은 것, 여러 환자의 파일이 섞인 스터디의 표시)는 v4.9.1, 저장되는 주석과 대표 영상, 다각형 ROI, 측정값 표는 v4.9.0, 초음파 익명화 사본(영상 바깥을 지우고 확인 창에서 본 것만)은 v4.8.1, 컬러 영상, 다중 프레임과 클립 재생, 초음파 거리는 v4.8.0, 스터디 목록·폴더 계층·색인 내보내기/가져오기·뷰어 스터디 탭은 v4.3.0, 컬렉션은 v4.4.0, 익명화 사본은 v4.5.0, 연구·교육 컬렉션(입력 칸, 진단 가리기, 검사 목록 저장)은 v4.6.0, 검사 내보내기(DICOMDIR, NIfTI)와 저장된 필터는 v4.7.0
 
 버전과 개발 순서의 기준은 `docs/ROADMAP.md`다. `main` 계열 브랜치는 그 문서 8절의 **흐름 A(임상)** 를 맡는다: 모델 호출, 네트워크, 연구 모드 화면을 코어에 만들지 않고, 새 패키지를 넣지 않는다. 버전을 마치면 그 문서의 1절 표와 7절도 고친다. 바뀐 것은 `CHANGELOG.md`의 맨 위에 쓰고, `README.md`에서는 제목의 버전과 사용법을 고친다. 지금도 지켜야 할 주의 사항은 `CHANGELOG.md`에만 두지 말고 `README.md`의 그 기능 설명에도 쓴다
 
 ## 파일
-- `dicom_viewer.py` : 메인 창과 뷰어 (7279 lines). `__main__`으로 실행되므로 다른 모듈이 여기서 import할 수 없음
+- `dicom_viewer.py` : 메인 창과 뷰어 (7513 lines). `__main__`으로 실행되므로 다른 모듈이 여기서 import할 수 없음
 - `hv_dicom.py` : Qt 없는 DICOM 헬퍼 (헤더·픽셀·프레임 읽기, W/L 적용, 썸네일, 두 점 사이의 축척, 후보 파일 수집, 태그 텍스트). 워커 프로세스가 import하는 모듈
 - `hv_jpeg.py` : 8비트 JPEG를 Qt로 푸는 pydicom 해독기 (Qt 사용, 뷰어 프로세스 전용. 워커는 pylibjpeg를 그대로 쓴다)
 - `hv_library.py` : 스터디 라이브러리 색인 (SQLite, Qt 없음)
@@ -38,7 +38,7 @@ v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 �
 [TIMER] 전체 로딩:           2.953s  (총 320개 파일, 8시리즈)
 ```
 
-## 로딩 파이프라인 (`_load_path` → `_load_candidates` → `_load_into_tab`, ~line 6132)
+## 로딩 파이프라인 (`_load_path` → `_load_candidates` → `_load_into_tab`, ~line 6346)
 
 `_load_path(path)`는 0단계(후보 수집)만 하고 `_load_candidates(candidates, cache_key, source)`가 재진입을 막은 뒤 `_load_into_tab`에서 1~4단계를 돈다.
 1단계(헤더 스캔)가 성공한 뒤에야 들어갈 탭을 정하고 화면을 바꾼다 — 그때까지 사용자는 보던 화면을 그대로 본다. `source`가 이미 열린 탭과 같고 파일도 그대로이면(`_as_they_are`) 다시 읽지 않고 그 탭으로 간다.
@@ -50,17 +50,17 @@ v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 �
 - `.dcm`이 있으면 `.dcm`만, 없으면 `_NON_DICOM_EXTS`/`_NON_DICOM_NAMES`(exe, dll, inf, html, DICOMDIR 등)를 뺀 전체
 - 점(.)으로 시작하는 파일 제외
 
-### 1단계 — 헤더 스캔 (`_scan_headers`, line 5598)
-- 워커 풀(`_get_pool`, line 87)에 배치 단위(4~64개)로 제출, 결과는 입력(경로 정렬) 순서 유지
+### 1단계 — 헤더 스캔 (`_scan_headers`, line 5811)
+- 워커 풀(`_get_pool`, line 88)에 배치 단위(4~64개)로 제출, 결과는 입력(경로 정렬) 순서 유지
 - `_read_dicom_header()`가 `_is_image_header()`로 비DICOM/DICOMDIR 거부 (force=True가 아무 파일이나 읽어버리는 문제)
 - 8개 이하 파일, 또는 워커가 안 떠 있는데 100개 미만이면 메인 프로세스에서 직접 읽음
 - 풀이 깨지면(`BrokenProcessPool` 등) 버리고 메인 프로세스로 대체
 - 헤더 캐시 (`_header_cache`): 키는 폴더 경로, 라이브러리에서 연 스터디는 `study:<uid>@<root_id>`. 최근 6개만 유지 (LRU, `_HEADER_CACHE_MAX`). 값은 (`_as_they_are`, 헤더)이고 **파일마다 경로, 크기, 수정 시각이 모두 같을 때만** 쓴다. 화소는 언제나 디스크에서 읽으므로, 경로만 보면(v4.9.4까지) 같은 이름의 다른 환자 파일로 바뀐 폴더에서 새 영상 위에 앞 환자의 이름과 주석이 나온다. `_as_they_are`는 **헤더를 읽기 전에** 부른다: 읽는 도중에 바뀐 파일을 다음에 다시 읽게. 크기와 시각까지 같은 것과, 다시 열지 않고 열어 둔 탭에서 넘기기만 하는 것은 알아보지 못한다
 
 ### 2단계 — 시리즈 그룹핑 ✅ 빠름
-- (StudyInstanceUID, SeriesInstanceUID) 기준 그룹핑 + InstanceNumber 정렬(두 환자의 시리즈 UID가 같은 자료가 있다: 아래 "색인"), 다중 프레임 파일은 `images_of()`로 프레임마다 한 항목으로 펼친다 (아래 "다중 프레임과 클립")
+- (StudyInstanceUID, SeriesInstanceUID) 기준 그룹핑 + InstanceNumber 정렬. UID가 하나라도 없으면 폴더도 함께 본다(라이브러리와 같다). 두 환자의 UID가 모두 같은 자료가 있으므로(아래 "색인") 먼저 `hv_library.tell_apart`가 함께 연 파일을 검사마다 환자로 나누고 그 답(`ds.whose`: 검사, 환자의 번호, 확실한지)도 기준에 넣는다: **한 시리즈에는 한 환자만 있다.** 목록의 줄, 탭의 이름, DWI의 표가 이 전제를 쓴다. **누구의 것인지는 열 때 여기서 한 번만 정하고, 시리즈, ROI(`one_study`), 주석의 키(`_shared`)가 모두 그 답을 쓴다.** 따로 비교하는 곳을 만들지 말 것: 세 곳이 다르게 판단했을 때 한 환자의 측정값이 다른 환자의 이름으로 표에 들어갔다. 번호(ID)가 같으면 이름의 표기가 달라도 한 환자이고, 번호가 없으면 이름이 같아야 한다(생년월일이 같은 것은 근거가 아니다: 쌍둥이). `PatientIdentityRemoved`가 다르면 다른 사람이다. 아무것도 적히지 않은 파일은 그 검사에 환자가 하나면 그 환자의 것이고, 여럿이면 따로 두며 `sure`가 거짓이다. 다중 프레임 파일은 `images_of()`로 프레임마다 한 항목으로 펼친다 (아래 "다중 프레임과 클립")
 
-### 3단계 — 썸네일 생성 (`_make_thumbnails`, line 5634) ✅ 병렬
+### 3단계 — 썸네일 생성 (`_make_thumbnails`, line 5847) ✅ 병렬
 - 워커 풀에서 `_thumbnail()`(hv_dicom.py:520)이 가운데 영상(클립이면 가운데 프레임)을 디코딩해 `(폭, 높이, bytes)` 반환. 컬러면 화소당 3바이트, 아니면 1바이트
 - QPixmap 변환(`_thumb_pixmap`, `hv_library_ui.as_image`)만 메인 스레드
 
@@ -78,7 +78,7 @@ v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 �
 - 강제 종료되면 워커가 스스로 끝난다 (`hv_dicom._end_with_parent`, 풀의 initializer). 그렇지 않으면 워커가 끝없이 일을 기다려 EXE가 잠기고 `_MEI` 폴더도 남는다. 쓰던 파일은 도중에 끊기므로, 워커가 쓰는 것은 다 됐는지 알아볼 수 있어야 한다 (임시 이름으로 쓰고 바꾸기, 맨 나중에 쓰는 `DICOMDIR`)
 
 ## 스크롤 미리읽기 (DicomPanel)
-- `_render()` 성공 후 `_request_prefetch()` → 이벤트 루프가 비면 `_schedule_prefetch()` (line 2016)
+- `_render()` 성공 후 `_request_prefetch()` → 이벤트 루프가 비면 `_schedule_prefetch()` (line 2072)
 - 진행 방향으로 4장, 반대로 2장 (로드 직후 첫 렌더는 ±1장만), DWI b-value 필터 순서 존중
 - `ThreadPoolExecutor`(2~4 스레드). openjpeg, pylibjpeg-libjpeg, RLE는 푸는 동안 GIL을 놓지 않는다 (놓는다고 적혀 있었지만 노트북에서 재 보니 아니었다). 낱장을 넘길 때는 괜찮지만 클립은 창이 멈추므로 `_read_ahead`가 나눈다 (아래 "재생")
 - 캐시: 패널당 40장 또는 192 MB, 현재 슬라이스에서 먼 것부터 제거 (`_cache_put`, `_trim_cache`). 재생 중에는 앞으로 8장(`_PREFETCH_PLAYING`)을 미리 읽고, 미리 읽어 둔 프레임도 이 한도에 넣어 센다
@@ -149,13 +149,15 @@ v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 �
   - 우리 파일이 아닌 것(형식이나 이름이 다른 것)과 이 컬렉션에 없는 스터디의 파일은 읽지도 지우지도 않는다. 사용자가 뺄 때 `trash_list`가 휴지통으로 보낸다. 폴더를 손으로 지웠거나 v4.8.1에서 뺀 스터디의 것은 남아 있다가 다시 넣으면 이어진다. 읽을 수 없는 것은 `.damaged-<시각>`으로 옮긴다
   - 다른 PC의 것이 들어오면 `marks_in`이 올라가고, `LibraryPage.reload`가 이를 보고 `marks_changed`를 보낸다 → 뷰어가 다시 읽는다 (`_reload_marks`)
 - 익명화 사본 (`_carry_marks`): `for_a_copy`가 고른 것만, 새 id로. 숫자와, 글자 주석의 `text`(검사한 것)뿐이다. 다른 종류의 `text`나 `value`의 모르는 키, 모르는 단위는 손으로 고친 파일이나 더 새로운 버전에서 온 것이고 누구인지 적혀 있을 수 있다. 종류나 값을 늘리면 `_VALUES`를 고치고, 글자가 들어가면 검사도 넣을 것. 사본에 들어간 영상의 것만 옮긴다. 하나마다 한 번만이다(`anon_mark`에 원본의 id) — 사본에서 지운 것이 되살아나면 안 된다. 글은 `_look_for_identity`로 검사하고 걸리면 두고 와서 `held_back`에 `annotation`으로 알린다
+  - **몇 장의 헤더만으로는 누구의 것인지 모른다**: 이름이 그 파일에만 비어 있거나, 로마자 표기, 예전 이름, 다른 번호가 한 장에만 있을 수 있고, 색인에는 이름이 한 가지 표기로만 있다. 이름을 찾는 곳은 모두 `Library._identities`의 답을 쓴다: 등록한 모든 폴더에서 그 검사의 파일을 **모두** 읽는다. 표본을 고르는 것으로 바꾸지 말 것: 마지막 장을 읽던 것(v4.10까지)과 표기마다 한 장을 읽던 것이 서로 다른 이름을 놓쳤다. 끊긴 폴더의 파일, 그 사이에 다른 검사의 것이 된 파일, 내용이 깨진 파일은 색인의 이름으로 하고, 그것도 없거나 넣는 폴더의 헤더를 하나도 읽지 못했으면 글을 모두 두고 온다. **폴더는 있는데 파일을 열지 못하면**(`_is_unopened`; `plan['unread']`) 두 번 더 읽어 보고, 그래도 안 되면 그 검사는 하나도 넣지 않는다(`R_UNREAD`): 잠깐 잠긴 파일은 복사할 때는 다시 읽히므로, 색인의 이름으로 하면 그 장에만 있는 표기가 빠진 채 모두 성공으로 끝난다. 이때 폴더를 저절로 다시 스캔하지 말 것: 잠깐 없던 파일이 목록에서 빠지면 거기에만 있던 이름을 모르게 된다. **그런 파일은 `meta`의 `unread:<Study UID>`에 적어 두고(`_note_unread`), 목록에서 빠졌다는 이유로 없던 것으로 치지 않는다**: 돌아와서 읽을 때까지(`_which`: 제자리의 같은 영상, 또는 다른 자리의 이름과 크기가 같은 파일) 글은 모두 두고 오고, 색인이 알던 이름은 헤더에서 계속 찾는다. 그 이름은 폴더를 목록에서 뺄 때 지우고 파일이 있었다는 것만 남긴다(`_keep_unread`). 넣는 폴더의 파일을 하나도 읽지 못했을 때도 같다: 다른 폴더의 파일을 읽을 수 있는 것은 근거가 되지 않는다. 마지막으로 워커가 쓰기 직전에 그 헤더의 것이 `plan['names']`에 모두 들어 있는지 본다(`_one_file`): 읽은 뒤에 바뀐 영상은 넣지 않고 글도 두고 온다. 누구인지 몰라서 두고 온 글은 적지 않으므로(`study_fields`, `anon_mark`) 다시 넣으면 다시 본다. 답은 둘이다: 사본의 헤더에서 찾을 것(`plan['names']`)은 환자의 것(`hva.patient_identifiers`)뿐이고(날짜나 의사까지 넣으면 다른 시리즈의 값으로 시리즈명이 지워진다), 글에서 찾을 것(`plan['typed']`)은 헤더의 모든 항목을 풀어야 해서 네 배가 걸리므로 글이 있을 때만 읽는다. 둘 다 그 검사의 첫 파일을 쓰기 전에 읽는다(번호를 주기 전이라 취소해도 남는 것이 없고, 나중에 취소해도 들어간 검사에는 글이 있다). 이미 모두 들어 있던 검사는 글을 옮길 때 읽고, 그때 취소하면 그 검사의 글은 적지 않고 다음으로 미룬다. `plan`의 `patients`에 넣지 말 것: `collection.json`에 적힌다
+  - **새 UID를 붙이면 어느 파일에 그린 것인지 다시는 알 수 없다.** 그래서 옮기기 전에 `_is_on`이 그 UID를 가진 등록된 파일을 모두(목록에 나오지 않는 행까지) 원본과 비교하고, 거기 있는 사본이 그 원본의 것인지도 본다(전에 다른 폴더에서 넣은 것일 수 있다). 바이트가 아니라 화소, rescale, 축척을 비교한다(`hva.same_pixels`): 같은 검사를 두 번 받으면 헤더가 조금씩 다르다. 초음파 사본에서는 검은 화소를 지운 것으로 본다. 답이 셋이다: 다르면(`False`) 옮기지 않고 `anon_mark`에도 적는다(다른 쪽을 목록에서 빼고 다시 넣어도 옮겨지면 안 된다). 볼 수 없으면(`None`) 다음에 넣을 때 다시 본다. 둘 다 `unsure`로 알린다. 영상의 주석을 새 UID로 옮기는 길을 새로 만들면 여기를 거칠 것
 - 확장 지점: 밖에서는 `Library.marks_of` / `put_marks`, 뷰어에서는 `win.marks.put`
 
 ### 뷰어
 - `_Marks`(창 하나에 하나, `win.marks`)가 열린 영상의 것을 모두 갖고, 패널은 그리기만 한다. 바꾸는 길은 `put` 하나이고 바로 색인에 쓴다. 쓰지 못하면 `_unsaved`에 남겨 다음에 다시 쓴다. 라이브러리가 없으면 프로그램이 켜져 있는 동안만 남는다
-- 다른 영상과 UID가 같은지는 `load`가 열 때마다 함께 연 것만 보고 정한다(`_shared`; 한 번 겹친 것은 창이 떠 있는 동안 겹친 것이다). 한 장만 열면 알 수 없고, 그때 그린 것은 UID에 붙어서 모두 열었을 때 나오지 않는다
+- 다른 영상과 UID가 같은지는 `load`가 열 때마다 함께 연 것만 보고 정한다(`_shared`; 한 번 겹친 것은 창이 떠 있는 동안 겹친 것이다: 그 뒤에 하나만 열어도 프로그램을 다시 켤 때까지 그대로이고, 문서에 그렇게 적혀 있다). 한 장만 열면 알 수 없고, 그때 그린 것은 UID에 붙어서 모두 열었을 때 나오지 않는다. 그런 것의 수를 `load`가 돌려주고 상태줄에 나온다(`marks_unclear`). 시리즈와 번호까지 같아도 환자(`whose`; UID를 바꾸지 않은 외부 익명화 사본)나 검사일이 다르면 다른 영상이다. Study UID가 없으면 환자에 관해 적힌 것(`_who`; 읽을 수 없는 헤더는 그 파일 하나로 친다)도 글자까지 같아야 한다: 두 폴더는 두 검사라 `whose`의 번호가 겹치고, `ds.who`는 다듬은 값이라 `0012`와 `12`가 같다. **같은 환자라는 것은 같은 영상이라는 근거가 아니다**: 환자의 번호로 비교했을 때 다른 날에 잰 값이 이쪽 영상에 나왔다
 - UID 없는 파일이 어느 스터디인지는 파일의 경로로 라이브러리에 묻는다 (`_study_of` → `Library.study_at`). 라이브러리에 없는 파일이면 `study`가 비어 있고, 등록한 뒤 다시 열 때 채운다 (`name_studies`)
-- ROI와 다각형은 다른 b-value와 동기화 그룹의 패널에도 넣는다(`_with_copies`). 여러 패널이 같은 영상을 보이고 있어도 영상 하나에 하나다
+- ROI와 다각형은 다른 b-value와 동기화 그룹의 패널에도 넣는다(`_with_copies`). 여러 패널이 같은 영상을 보이고 있어도 영상 하나에 하나다. **그룹에는 다른 환자의 패널도 있을 수 있다**(여러 환자를 한 폴더로 연 탭): b-value든 그룹이든 넣기 전에 `_Marks.one_study` 하나로 같은 검사인지 본다. `tell_apart`의 답(`whose`)이 같고 확실해야 하며, 검사일이 다르면 넣지 않는다. UID가 없는 파일은 라이브러리가 아는 검사나 같은 폴더로 본다. 넣지 않은 영상은 수를 상태줄에 알린다(`mark_left_out`). 한 패널에서 다른 패널의 영상으로 무엇을 저장하는 것을 만들면 여기를 거칠 것
 - 그리는 중인 것은 `DicomPanel._drawing`에 있고 단추를 놓을 때 `put`한다. 그림을 새로 그릴 때마다 다시 재지 않는다 (끄는 동안의 거리만 예외). 그리는 도중에 이 패널의 영상이 바뀌면(동기화 그룹의 다른 패널을 넘길 때, 재생) `_render`가 `_drawing`을 버린다: 다른 영상에 저장되면 안 된다
 - 한 영상의 주석은 언제나 id 순서(만든 순서)로 다룬다 (`_Marks.on`). 되살린 것이 맨 뒤로 가면 `Delete`가 엉뚱한 것을 지운다
 - 되돌리기(`undo`)는 지금 탭의 영상에 한 일만이고, 어느 시리즈의 몇 번째 영상인지 알린다. 다각형을 그리는 중이면 마지막 점을 물린다
@@ -165,26 +167,37 @@ v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 �
 - 진단을 가린 컬렉션에서 연 탭은 주석을 감춘 채로 연다. `T`로 나온다
 - ★ KEY는 복사·저장한 그림에 들어가지 않는다 (`capture`)
 
-### 측정값 표
-- 뷰어의 `Save Measurements...`는 열린 영상의 헤더로, 라이브러리의 `측정값 저장…`은 색인으로 만든다. 둘 다 `LibraryPage._measured_dialog` → `_table_of`. 익명화 컬렉션이면 ID와 대상자 번호 열이 없다. 이름이 든 표를 익명화 컬렉션 폴더 안에 저장하지 못하는 것은 검사 목록과 같다 (`_ask_table`)
+### 도구와 화살표 (v4.11)
+- 왼쪽 단추가 하는 일은 셋 가운데 하나다: 도구(`_annotation_tool`), Pan(`_pan_mode`), 둘 다 아닌 것(`Pointer`). **단추의 켜짐과 커서는 `_show_mode` 하나가 정한다.** 두 값을 바꾸는 곳을 만들면 이것을 부를 것. 새로 만든 패널은 커서가 보통 화살표이므로 `set_layout`의 끝에서도 부른다
+- 도구는 모든 탭의 것이다: 도구를 바꾸거나 놓으면 그리던 것을 **모든 탭에서** 버린다. 다른 탭에 남겨 두면 `Pointer`인데 `Enter`로 저장된다. 누르고 있던 끌기도 거기서 끝난다(`stop_drawing`이 `_last_pos`를 비운다): Pan으로 옮기다가 `Esc`를 누르면 남은 움직임이 영상을 넘기면 안 된다
+- 감춘 채로 그려지지 않게 하는 것은 그리기 시작할 때다(`_begin_drawing` → `ViewerGrid.show_drawn`). 도구를 고를 때만 보면, 그 뒤에 감췄거나(`T`) 감춰 둔 다른 탭에서 그린 것이 보이지 않은 채 저장된다
+- `Esc`는 창의 단축키(`_pointer_action`)다. 패널이 받는 키로만 두면 사이드바를 클릭한 뒤에는 듣지 않는다. 라이브러리 화면에서는 꺼져 있어 검색란이 받는다. 단축키가 먼저이므로 뷰어 화면에 `Esc`를 직접 받는 위젯을 새로 두면 `_use_pointer`에서 함께 다룰 것(`_AreaSelector`가 그렇다). 팝업과 대화상자는 스스로 받는다
 
-## 사용자 데이터 경로 (`_app_data_dir`, line 172)
+### 시리즈를 끌어다 놓기 (v4.11)
+- `_SeriesList`가 표시(`_sign`: 프로세스와, 목록을 채울 때마다 바뀌는 번호)와 줄 번호를 넘기고, 패널이 `row_in`으로 확인한다: 다른 탭이나 다른 창의 목록에서 온 번호, 끄는 동안 다시 채워진 목록의 번호는 다른 시리즈이고 다른 환자일 수 있다. 패널이 보이지 않거나 불러오는 중이면 받지 않는다(`_series_in`). 받는 패널은 마우스 아래의 위젯이 아니라 그 자리에 **영상이 보이는** 패널이다(`_seen_at`; 패널은 겹칠 수 있다). 놓으면 그 패널을 활성으로 만들고 더블클릭과 같은 길을 간다
+- **패널의 자리로 시리즈를 짐작하지 말 것**: 사용자가 어느 패널에든 무엇이든 넣는다. 라이브러리에서 시리즈를 골라 연 것은 `_focus_series`가 그것이 보이는 패널을 찾아 활성으로 만들고, 없으면 활성 패널에 넣는다
+- `load_series`는 확대와 십자선을 지우고 Pan으로 옮긴 자리는 둔다(패널을 맞대어 놓은 배치를 지킨다)
+
+### 측정값 표
+- 뷰어의 `Save Measurements...`는 열린 영상의 헤더로, 라이브러리의 `측정값 저장…`은 색인으로 만든다. 둘 다 `LibraryPage._measured_dialog` → `_table_of`. **이름과 ID는 목록의 행이 아니라 잰 파일의 것**(`where['patient']`; 색인에서는 `file.patient`)이다. 누구의 것인지는 `Library.measurements`가 끝까지 정하고, 화면은 이름이나 ID가 `None`이면 비우고 몇 개인지 알린다(`lib_ms_unknown`). 뷰어의 표도 같다: 한 주석을 함께 갖는 파일이 여럿이면(`measured_dialog`에 헤더의 목록이 온다) 모두 똑같이 말하는 것만 쓴다(`all_say`). **모를 때 목록의 이름으로 채우지 말 것**: 목록에는 마지막에 읽은 파일의 이름이 있고, ⚠(`_people`)는 확실할 때만 나온다. UID로 붙은 주석은 그 UID를 가진 파일 가운데 어느 것에 그렸는지 모르므로, **이름과 ID를 따로 보아 모든 파일이 똑같이 말하는 것만** 쓴다: 같은 환자라고 판단해 한쪽의 것으로 채우면 외부 사본에서 지운 이름이 돌아온다. `x-` 주석은 내용이 같은 파일의 것이다. 파일이 색인에 없거나, 디스크의 것이 색인의 것과 다르면(크기와 시각이 다르면 헤더를 보고, 검사, 시리즈, 영상, 환자가 하나라도 다르면) `None`이다. 디스크에 없으면 색인의 것을 쓰고, 끊긴 폴더(`root_online`)의 파일은 묻지도 않는다: 끊긴 네트워크 드라이브는 파일마다 기다리게 하고, 이것은 창의 스레드에서 돈다. 버전 2에서 온 행(`patient`가 NULL)은 헤더를 읽고, 그때도 색인의 그 영상인지 본다. 익명화 컬렉션이면 ID와 대상자 번호 열이 없고, **그 컬렉션에 든 사본에서 잰 줄만** 넣는다. 뷰어와 라이브러리 모두 `LibraryPage._measured_in` → `Library.measured_in` 하나를 거치고, 줄에 적는 것(번호, 날짜, 검사명, 시리즈)은 모두 그 자리에서 읽은 그 파일의 헤더에서 온다. 색인의 `study`와 `series` 행은 폴더가 함께 쓰므로 밖의 파일이 적은 것일 수 있고, 뷰어에 열린 것은 사본의 자리에 있던 다른 파일일 수 있다. 그래서 파일이 색인의 행과 똑같고(크기, 시각, `_index_rows`가 지금 만드는 것), 뷰어에서는 열린 헤더도 지금 파일과 같은 말을 할 때만 넣는다: 하나라도 느슨하게 하면 앞 파일에서 잰 값에 새 파일의 번호가 붙는다. UID가 같은 파일이 다른 곳에도 있으면 끝까지 같을 때만(`filecmp`) 넣고, 볼 수 없으면 뺀다. `content_id`는 2 MB(`SEEN_WHOLE`)보다 큰 파일의 가운데를 보지 않으므로 같은 파일이라는 근거가 아니다. 뷰어의 탭이 익명화 컬렉션에서 열렸는지는 탭의 `@<root_id>`로 정한다(`_copies`): 목록에서 검사가 잠깐 숨었거나 컬렉션을 뺐다고 보통 표로 바꾸면 이 확인을 모두 건너뛴다. 뺀 수는 `lib_ms_elsewhere`로 알린다. 익명화 컬렉션에서 나가는 표를 새로 만들면 여기처럼 파일에서 읽을 것. 이름이 든 표를 익명화 컬렉션 폴더 안에 저장하지 못하는 것은 검사 목록과 같다 (`_ask_table`)
+
+## 사용자 데이터 경로 (`_app_data_dir`, line 173)
 - `%APPDATA%\HwangViewer\settings.json` — 언어 설정 (옛 위치 `dicom_viewer.py` 옆 `settings.json`은 읽기만 함)
   - one-file EXE에서 `__file__` 옆은 종료 시 삭제되는 임시 폴더라 설정이 저장되지 않았음
 - `viewer.log` — `[TIMER]` 로그 (`_log()`, 1 MB 넘으면 `viewer.log.1`로 교체). 창 모드 EXE는 콘솔이 없으므로 여기서 확인
-- `crash_log.txt` — 처리 안 된 예외 + faulthandler (`_install_crash_logging`, line 273)
+- `crash_log.txt` — 처리 안 된 예외 + faulthandler (`_install_crash_logging`, line 274)
   - Windows에서 화면을 읽는 프로그램(보안, 원격, 화면 낭독)이 붙으면 faulthandler가 오류가 아닌 `0x8001010d`를 스레드마다의 스택과 함께 적는다. 다음에 켤 때 `_tidy_crash_log`가 한 줄로 줄인다. 다른 오류는 하나도 건드리지 않는다: faulthandler가 쓰는 모양의 줄만 지우고, 모르는 줄이 나오면 거기서 멈춘다. 다른 창이 파일을 열고 있거나 그 사이에 파일이 늘었으면 그대로 둔다
   - 커스텀 `sys.excepthook` 때문에 슬롯 안 예외로 PyQt6가 앱을 abort하지 않음 → 상태바에 안내
-- `%LOCALAPPDATA%\HwangViewer\library.db` (+ `-wal`, `-shm`) — 스터디 색인 (`_local_data_dir`, line 183). **환자 이름·ID가 들어 있음**
+- `%LOCALAPPDATA%\HwangViewer\library.db` (+ `-wal`, `-shm`) — 스터디 색인 (`_local_data_dir`, line 184). **환자 이름·ID가 들어 있음**
   - `%APPDATA%`가 아닌 이유: 도메인 PC에서는 네트워크 공유로 리디렉션되는 경우가 많고, 네트워크 위의 SQLite는 손상 위험이 있음
-- `%LOCALAPPDATA%\HwangViewer\thumbs\` — 라이브러리 시리즈 썸네일 PNG 캐시 (6000개 넘으면 오래된 것부터 정리). 이름은 스터디와 시리즈 UID의 해시. v4.9.0까지는 시리즈 UID만으로 지어 다른 환자의 것일 수 있으므로 보여 주지 않고, 새로 만들 때 지운다
+- `%LOCALAPPDATA%\HwangViewer\thumbs\` — 라이브러리 시리즈 썸네일 PNG 캐시 (6000개 넘으면 오래된 것부터 정리). 이름은 스터디와 시리즈 UID, 그림을 만든 파일의 경로의 해시. v4.10까지는 경로 없이, v4.9.0까지는 시리즈 UID만으로 지어 다른 환자의 것일 수 있으므로 보여 주지 않고, 새로 만들 때 지운다
 - `<프로그램 폴더>\HwangViewer-library.db` — 있으면 `library.db` 대신 이 파일을 색인으로 쓴다 (`_open_library`, `_program_dir`; 열지 못하면 사용자별 색인으로). 썸네일 캐시는 항상 `%LOCALAPPDATA%`. `.gitignore`에 있음 (환자 이름·ID)
 
 ## 아키텍처 핵심 사항
 - PyQt6 기반 — QPixmap/QImage는 반드시 main thread에서 생성
 - 썸네일 병렬화 시: numpy array까지만 thread에서 처리, QPixmap 변환은 main thread
 - `multiprocessing.freeze_support()` — 파일 상단(PyQt6 import 전)에서 호출: EXE 워커가 Qt DLL을 로드하지 않음. `main()` 아래에도 남아 있음
-- 워커에서 도는 함수(`_read_dicom_header(s)`, `_read_pixel_array`, `_thumbnail`, `read_index_record(s)`, `read_with_stat`, `anonymize_files`, `erased_picture`, `frames_of_file`, `hve.copy_files`, `hv_nifti.convert_series`)는 top-level·Qt 없이 유지 (pickle + 워커에 Qt 없음). `hv_dicom.py`/`hv_library.py`/`hv_anonymize.py`/`hv_export.py`/`hv_nifti.py`에 두고 이 모듈들은 Qt를 import하지 않는다
+- 워커에서 도는 함수(`_read_dicom_header(s)`, `_read_pixel_array`, `_thumbnail`, `read_index_record(s)`, `read_with_stat`, `read_identifiers`, `anonymize_files`, `erased_picture`, `frames_of_file`, `hve.copy_files`, `hv_nifti.convert_series`)는 top-level·Qt 없이 유지 (pickle + 워커에 Qt 없음). `hv_dicom.py`/`hv_library.py`/`hv_anonymize.py`/`hv_export.py`/`hv_nifti.py`에 두고 이 모듈들은 Qt를 import하지 않는다
 - 명령줄 인자로 경로를 받으면 시작 시 로드 (탐색기에서 exe에 폴더 드롭, 보내기 메뉴)
 - 헤더 캐시 `_header_cache`: 같은 폴더(또는 같은 스터디) 재로드 시 1단계 스킵
 - 버전 문자열은 `APP_VERSION` 하나 (창 제목, 로딩 창, About, spec의 파일 버전 정보)
@@ -195,43 +208,43 @@ v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 �
 
 | 클래스 | Line | 역할 |
 |--------|------|------|
-| `LocaleManager` | 841 | i18n 싱글톤 (한국어, 영어, 스페인어, 일본어, 중국어) |
-| `GroupSyncManager` | 1057 | 멀티패널 슬라이스 동기화 관리 (탭마다 하나) |
-| `AutoSizeLabel` | 1238 | 동적 폰트 크기 자동 조정 라벨 |
-| `_ClipPlayer` | 1285 | 클립 재생 (패널마다 하나) |
-| `_ClipBar` | 1373 | 클립 아래의 재생 단추와 위치 막대 |
-| `_Marks` | 1498 | 열린 영상의 주석과 대표 표시, 저장, 되돌리기 (창에 하나) |
-| `DicomPanel` | 1697 | 단일 슬라이스 뷰어 (W/L, 줌, 팬, 어노테이션) |
-| `BValueOverlay` | 3637 | DWI b-value 필터 오버레이 |
-| `SyncBadge` | 3731 | 패널별 그룹 동기화 뱃지 (클릭으로 토글) |
-| `ViewerGrid` | 3781 | 멀티패널 레이아웃 그리드 (탭마다 하나) |
-| `_AreaSelector` | 4349 | ROI 영역 선택 위젯 (Ctrl+Alt+C) |
-| `_LayoutPicker` | 4463 | 레이아웃 선택 다이얼로그 |
-| `SeriesSidebar` | 4563 | 왼쪽 사이드바 (시리즈 목록 + 썸네일, 탭마다 하나) |
-| `LoadingWindow` | 4762 | 4단계 진행 상황 표시 스플래시 화면 |
-| `_StudyTabBar` | 4875 | 페이지 위 탭 줄 (라이브러리 + 열린 스터디), 가운데 클릭으로 닫기 |
-| `_KeyMenu` | 4938 | 항목마다 글자 키 하나로도 고를 수 있는 팝업 메뉴 (`C` 닫기 선택) |
-| `_ViewerSession` | 4965 | 뷰어 탭 하나: 자기 `SeriesSidebar` + `ViewerGrid` + `GroupSyncManager` + 시리즈 목록 |
-| `DicomViewer` | 5033 | 메인 윈도우 (QMainWindow). 중앙은 탭 줄 + `QStackedWidget`(라이브러리 / 탭별 뷰어 페이지) |
+| `LocaleManager` | 862 | i18n 싱글톤 (한국어, 영어, 스페인어, 일본어, 중국어) |
+| `GroupSyncManager` | 1078 | 멀티패널 슬라이스 동기화 관리 (탭마다 하나) |
+| `AutoSizeLabel` | 1259 | 동적 폰트 크기 자동 조정 라벨 |
+| `_ClipPlayer` | 1306 | 클립 재생 (패널마다 하나) |
+| `_ClipBar` | 1394 | 클립 아래의 재생 단추와 위치 막대 |
+| `_Marks` | 1528 | 열린 영상의 주석과 대표 표시, 저장, 되돌리기 (창에 하나) |
+| `DicomPanel` | 1751 | 단일 슬라이스 뷰어 (W/L, 줌, 팬, 어노테이션) |
+| `BValueOverlay` | 3747 | DWI b-value 필터 오버레이 |
+| `SyncBadge` | 3841 | 패널별 그룹 동기화 뱃지 (클릭으로 토글) |
+| `ViewerGrid` | 3891 | 멀티패널 레이아웃 그리드 (탭마다 하나) |
+| `_AreaSelector` | 4476 | ROI 영역 선택 위젯 (Ctrl+Alt+C) |
+| `_LayoutPicker` | 4593 | 레이아웃 선택 다이얼로그 |
+| `SeriesSidebar` | 4751 | 왼쪽 사이드바 (시리즈 목록 + 썸네일, 탭마다 하나) |
+| `LoadingWindow` | 4955 | 4단계 진행 상황 표시 스플래시 화면 |
+| `_StudyTabBar` | 5068 | 페이지 위 탭 줄 (라이브러리 + 열린 스터디), 가운데 클릭으로 닫기 |
+| `_KeyMenu` | 5136 | 항목마다 글자 키 하나로도 고를 수 있는 팝업 메뉴 (`C` 닫기 선택) |
+| `_ViewerSession` | 5163 | 뷰어 탭 하나: 자기 `SeriesSidebar` + `ViewerGrid` + `GroupSyncManager` + 시리즈 목록 |
+| `DicomViewer` | 5233 | 메인 윈도우 (QMainWindow). 중앙은 탭 줄 + `QStackedWidget`(라이브러리 / 탭별 뷰어 페이지) |
 
 `hv_library.py` / `hv_library_ui.py`
 
 | 클래스 | 위치 | 역할 |
 |--------|------|------|
-| `Library` | hv_library.py:1148 | SQLite 색인: 폴더 등록, 스캔, 스터디·시리즈 조회, 상태/메모/태그 |
-| `_SyntheticIds` | hv_library.py:617 | UID 없는 파일의 스터디·시리즈 ID (폴더 내용 기반) |
-| `LibraryScanner` | hv_library_ui.py:2170 | 백그라운드 스캔 스레드 (등록 폴더를 차례로 색인, Qt 시그널로 진행 보고) |
-| `CollectionCopier` | hv_library_ui.py:2264 | 컬렉션으로 복사하고 검사를 내보내는 백그라운드 스레드 (작업을 차례로, 진행·중지) |
-| `_FormDialog` | hv_library_ui.py:3160 | 폴더를 만드는 창의 공통 부분 (저장 위치, 고르는 단추, 글에 맞춘 높이. 아래로 자라다 화면을 벗어나면 위로 옮긴다) |
-| `_ExportDialog` | hv_library_ui.py:3361 | 검사 내보내기 (형식, 시리즈 이름, 저장 위치·폴더 이름, 안 되는 이유) |
-| `_SourceTree` | hv_library_ui.py:2799 | 왼쪽 트리: 스터디를 컬렉션 위에 드롭 |
-| `_NewCollectionDialog` | hv_library_ui.py:3257 | 새 컬렉션 (이름, 저장 위치, 익명화 여부·번호 앞글자·날짜 처리, 클라우드 동기화 경고) |
-| `_FieldsForm` | hv_library_ui.py:2919 | 연구·교육 컬렉션의 입력 칸 (오른쪽, 상세 아래) |
-| `_ReadingDialog` | hv_library_ui.py:3519 | 파일을 다시 읽는 동안의 진행과 취소 (`_certain`) |
-| `_LeftOutDialog` | hv_library_ui.py:3470 | 익명화 사본이나 내보내기에서 빠진 영상, 옮기지 않은 입력 칸의 목록 |
-| `_StudyModel` / `_StudyProxy` | hv_library_ui.py:2611 / 2749 | 스터디 표 모델, 검색·기간·모달리티·보기 필터와 정렬 |
+| `Library` | hv_library.py:1302 | SQLite 색인: 폴더 등록, 스캔, 스터디·시리즈 조회, 상태/메모/태그 |
+| `_SyntheticIds` | hv_library.py:648 | UID 없는 파일의 스터디·시리즈 ID (폴더 내용 기반) |
+| `LibraryScanner` | hv_library_ui.py:2221 | 백그라운드 스캔 스레드 (등록 폴더를 차례로 색인, Qt 시그널로 진행 보고) |
+| `CollectionCopier` | hv_library_ui.py:2315 | 컬렉션으로 복사하고 검사를 내보내는 백그라운드 스레드 (작업을 차례로, 진행·중지) |
+| `_FormDialog` | hv_library_ui.py:3211 | 폴더를 만드는 창의 공통 부분 (저장 위치, 고르는 단추, 글에 맞춘 높이. 아래로 자라다 화면을 벗어나면 위로 옮긴다) |
+| `_ExportDialog` | hv_library_ui.py:3412 | 검사 내보내기 (형식, 시리즈 이름, 저장 위치·폴더 이름, 안 되는 이유) |
+| `_SourceTree` | hv_library_ui.py:2850 | 왼쪽 트리: 스터디를 컬렉션 위에 드롭 |
+| `_NewCollectionDialog` | hv_library_ui.py:3308 | 새 컬렉션 (이름, 저장 위치, 익명화 여부·번호 앞글자·날짜 처리, 클라우드 동기화 경고) |
+| `_FieldsForm` | hv_library_ui.py:2970 | 연구·교육 컬렉션의 입력 칸 (오른쪽, 상세 아래) |
+| `_ReadingDialog` | hv_library_ui.py:3570 | 파일을 다시 읽는 동안의 진행과 취소 (`_certain`) |
+| `_LeftOutDialog` | hv_library_ui.py:3521 | 익명화 사본이나 내보내기에서 빠진 영상, 옮기지 않은 입력 칸의 목록 |
+| `_StudyModel` / `_StudyProxy` | hv_library_ui.py:2662 / 2800 | 스터디 표 모델, 검색·기간·모달리티·보기 필터와 정렬 |
 | `ReviewDialog` / `Item` / `_Canvas` | hv_review_ui.py:196 / 55 / 93 | 초음파 확인 창 / 확인하는 영상 하나 / 끌어서 지우는 그림 |
-| `LibraryPage` | hv_library_ui.py:3557 | 라이브러리 화면 (소스 트리, 검색, 스터디 표, 시리즈 썸네일, 상세) |
+| `LibraryPage` | hv_library_ui.py:3608 | 라이브러리 화면 (소스 트리, 검색, 스터디 표, 시리즈 썸네일, 상세) |
 
 ## 주요 함수 위치
 
@@ -245,66 +258,67 @@ v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 �
 | `scale_between()` | hv_dicom.py:549 | 두 점 사이에서 통하는 mm/화소, 모르면 (None, None) |
 | `_collect_dicom_candidates()` | hv_dicom.py:641 | 후보 파일 수집 |
 | `_tag()` / `_fmt_date()` | hv_dicom.py:710 / 734 | 태그 값 → 표시용 문자열 (한글 인코딩 처리) |
-| `_get_pool()` / `_ensure_pool_warm()` / `_trim_idle_pool()` | 87~ | 워커 풀 생성 / 미리 띄우기 / 유휴 종료 |
-| `_discard_pool_if()` | 139 | 라이브러리 스캐너가 쓰던 풀이 깨졌을 때만 버림 |
-| `_app_data_dir()` / `_local_data_dir()` | 172 / 183 | 설정·로그 폴더 / 색인·썸네일 폴더 |
-| `_log()` / `_install_crash_logging()` | 227 / 273 | 로그, 크래시 로그 |
-| `DicomPanel._begin_drawing()` / `_annotation_move()` / `_annotation_release()` | 2692 / 2738 / 2772 | 주석을 그리고 옮기기: 누르기 / 끌기 / 놓기 |
-| `DicomPanel._new_mark()` / `_measured()` / `_with_copies()` | 2448 / 2442 / 2457 | 주석 만들기 / 값 재기 / 다른 b-value와 동기화 그룹에 같은 ROI |
-| `DicomPanel.load_series()` | 1786 | 패널에 시리즈 로드, 픽셀 캐시·W/L 초기화 |
-| `DicomPanel._get_pixel()` | 1907 | 캐시 → prefetch 결과 → 디스크 순으로 픽셀 확보 |
-| `DicomPanel._schedule_prefetch()` | 2016 | 주변 슬라이스 미리읽기 |
-| `DicomPanel._read_ahead()` | 1998 | 미리읽기 하나를 스레드나 워커에 맡기기 |
-| `DicomPanel._render()` | 2078 | 현재 슬라이스 QPixmap 렌더 |
-| `ViewerGrid.load_multi_series()` | 4082 | 여러 패널에 시리즈 분배 |
-| `DicomViewer._scan_headers()` | 5598 | 1단계 헤더 스캔 |
-| `DicomViewer._make_thumbnails()` | 5634 | 3단계 144×144 썸네일 (병렬) |
-| `DicomViewer._load_path()` / `_load_candidates()` / `_load_into_tab()` | 6132 / 6152 / 6172 | 경로 열기(0단계) / 재진입 방지 / 1~4단계 + 탭 선택 |
-| `DicomViewer.toggle_library()` / `_show_library()` | 6313 / 6317 | 라이브러리 ↔ 현재 뷰어 탭 전환 (`W`) |
-| `DicomViewer._new_session()` / `_tab_for_load()` / `_activate_session()` / `_close_session()` | 6346 / 6441 / 6475 / 6554 | 탭 만들기 / 로드가 들어갈 탭 고르기 / 현재 탭 바꾸기 / 탭 닫기 |
-| `DicomViewer._ask_close_tabs()` | 6531 | `C`: 이 환자만 / 모든 환자 닫기 선택 팝업 |
-| `DicomViewer._name_session()` / `_make_room_for_tab()` | 6407 / 6456 | 탭 제목·툴팁 / 탭 수 상한에서 오래된 탭 닫기 제안 |
-| `DicomViewer._open_from_library()` / `start_library()` | 6640 / 6667 | 라이브러리에서 스터디 열기 / 시작 시 화면 선택 + 백그라운드 재스캔 |
-| `DicomViewer._toggle_key_image()` / `_show_key_images()` / `_save_measurements()` | 6965 / 6973 / 7000 | `K` / `Shift+K` / 이 탭의 측정값 표 |
-| `DicomViewer._open_dropped()` | 7204 | 드롭: 폴더 여러 개면 탭 하나씩, 아니면 첫 항목 |
-| `read_index_record()` | hv_library.py:318 | 워커용 색인 레코드 읽기 (필요한 태그만) |
-| `_common_dir()` | hv_library.py:909 | 정렬상 첫·끝 경로로 스터디의 공통 폴더 계산 |
-| `Library.add_root()` / `scan_root()` | hv_library.py:1336 / 1442 | 폴더 등록 (겹침 처리) / 증분 스캔 |
-| `Library.studies()` / `study_files()` | hv_library.py:1749 / 1845 | 목록용 스터디 행 / 열 파일 목록 (같은 영상의 사본 제거) |
-| `Library.unread()` / `read_again()` / `LibraryPage._certain()` | hv_library.py:1284 / 1312 / hv_library_ui.py:4907 | 누구의 것인지 다시 읽어야 하는 파일 / 지금 읽기 / 쓰기 전의 확인 |
-| `Library.create_collection()` / `adopt_collection()` | hv_library.py:2218 / 2267 | 새 컬렉션 / 디스크에 있는 컬렉션 등록 |
-| `Library.copy_plan()` / `register_copy()` | hv_library.py:2607 / 3153 | 복사할 파일과 자리 정하기 / 복사 전에 `collection.json`에 등록 |
-| `Library.make_sub()` / `rename_sub()` / `drop_sub()` / `move_copies()` / `make_folder()` | hv_library.py:2327 / 2365 / 2381 / 2552 / 2314 | 하위 컬렉션 만들기 / 이름 / 지우기 / 스터디 옮기기 / 등록 폴더에 빈 폴더 |
-| `LibraryPage.make_folder()` / `move_studies()` / `delete_sub()` | hv_library_ui.py:6151 / 6117 / 6216 | 하위 폴더·컬렉션 만들기 / 옮기기 / 지우기 |
-| `Library.sync_collection()` | hv_library.py:3207 | `collection.json` ↔ 색인 맞추기 (3-way) |
-| `Library.set_fields()` / `set_purpose()` / `unwritten_fields()` | hv_library.py:1912 / 1940 / 1931 | 입력 칸 저장 / 용도 바꾸기 / `collection.json`에 아직 못 쓴 검사 수 |
-| `Library.put_marks()` / `marks_on()` / `marks_of()` / `measurements()` | hv_library.py:1968 / 1995 / 2005 / 2028 | 주석 저장 / 영상들의 것 / 스터디의 것 / 측정한 것과 그 자리 |
-| `Library._sync_marks()` / `_carry_marks()` | hv_library.py:2058 / 3084 | 컬렉션의 주석 파일과 맞추기 / 익명화 사본으로 옮기기 |
-| `inside()` / `region()` / `length()` / `lines()` / `cells()` | hv_marks.py:276 / 298 / 257 / 313 / 337 | ROI에 드는 화소 / 면적과 통계 / 거리 / 화면의 글 / 표의 칸 |
-| `Library.trash_list()` / `forget_copy()` | hv_library.py:3352 / 3422 | 빼기: 휴지통으로 보낼 것 / 색인·`collection.json`에서 지우기 |
-| `Library.create_anonymous()` / `start_anonymous()` / `undo_anonymous()` | hv_library.py:2245 / 2925 / 3029 | 익명화 컬렉션 만들기 / 스터디에 번호·날짜 이동·폴더 배정 / 끝까지 봤는데 넣을 것이 없을 때 되돌리기 |
-| `Library.copy_into()` / `linking_table()` | hv_library.py:2711 / 3137 | 복사 실행 (컬렉션 종류에 맞게) / 연결표 행 |
-| `Library.export_plan()` / `export_studies()` | hv_library.py:2780 / 2811 | 내보낼 파일 목록 / 내보내기 실행 (중지 파일, 워커 풀 유지) |
-| `Library.filters()` / `save_filter()` / `_filters_moved()` | hv_library.py:2152 / 2174 / 2203 | 저장된 필터 읽기 / 저장 / 폴더가 옮겨졌을 때 경로 고치기 |
+| `_get_pool()` / `_ensure_pool_warm()` / `_trim_idle_pool()` | 88~ | 워커 풀 생성 / 미리 띄우기 / 유휴 종료 |
+| `_discard_pool_if()` | 140 | 라이브러리 스캐너가 쓰던 풀이 깨졌을 때만 버림 |
+| `_app_data_dir()` / `_local_data_dir()` | 173 / 184 | 설정·로그 폴더 / 색인·썸네일 폴더 |
+| `_log()` / `_install_crash_logging()` | 228 / 274 | 로그, 크래시 로그 |
+| `DicomPanel._begin_drawing()` / `_annotation_move()` / `_annotation_release()` | 2763 / 2811 / 2845 | 주석을 그리고 옮기기: 누르기 / 끌기 / 놓기 |
+| `DicomPanel._new_mark()` / `_measured()` / `_with_copies()` | 2509 / 2503 / 2518 | 주석 만들기 / 값 재기 / 다른 b-value와 동기화 그룹에 같은 ROI |
+| `DicomPanel.load_series()` | 1841 | 패널에 시리즈 로드, 픽셀 캐시·W/L 초기화 |
+| `DicomPanel._get_pixel()` | 1963 | 캐시 → prefetch 결과 → 디스크 순으로 픽셀 확보 |
+| `DicomPanel._schedule_prefetch()` | 2072 | 주변 슬라이스 미리읽기 |
+| `DicomPanel._read_ahead()` | 2054 | 미리읽기 하나를 스레드나 워커에 맡기기 |
+| `DicomPanel._render()` | 2134 | 현재 슬라이스 QPixmap 렌더 |
+| `ViewerGrid.load_multi_series()` | 4209 | 여러 패널에 시리즈 분배 |
+| `DicomViewer._scan_headers()` | 5811 | 1단계 헤더 스캔 |
+| `DicomViewer._make_thumbnails()` | 5847 | 3단계 144×144 썸네일 (병렬) |
+| `DicomViewer._load_path()` / `_load_candidates()` / `_load_into_tab()` | 6346 / 6366 / 6386 | 경로 열기(0단계) / 재진입 방지 / 1~4단계 + 탭 선택 |
+| `DicomViewer.toggle_library()` / `_show_library()` | 6531 / 6535 | 라이브러리 ↔ 현재 뷰어 탭 전환 (`W`) |
+| `DicomViewer._new_session()` / `_tab_for_load()` / `_activate_session()` / `_close_session()` | 6565 / 6660 / 6694 / 6778 | 탭 만들기 / 로드가 들어갈 탭 고르기 / 현재 탭 바꾸기 / 탭 닫기 |
+| `DicomViewer._ask_close_tabs()` | 6755 | `C`: 이 환자만 / 모든 환자 닫기 선택 팝업 |
+| `DicomViewer._name_session()` / `_make_room_for_tab()` | 6626 / 6675 | 탭 제목·툴팁 / 탭 수 상한에서 오래된 탭 닫기 제안 |
+| `DicomViewer._open_from_library()` / `start_library()` | 6864 / 6899 | 라이브러리에서 스터디 열기 / 시작 시 화면 선택 + 백그라운드 재스캔 |
+| `DicomViewer._toggle_key_image()` / `_show_key_images()` / `_save_measurements()` | 7205 / 7213 / 7240 | `K` / `Shift+K` / 이 탭의 측정값 표 |
+| `DicomViewer._open_dropped()` | 7438 | 드롭: 폴더 여러 개면 탭 하나씩, 아니면 첫 항목 |
+| `read_index_record()` | hv_library.py:342 | 워커용 색인 레코드 읽기 (필요한 태그만) |
+| `tell_apart()` / `_sort_out()` / `says_most()` | hv_library.py:1204 / 1177 / 1255 | 함께 연 파일이 누구의 것인지 / 같은 사람끼리 묶고 두 사람 중 누구인지 모르는 것 가려내기 / 누구인지 가장 잘 적힌 헤더 |
+| `_common_dir()` | hv_library.py:940 | 정렬상 첫·끝 경로로 스터디의 공통 폴더 계산 |
+| `Library.add_root()` / `scan_root()` | hv_library.py:1490 / 1598 | 폴더 등록 (겹침 처리) / 증분 스캔 |
+| `Library.studies()` / `study_files()` | hv_library.py:1902 / 1999 | 목록용 스터디 행 / 열 파일 목록 (같은 영상의 사본 제거) |
+| `Library.unread()` / `read_again()` / `LibraryPage._certain()` | hv_library.py:1786 / 1814 / hv_library_ui.py:5271 | 누구의 것인지 다시 읽어야 하는 파일 / 지금 읽기 / 쓰기 전의 확인 |
+| `Library.create_collection()` / `adopt_collection()` | hv_library.py:2463 / 2512 | 새 컬렉션 / 디스크에 있는 컬렉션 등록 |
+| `Library.copy_plan()` / `register_copy()` | hv_library.py:2852 / 3603 | 복사할 파일과 자리 정하기 / 복사 전에 `collection.json`에 등록 |
+| `Library.make_sub()` / `rename_sub()` / `drop_sub()` / `move_copies()` / `make_folder()` | hv_library.py:2572 / 2610 / 2626 / 2797 / 2559 | 하위 컬렉션 만들기 / 이름 / 지우기 / 스터디 옮기기 / 등록 폴더에 빈 폴더 |
+| `LibraryPage.make_folder()` / `move_studies()` / `delete_sub()` | hv_library_ui.py:6235 / 6201 / 6300 | 하위 폴더·컬렉션 만들기 / 옮기기 / 지우기 |
+| `Library.sync_collection()` | hv_library.py:3657 | `collection.json` ↔ 색인 맞추기 (3-way) |
+| `Library.set_fields()` / `set_purpose()` / `unwritten_fields()` | hv_library.py:2066 / 2094 / 2085 | 입력 칸 저장 / 용도 바꾸기 / `collection.json`에 아직 못 쓴 검사 수 |
+| `Library.put_marks()` / `marks_on()` / `marks_of()` / `measurements()` / `measured_in()` | hv_library.py:2122 / 2149 / 2159 / 2185 / 2247 | 주석 저장 / 영상들의 것 / 스터디의 것 / 측정한 것과 그 자리 / 익명화 컬렉션의 사본에서 잰 것만 |
+| `Library._sync_marks()` / `_carry_marks()` / `_is_on()` / `_identities()` | hv_library.py:2303 / 3452 / 3510 / 3371 | 컬렉션의 주석 파일과 맞추기 / 익명화 사본으로 옮기기 / 사본의 영상에 그린 것이 확실한지 / 그 검사에 적힌 이름과 번호 |
+| `inside()` / `region()` / `length()` / `lines()` / `cells()` | hv_marks.py:279 / 301 / 260 / 316 / 340 | ROI에 드는 화소 / 면적과 통계 / 거리 / 화면의 글 / 표의 칸 |
+| `Library.trash_list()` / `forget_copy()` | hv_library.py:3802 / 3872 | 빼기: 휴지통으로 보낼 것 / 색인·`collection.json`에서 지우기 |
+| `Library.create_anonymous()` / `start_anonymous()` / `undo_anonymous()` | hv_library.py:2490 / 3185 / 3294 | 익명화 컬렉션 만들기 / 스터디에 번호·날짜 이동·폴더 배정 / 끝까지 봤는데 넣을 것이 없을 때 되돌리기 |
+| `Library.copy_into()` / `linking_table()` | hv_library.py:2958 / 3587 | 복사 실행 (컬렉션 종류에 맞게) / 연결표 행 |
+| `Library.export_plan()` / `export_studies()` | hv_library.py:3040 / 3071 | 내보낼 파일 목록 / 내보내기 실행 (중지 파일, 워커 풀 유지) |
+| `Library.filters()` / `save_filter()` / `_filters_moved()` | hv_library.py:2397 / 2419 / 2448 | 저장된 필터 읽기 / 저장 / 폴더가 옮겨졌을 때 경로 고치기 |
 | `export()` / `copy_files()` / `write_directory()` | hv_export.py:95 / 294 / 389 | 내보내기 전체 / DICOM 워커 작업 하나 / DICOMDIR 쓰기 |
 | `convert_series()` / `_arrange()` / `_step()` / `_volumes()` | hv_nifti.py:598 / 359 / 307 / 336 | NIfTI 워커 작업 하나 / 영상을 볼륨으로 나누기 / 간격 확인 / 같은 자리의 여러 영상 나누기 |
-| `anonymize_files()` / `anonymize_studies()` | hv_anonymize.py:1148 / 1167 | 워커 작업 하나 / 복사 작업 전체 |
-| `image_regions()` / `erased_frame()` / `_erase()` / `_is_black()` | hv_anonymize.py:348 / 409 / 488 / 533 | 초음파 영상의 영역 / 지운 화소(화면과 사본 공용) / 데이터셋의 화소 바꾸기 / 쓴 파일 확인 |
-| `LibraryPage._review()` / `_add_reviewed()` | hv_library_ui.py:5618 / 5640 | 확인 창 띄우기 / 확인한 영상 복사 |
-| `Library._carry_fields()` / `text_identifiers()` / `found_in_text()` | hv_library.py:2275 / hv_anonymize.py:700 / 770 | 적어 둔 내용을 익명화 사본으로 옮기기 / 글에서 찾을 이름·번호·날짜 / 글 검사 |
-| `why_not()` / `anonymize()` / `_passes()` | hv_anonymize.py:368 / 964 / 1019 | 빼야 할 영상인지 / 데이터셋 익명화 / 쓴 파일 다시 검사 |
-| `LibraryPage.save_linking_table()` / `save_list()` / `_save_table()` | hv_library_ui.py:5922 / 5946 / 5892 | 연결표 / 검사 목록 저장 (`.xlsx` 또는 CSV) / 둘이 같이 쓰는 파일 쓰기 |
-| `LibraryPage.measurements_dialog()` / `measured_dialog()` / `_table_of()` | hv_library_ui.py:5992 / 6005 / 6042 | 측정값 저장: 고른 스터디 / 뷰어의 탭 / 표의 행 |
-| `LibraryPage.hide_diagnoses()` / `_cover()` / `hides_diagnosis()` | hv_library_ui.py:4431 / 4448 / 4419 | 진단 가리기 켜고 끄기 / 고른 검사의 칸 가리기 / 뷰어가 묻는 것 |
-| `ViewerGrid.hide_diagnosis()` | 4167 | 그 탭의 오버레이에서 검사명 빼기 |
-| `LibraryPage.add_to_collection()` / `take_out()` / `delete_collection()` | hv_library_ui.py:5529 / 6093 / 6336 | 컬렉션에 복사 / 빼기 / 삭제 |
-| `LibraryPage.export_studies_dialog()` / `_on_exported()` | hv_library_ui.py:5751 / 5808 | 내보내기 창 / 결과 알리기 |
-| `LibraryPage._set_conditions()` / `_on_conditions()` / `save_filter()` / `_count()` | hv_library_ui.py:4691 / 4716 / 4771 / 4727 | 검색란과 단추 채우기 / 사용자가 조건을 바꿨을 때 / 필터 저장 / 필터가 찾는 검사 수 |
+| `anonymize_files()` / `anonymize_studies()` | hv_anonymize.py:1183 / 1202 | 워커 작업 하나 / 복사 작업 전체 |
+| `image_regions()` / `erased_frame()` / `_erase()` / `_is_black()` | hv_anonymize.py:348 / 427 / 506 / 551 | 초음파 영상의 영역 / 지운 화소(화면과 사본 공용) / 데이터셋의 화소 바꾸기 / 쓴 파일 확인 |
+| `LibraryPage._review()` / `_add_reviewed()` | hv_library_ui.py:5675 / 5697 | 확인 창 띄우기 / 확인한 영상 복사 |
+| `Library._carry_fields()` / `text_identifiers()` / `found_in_text()` | hv_library.py:3316 / hv_anonymize.py:735 / 805 | 적어 둔 내용을 익명화 사본으로 옮기기 / 글에서 찾을 이름·번호·날짜 / 글 검사 |
+| `why_not()` / `anonymize()` / `_passes()` | hv_anonymize.py:368 / 996 / 1052 | 빼야 할 영상인지 / 데이터셋 익명화 / 쓴 파일 다시 검사 |
+| `LibraryPage.save_linking_table()` / `save_list()` / `_save_table()` | hv_library_ui.py:5988 / 6012 / 5958 | 연결표 / 검사 목록 저장 (`.xlsx` 또는 CSV) / 둘이 같이 쓰는 파일 쓰기 |
+| `LibraryPage.measurements_dialog()` / `measured_dialog()` / `_table_of()` | hv_library_ui.py:6058 / 6082 / 6125 | 측정값 저장: 고른 스터디 / 뷰어의 탭 / 표의 행 |
+| `LibraryPage.hide_diagnoses()` / `_cover()` / `hides_diagnosis()` | hv_library_ui.py:4484 / 4501 / 4472 | 진단 가리기 켜고 끄기 / 고른 검사의 칸 가리기 / 뷰어가 묻는 것 |
+| `ViewerGrid.hide_diagnosis()` | 4294 | 그 탭의 오버레이에서 검사명 빼기 |
+| `LibraryPage.add_to_collection()` / `take_out()` / `delete_collection()` | hv_library_ui.py:5585 / 6177 / 6420 | 컬렉션에 복사 / 빼기 / 삭제 |
+| `LibraryPage.export_studies_dialog()` / `_on_exported()` | hv_library_ui.py:5817 / 5874 | 내보내기 창 / 결과 알리기 |
+| `LibraryPage._set_conditions()` / `_on_conditions()` / `save_filter()` / `_count()` | hv_library_ui.py:4744 / 4769 / 4824 / 4780 | 검색란과 단추 채우기 / 사용자가 조건을 바꿨을 때 / 필터 저장 / 필터가 찾는 검사 수 |
 | `merge_fields()` | hv_collection.py:562 | 입력 칸의 3-way 병합 |
-| `LibraryPage._arrange()` / `_show_fields()` / `_save_fields()` | hv_library_ui.py:4352 / 4984 / 5005 | 보는 컬렉션에 맞게 열·오른쪽 칸 배치 / 입력 칸 채우기 / 저장 |
-| `DicomViewer._close_sources()` | 6595 | 휴지통으로 갈 사본을 열어 둔 탭 닫기 |
-| `_dir_tree()` / `LibraryPage._attach_dirs()` | hv_library_ui.py:2002 / 4241 | 하위 폴더 트리 만들기 / 펼칠 때만 항목 생성 |
-| `LibraryPage.reload()` / `open_selected()` / `add_folders()` | hv_library_ui.py:4087 / 5129 / 6370 | 목록 새로고침 / 선택 스터디 열기(여러 개면 탭 하나씩) / 폴더 등록 + 스캔 |
+| `LibraryPage._arrange()` / `_show_fields()` / `_save_fields()` | hv_library_ui.py:4405 / 5037 / 5058 | 보는 컬렉션에 맞게 열·오른쪽 칸 배치 / 입력 칸 채우기 / 저장 |
+| `DicomViewer._close_sources()` | 6819 | 휴지통으로 갈 사본을 열어 둔 탭 닫기 |
+| `_dir_tree()` / `LibraryPage._attach_dirs()` | hv_library_ui.py:2043 / 4294 | 하위 폴더 트리 만들기 / 펼칠 때만 항목 생성 |
+| `LibraryPage.reload()` / `open_selected()` / `add_folders()` | hv_library_ui.py:4139 / 5184 / 6454 | 목록 새로고침 / 선택 스터디 열기(여러 개면 탭 하나씩) / 폴더 등록 + 스캔 |
 
 ## 확장 지점 (`hv_extend.py`, v4.9.3)
 
@@ -337,6 +351,7 @@ v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 �
 - 툴바는 단추의 폭을 재 두고(`_tb_widths`) 줄을 나눈다. 글이 바뀌는 단추가 있으면 폭도 다시 알려야 한다: 재 둔 것보다 넓어지면 그 줄의 마지막 단추가 숨는다. `Series 1-4 / 4 (p1/1)`은 `_fit_page_label`이 하고, 폭은 이 검사의 어느 쪽에서도 들어가는 것(`_page_width`)이라 ▶가 움직이지 않는다
 - 탭의 글은 `_StudyTabBar.fit`이 정한다: 모두 들어가는 가장 긴 제목(이름·종류·날짜 → 이름·종류 → 이름). 짧은 제목이 같은 탭은 날짜까지 둔다. Qt의 줄임(`ElideRight`)은 탭을 최소 폭으로 만들며 앞쪽도 자르므로 쓰지 않는다. 제목을 바꾸면 `fit()`을 부를 것
 - 탭 줄은 `NoFocus` — 방향키는 항상 활성 패널의 슬라이스 이동
+- **탭 줄은 휠을 받지 않는다** (`_StudyTabBar.wheelEvent`). Qt는 휠을 위로 굴리면 왼쪽 탭으로 가는데 맨 왼쪽이 라이브러리이고, 탭 줄은 맨 위 패널에 붙어 있다: v4.10까지는 휠로 넘기다가 마우스가 거기 닿으면 저절로 라이브러리가 나왔다. macOS의 스타일은 그러지 않으므로 이런 것은 `Fusion`으로 볼 것(시험은 offscreen이면 Fusion이다). 라이브러리로 갈 때마다 누가 불렀는지를 `[VIEW] to the library (함수 이름)`으로 `viewer.log`에 적는다
 - 단축키: `Ctrl+W` 탭 닫기, `Ctrl+Tab`/`Ctrl+PgDn` 다음, `Ctrl+Shift+Tab`/`Ctrl+PgUp` 이전. 탭 가운데 클릭 = 닫기, 우클릭 메뉴 = 닫기/다른 탭 닫기/모두 닫기
 - `C` (`_ask_close_tabs`): 현재 탭 아래에 `_KeyMenu` 팝업 — 다시 `C`/`Enter` = 이 환자만 닫기, `A` = 모든 환자 닫기(`_close_all_sessions`), `Esc` = 취소. `X` 옆 글쇠라 잘못 누르기 쉬우므로 탭이 하나여도 묻는다. 뷰어 전용 액션이라 라이브러리 화면에서는 꺼져 있고 글자는 검색으로 간다. `_KeyMenu`는 글자 키를 직접 처리한다(Qt 메뉴 니모닉은 macOS에서 꺼져 있음). 팝업은 `popup()`으로 띄우므로 테스트는 `QApplication.activePopupWidget()`에 키를 보낸다
 - 메시지 상자의 확인/예/아니요/취소는 `_ButtonTexts`(QTranslator)가 `btn_*` 문자열로 바꾼다. 새 대화상자는 표준 버튼을 그대로 쓰면 된다
@@ -365,7 +380,7 @@ v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 �
       - 읽기는 `lib-read-again` 스레드이고, 0.4초(`_READ_QUIETLY`)가 넘으면 `_ReadingDialog`가 뜬다. 그 창의 고리가 도는 동안 타이머와 시그널이 온다. 취소하면 읽던 묶음까지만 읽고, 다음 읽기는 그것이 끝나기를 기다린다(휴지통으로 갈 폴더에 열린 파일이 없게). **취소한 읽기는 늦게 끝날 수 있다**: `_writing` 안에서(아래) 아직 NULL인 파일의 것만 쓴다. 폴더를 바꾸는 일은 먼저 `_stop_reading`으로 스캔과 이것을 멈춘다. 끌어다 놓기는 놓은 것이 끝난 뒤에 처리한다(`QueuedConnection`)
       - 그런 시리즈는 썸네일도 보이지 않는다(`series_of`의 `certain`)
   - 영상: SOP UID가 같아도 (시리즈, 영상 번호)까지 같아야 사본이다 (`study_files`, `copy_plan`, `export_plan`). 다르면 다른 영상이고, UID가 없는 파일처럼 다룬다(`hvm.shared_uids`): 컬렉션에는 내용에서 나온 이름으로, 익명화 사본에는 내용에서 나온 새 UID로 들어간다. 한 폴더 안에서 겹치지 않아도, 컬렉션에 이미 있는 다른 영상과 겹치면 같다(`copy_plan`의 `taken`). v4.9.0이 익명화 사본에 넣은 첫 영상은 제 UID로 들어가 있으므로 그대로 사본으로 본다. v4.9.0이 두 환자를 한 폴더에 넣은 컬렉션에서는 다른 스터디의 파일이 든 폴더를 쓰지 않고 `<이름>_2`부터 새로 만든다(`others_in`). DICOMDIR에는 파일을 고치지 않으므로 UID가 겹친 채로 들어간다
-  - 스터디: Study UID까지 같은 두 환자는 한 스터디다. 나누면 PACS에서 ID를 고친 같은 환자의 스터디가 갈라지고 메모와 주석이 떨어진다. 대신 알린다: `_people`이 `file.patient`들에서 목록에 나온 사람 말고 확실히 다른 환자를 골라 `studies()`의 `row['patients']`에 넣는다(없으면 빈 목록). ID가 둘 다 있고 다르면 다른 환자, ID로 알 수 없으면 이름과 생년월일을 보되 표기만 다른 것(한글과 로마자, 띄어쓰기, 일부가 같은 이름)은 같은 사람으로 본다. 표시가 흔하면 아무도 보지 않게 되므로, 애매하면 표시하지 않는 쪽이다 (`_same_patient`와 반대)
+  - 스터디: Study UID까지 같은 두 환자는 한 스터디다. 나누면 PACS에서 ID를 고친 같은 환자의 스터디가 갈라지고 메모와 주석이 떨어진다. 대신 알린다: `_people`이 `file.patient`들에서 목록에 나온 사람 말고 확실히 다른 환자를 골라 `studies()`의 `row['patients']`에 넣는다(없으면 빈 목록). ID가 둘 다 있고 다르면 다른 환자, ID로 알 수 없으면 이름과 생년월일을 보되 표기만 다른 것(한글과 로마자, 띄어쓰기, 일부가 같은 이름)은 같은 사람으로 본다. 표시가 흔하면 아무도 보지 않게 되므로, 애매하면 표시하지 않는 쪽이다 (`_same_patient`와 반대). 뷰어에서 시리즈를 나누고 ROI를 막는 `tell_apart`는 이보다 엄격하다(`_Person.is_not`; 위 "2단계"). 라이브러리에서 시리즈 하나인 것이 뷰어에서는 환자마다 나뉘므로, 썸네일은 그것을 만든 파일(`mid_path`)도 `open_files`로 넘기고 `_focus_series`가 그 파일이 든 줄을 찾는다
 - `subdir` = 그 폴더 안에서 스터디 파일 전체의 공통 폴더('/' 구분, '' = 등록 폴더 자체). `_summarise_root`가 스터디별 `MIN(relpath)`/`MAX(relpath)`만으로 계산한다(정렬상 첫·끝 문자열의 공통 접두사 = 전체의 공통 접두사). 시리즈가 하나뿐인 스터디는 그 시리즈 폴더가 `subdir`이 되고, 파일이 여러 가지에 흩어진 스터디는 공통 조상이 된다
 - 검사 하나의 파일을 찾는 질의는 `_FILES_OF_STUDY`를 쓴다. `CROSS JOIN`은 SQLite가 `series`부터 찾게 하려는 것이다: 맡겨 두면 그 폴더의 파일을 모두 훑는다 (50만 장에서 검사마다 0.1초. 시험이 질의 계획을 확인한다)
 - SQLite WAL + `synchronous=NORMAL`, 스레드마다 연결 하나 (`threading.local`), 쓰기 트랜잭션은 짧게
@@ -453,7 +468,7 @@ v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 �
   - 전에 쓴 값은 칸 안의 ▾로 고른다. `QCompleter`처럼 입력 중에 뜨는 팝업은 쓰지 않는다 (한글 조합과 부딪힐 수 있다)
 - 익명화 컬렉션에서도 입력한 내용은 폴더와 함께 전달된다. 화면에 그 안내가 있다
 - 익명화 사본으로 옮기기 (`copy_plan(…, fields_from)` → `_carry_fields`): 보고 있는 컬렉션(또는 '익명화 사본 만들기…'를 누른 컬렉션)에 적은 내용을 **사본의 용도에 해당하는 칸만** 옮긴다. 대상자 번호, 태그, 메모는 옮기지 않는다. `전체` 같은 보기에서 넣으면 어느 컬렉션의 내용인지 알 수 없으므로 옮기지 않고, 보통 컬렉션끼리의 복사에서도 옮기지 않는다
-  - 글자 칸은 `hva.found_in_text`로 검사한다: 원본 헤더(시리즈마다 한 파일)의 이름·번호·날짜·병원(줄여 쓴 것 포함: `길동 님`, `가나다대`, `X-990017`의 `990017`), 그리고 연도가 있는 날짜, `N월 N일`, `March 15`, 7자리 이상 숫자, 전화·병리번호, 90세 초과 나이. 검사 수치(`_UNIT`이 뒤따르거나 `_NO_ID`의 말 뒤)와 논문·임상시험 번호는 걸리지 않게 한다. 이름의 일부는 흔한 말과 겹친다(지연, 정상, MIN, YOUNG): 한글 이름은 전체이거나 님·씨가 붙었을 때만, 로마자는 `_WORDS`에 든 말이면 다른 부분과 함께일 때만 걸린다(`_names_in_texts`). 패턴을 고칠 때는 `test_anonymize.Texts`의 두 목록(걸려야 할 것, 걸리면 안 될 것)에 예문을 넣을 것. 하나라도 걸리면 **칸 전체**를 두고 `held_back`으로 알린다(`_LeftOutDialog`의 둘째 표). 원본 헤더를 읽지 못하면 글자 칸은 모두 두고 온다. 연도만 있는 것과 선택지는 옮긴다
+  - 글자 칸은 `hva.found_in_text`로 검사한다: 원본 헤더(`Library._identities`; 그 검사의 모든 파일)의 이름·번호·날짜·병원(줄여 쓴 것 포함: `길동 님`, `가나다대`, `X-990017`의 `990017`), 그리고 연도가 있는 날짜, `N월 N일`, `March 15`, 7자리 이상 숫자, 전화·병리번호, 90세 초과 나이. 검사 수치(`_UNIT`이 뒤따르거나 `_NO_ID`의 말 뒤)와 논문·임상시험 번호는 걸리지 않게 한다. 이름의 일부는 흔한 말과 겹친다(지연, 정상, MIN, YOUNG): 한글 이름은 전체이거나 님·씨가 붙었을 때만, 로마자는 `_WORDS`에 든 말이면 다른 부분과 함께일 때만 걸린다(`_names_in_texts`). 패턴을 고칠 때는 `test_anonymize.Texts`의 두 목록(걸려야 할 것, 걸리면 안 될 것)에 예문을 넣을 것. 하나라도 걸리면 **칸 전체**를 두고 `held_back`으로 알린다(`_LeftOutDialog`의 둘째 표). 원본 헤더를 읽지 못하면 칸을 모두 두고 오고, 다시 넣으면 다시 본다. 연도만 있는 것과 선택지는 옮긴다
   - 알아보지 못하는 것: 별명, 직업, 성을 뺀 이름만 쓴 것(`길동이`), 사는 곳, 다른 사람이나 다른 병원의 이름, 그 환자의 날짜가 아닌 `3/15`(림프절 `3/15`와 구분할 수 없음), 영상 정보와 다른 글자로 적은 이름(DICOM에는 로마자, 글에는 한글). 화면에서 직접 읽어 보라고 안내한다
   - 스터디마다 한 번만. 사본에 `study_fields` 행이나 `collection.json`의 `fields`가 있으면(빈 `{}` 포함) 건드리지 않는다 — 사본에서 지운 내용이 되살아나면 안 된다
 
@@ -463,7 +478,7 @@ v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 �
 - 칸은 비우지 않고 **감추기만** 한다. 비우면 저장 타이머가 빈 내용을 저장한다. 쓰고 있던 칸이 감춰지면 초점을 목록으로 옮긴다(`_cover`). Qt에 맡기면 다음 칸(분과)으로 가서, 목록을 움직이려는 ↓가 분과를 바꾼다
 - `답 보기`는 고른 검사 하나에만, 다른 검사를 고를 때까지다 (`_answer_shown`)
 - 뷰어: 그 컬렉션에서 연 탭(`study:<uid>@<root_id>`)은 오버레이에서 검사명과 프로토콜명, 탭 툴팁에서 검사명이 빠진다. `hiding_changed` 시그널이 오면 열린 탭 모두 `hides_diagnosis(source)`로 다시 묻는다. 그 컬렉션을 목록에서 빼도 탭은 가려진 채로 둔다(`left_hidden`: 목록에 없는 번호이고 가리기가 켜져 있으면). 용도를 바꾸거나 가리기를 끄면 풀린다
-  - 감춘 주석은 `T`를 누를 때까지 나오지 않는다. `DicomPanel.covered`가 `None`이 아니면 그 안의 id(가린 뒤에 이 탭에서 그린 것)만 보인다. 측정 도구를 고르면 `show_annotations`가 켜지므로 그것만으로는 감춰지지 않는다. 확장 지점의 그림 층, KEY 표시, 복사할 넓이, `모두 지우기`도 `_shows_all()`이나 `covered`를 본다. 영상 위에 새로 그리는 것을 만들면 여기를 볼 것
+  - 감춘 주석은 `T`를 누를 때까지 나오지 않는다. `DicomPanel.covered`가 `None`이 아니면 그 안의 id(가린 뒤에 이 탭에서 그린 것)만 보인다. 도구를 고르거나 그리기 시작하면 `show_annotations`가 켜지므로 그것만으로는 감춰지지 않는다. 확장 지점의 그림 층, KEY 표시, 복사할 넓이, `모두 지우기`도 `_shows_all()`이나 `covered`를 본다. 영상 위에 새로 그리는 것을 만들면 여기를 볼 것
 - **가림은 어느 폴더에서 열었는지(`@<root_id>`)를 따른다.** 같은 검사가 원본 폴더에도 있으므로, 그 컬렉션을 보는 동안에는 다른 폴더로 넘어가면 안 된다. `_only_root()`가 그 컬렉션이면 여는 길(표, Enter, 여러 개, 단추, 메뉴), 썸네일(`_set_series`), 탐색기에서 열기가 모두 `_places()`나 `root_id`로 거기에 묶이고(보기를 바꾼 뒤 70 ms 동안 남아 있는 앞 보기의 썸네일은 제 폴더가 아니라 이 컬렉션에서 연다), 파일이 없거나 오프라인이면 열지 않고 알린다. 컬렉션의 하위 폴더를 보는 동안도 같고, 다른 컬렉션에 넣기와 내보내기도 `_places(row, 고른 곳)`으로 그 컬렉션의 사본만 쓴다. 다른 보기에서는 연결된 다른 폴더에서 연다(`_open_row`: 끊겼거나 파일이 없어진 폴더는 건너뛰고 다음 것을 본다). 스캔이 사본이 없어진 것을 알아도 목록은 더블클릭이 끝날 때까지 옛것이므로(`refresh`), 목록의 행이 아니라 색인에서 받은 파일로 판단할 것. 검사를 열거나 보여 주는 길을 새로 만들면 여기를 거치게 할 것 (`test_a_hidden_case_is_opened_from_its_collection_or_not_at_all`)
 - 가리지 않는 것: 컬렉션 이름, 시리즈 이름, `전체 스터디` 같은 다른 보기
 
@@ -474,15 +489,15 @@ v4.10.0 (2026-12-30) — 하위 컬렉션, 등록 폴더 안에 하위 폴더 �
 
 ### 익명화 사본 (`hv_anonymize.py`, `Library`의 de-identified copies 부분)
 - 컬렉션의 한 종류. `root.kind='anonymized'`, `ctype`과 `collection.json`의 `type`은 `anonymized:<set id>`, `format`은 `hwangviewer-anonymized-collection`. kind와 format을 보통 컬렉션과 다르게 둔 것은 **v4.4.0이 원본을 복사해 넣지 못하게** 하기 위함이다 (그 버전은 폴더로 보고 읽기만 한다). 그래서 "컬렉션인가"는 `kind != 'folder'`로 묻는다
-- **익명화 컬렉션의 목록에는 익명화 사본만 있다** (`hva.is_a_copy`: `PatientIdentityRemoved`, `DeidentificationMethod`의 앞 둘, 번호의 모양, 이름 전체와 ID가 같음, 생년월일이 없음, 세 UID가 `2.25.`). 이름과 UID의 모양만 보면 그런 원본이 사본으로 나간다. 다른 것은 스캔이 `_NOT_A_COPY`로 적는다: 파일이 있다는 것만이고 누구인지는 적지 않는다. 개수는 `res['foreign']`으로 알린다. v4.9.6까지는 모두 사본으로 올렸으므로, **이 버전이 사본임을 본 행만 있는 것으로 친다**: 그런 행의 글 하나가 빈칸(`_SEEN`)으로 시작한다. 파일은 `file.patient`(JSON으로는 같다), 검사는 `study.referring`, 시리즈는 `series.body_part`(둘은 화면에 나오지 않는다)이고, 이전 버전은 그렇게 쓰지 않으며 언제나 행 전체를 새로 쓴다. **검사는 그 폴더의 파일, 시리즈, 검사 행에 모두 표시가 있어야 목록에 나온다**(`_IS_LISTED`). 파일만 보면 안 된다: `study`와 `series`의 행은 폴더가 함께 쓰므로, 같은 UID의 원본이 제 이름을 써 놓았으면 사본만 골라도 그 이름이 표와 파일 이름으로 나간다. 일부만 확인한 검사를 보여 주어도 안 된다: 못 읽은 한 장이 말없이 빠진 채 나간다. 나오지 않는 검사는 어디에도 나오지 않고 다음 스캔이 그 검사의 파일을 모두 다시 읽는다(한 장만 정해 읽으면 그것이 잠겼을 때 이름이 돌아오지 않는다). 몇 건인지는 `roots()`의 `n_waiting`과 `res['waiting']`이고 컬렉션 이름 옆에 나온다. 컬렉션 전체를 내보내거나 표로 만들 때는 먼저 묻는다. 검사 하나의 파일을 꺼내는 질의에는 `_FILES_OF_STUDY`(목록에 나오는 검사의 것만)를, `study_root`를 읽는 질의에는 `_IS_LISTED`를 쓸 것. `_ROWS_OF_STUDY`는 확인한 행이 어디에 있는지만 볼 때(`_study_dir`, 넣을 때의 `have`) 쓴다. 색인을 열 때 고쳐 쓰는 방법으로 돌아가지 말 것: 다른 창이 색인을 잠그고 있거나 이전 버전이 행만 쓰고 끝났으면 원본의 이름이 목록과 표로 나간다. 오프라인이거나 `collection.json`이 잠긴 동안에도 나가지 않아야 하므로, 읽기 전의 행을 보여 주지도 말 것. 비어 보이는 까닭은 화면이 알리고(`waits_to_be_read`), 그동안은 `collection.json`의 항목을 지우거나 컬렉션을 통째로 지우지 않는다. 그런 검사가 든 하위 컬렉션도 지우지 않는다. 내보내기는 파일을 쓰기 직전에 또 본다(이유 코드 `original`). 그 컬렉션의 파일을 색인에 넣는 길을 새로 만들면 `is_a_copy`를 거칠 것. `anonymize`가 쓰는 것을 바꾸면 **지금까지의 사본도 통과하게** 여기를 고칠 것
+- **익명화 컬렉션의 목록에는 익명화 사본만 있다** (`hva.is_a_copy`: `PatientIdentityRemoved`, `DeidentificationMethod`의 앞 둘, 번호의 모양, 이름 전체와 ID가 같음, 생년월일이 없음, 세 UID가 `2.25.`). 이름과 UID의 모양만 보면 그런 원본이 사본으로 나간다. 다른 것은 스캔이 `_NOT_A_COPY`로 적는다: 파일이 있다는 것만이고 누구인지는 적지 않는다. 개수는 `res['foreign']`으로 알린다. v4.9.6까지는 모두 사본으로 올렸으므로, **이 버전이 사본임을 본 행만 있는 것으로 친다**: 그런 행의 글 하나가 빈칸(`_SEEN`)으로 시작한다. 파일은 `file.patient`(JSON으로는 같다), 검사는 `study.referring`, 시리즈는 `series.body_part`(둘은 화면에 나오지 않는다)이고, 이전 버전은 그렇게 쓰지 않으며 언제나 행 전체를 새로 쓴다. **검사는 그 폴더의 파일, 시리즈, 검사 행에 모두 표시가 있어야 목록에 나온다**(`_IS_LISTED`). 파일만 보면 안 된다: `study`와 `series`의 행은 폴더가 함께 쓰므로, 같은 UID의 원본이 제 이름을 써 놓았으면 사본만 골라도 그 이름이 표와 파일 이름으로 나간다. 밖에 있는 사본(이름과 번호가 같은 것)은 이 두 행을 바꾸지 않고(`_write_rows`), 표시는 컬렉션을 스캔할 때만 붙는다: 밖에서 날짜나 검사명을 고친 사본의 것이 컬렉션의 목록에 나왔다. 일부만 확인한 검사를 보여 주어도 안 된다: 못 읽은 한 장이 말없이 빠진 채 나간다. 나오지 않는 검사는 어디에도 나오지 않고 다음 스캔이 그 검사의 파일을 모두 다시 읽는다(한 장만 정해 읽으면 그것이 잠겼을 때 이름이 돌아오지 않는다). 몇 건인지는 `roots()`의 `n_waiting`과 `res['waiting']`이고 컬렉션 이름 옆에 나온다. 컬렉션 전체를 내보내거나 표로 만들 때는 먼저 묻는다. 검사 하나의 파일을 꺼내는 질의에는 `_FILES_OF_STUDY`(목록에 나오는 검사의 것만)를, `study_root`를 읽는 질의에는 `_IS_LISTED`를 쓸 것. `_ROWS_OF_STUDY`는 확인한 행이 어디에 있는지만 볼 때(`_study_dir`, 넣을 때의 `have`) 쓴다. 색인을 열 때 고쳐 쓰는 방법으로 돌아가지 말 것: 다른 창이 색인을 잠그고 있거나 이전 버전이 행만 쓰고 끝났으면 원본의 이름이 목록과 표로 나간다. 오프라인이거나 `collection.json`이 잠긴 동안에도 나가지 않아야 하므로, 읽기 전의 행을 보여 주지도 말 것. 비어 보이는 까닭은 화면이 알리고(`waits_to_be_read`), 그동안은 `collection.json`의 항목을 지우거나 컬렉션을 통째로 지우지 않는다. 그런 검사가 든 하위 컬렉션도 지우지 않는다. 내보내기는 파일을 쓰기 직전에 또 본다(이유 코드 `original`). 그 컬렉션의 파일을 색인에 넣는 길을 새로 만들면 `is_a_copy`를 거칠 것. `anonymize`가 쓰는 것을 바꾸면 **지금까지의 사본도 통과하게** 여기를 고칠 것
 - **원본을 그대로 복사해 넣는 길이 있으면 안 된다.** `copy_plan`/`copy_into`가 `_anon_key`로 갈라지고, 키(연결표)가 없는 라이브러리에서는 `NoLinkingKey`로 거부한다
 - 연결표: `anon_set`(set_id, 앞글자, 날짜 처리, 비밀값)과 `anon_study`(set마다 원본 스터디 → 번호, 옮긴 일수, 새 UID, 환자 정보). **`library.db`에만 있고** 재스캔·색인 재생성으로 되살릴 수 없으므로 `_INDEX_TABLES`에 넣지 말 것. 목록에서 빼거나 컬렉션을 지워도 남고, `wipe`에서만 지운다. 내보내기는 DB 전체라 따라가고, 가져오기는 `_merge_linking`
 - 번호: `앞글자-001`부터. 이 라이브러리의 번호와 그 컬렉션 색인에 있는 번호 중 가장 큰 것 다음 (다른 PC가 넣은 것과 겹치지 않게). `collection.json`의 폴더 이름에 있는 번호도 세고(파일보다 먼저 적힌다), 쓰는 순간에 다시 본다(`_NumberTaken`). 이 라이브러리가 모르는 스터디에 같은 번호가 있거나, 넣을 스터디가 이미 다른 번호나 다른 날짜로 들어 있으면(`_is_copy_with`: 폴더 이름과 색인으로 본다) `R_NUMBERED`로 뺀다: 라이브러리를 가져오면 풀린다. 두 연결표가 다르면 `_merge_linking`이 사본과 맞는 쪽을 남긴다. 가져와 보니 한 번호를 두 환자가 쓰고 있으면(`is_shared`) 새 검사에는 새 번호를 준다. 같은 환자인지는 `_same_patient` — 애매하면 다른 사람으로 본다 (두 사람을 한 번호로 합치는 쪽이 더 나쁘다)
 - 번호를 되돌리는 것(`undo_anonymous`)은 그 스터디의 파일을 **모두 살펴봤고** 넣을 것이 없었을 때뿐이다. 중지나 오류로 끝난 스터디는 번호를 그대로 가진다. 번호가 다음 환자에게 가면 두 사람이 한 번호가 된다
 - UID: `2.25.` + HMAC-SHA256(set의 비밀값, 원본 UID) 앞 128비트. 정해진 값이라 다시 넣어도 파일 이름이 같아 중복이 걸러지고, 비밀값 없이는 되짚을 수 없다
 - 규칙: PS3.15 2026e 표 E.1-1을 `_ACTIONS`에 태그 목록으로 넣어 둠 (pydicom 사전에 없는 태그도 포함). `X/Z/D`처럼 고르는 항목은 보통 영상이면 첫째, 기능 그룹이 있는 다중 프레임이면 마지막. 표에 없는 것: 이름·날짜·LT/ST/UT/UR과 사전에 없는 태그는 지움, `_ALSO_REMOVED`, UI는 바꿈(클래스·코드 체계 UID 제외). 표를 새 판으로 바꿀 때는 `PROFILE`과 시험의 개수(653)도 고칠 것
-- 남은 정보 검사: 원본에서 모은 이름 조각·번호·날짜(`_identifiers`)를 남은 글자 항목에서 찾아 그 항목을 지우고(`_drop_leaks`), 쓴 파일을 다시 읽어 한 번 더 본다(`_passes`). 통과 못 하면 파일을 남기지 않고 실패로 센다. 우리가 써 넣는 문구는 검사에서 빼야 한다(`_NOT_SEARCHED`; 환자 이름이 `PATIENT`인 자료가 전부 실패한 적이 있다)
-- 빼는 영상(`why_not`): 화소 없음, `BurnedInAnnotation=YES`, 캡처(SOP Class, ConversionType, ImageType, 설명), `_PLAIN_MODALITIES`에 없는 종류, 컬러, 화소 안 오버레이. 초음파(`is_ultrasound`)는 이 규칙보다 먼저 갈라진다(아래). 이유 코드는 `SKIPPED`, 화면 문구는 `lib_an_r_<코드>`. 태그가 **있는지가 아니라 값이 있는지**(`_filled`)로 판단한다: Philips MR은 모든 영상에 빈 `ConversionType`을 넣어 두므로, 있는지만 보았을 때는 전부 캡처로 빠졌다
+- 남은 정보 검사: 그 파일에서 모은 이름 조각·번호·날짜(`_identifiers`)와 그 검사의 다른 파일에 적힌 이름과 번호(`job['names']`)를 남은 글자 항목에서 찾아 그 항목을 지우고(`_drop_leaks`), 쓴 파일을 다시 읽어 한 번 더 본다(`_passes`). 통과 못 하면 파일을 남기지 않고 실패로 센다. 우리가 써 넣는 문구는 검사에서 빼야 한다(`_NOT_SEARCHED`; 환자 이름이 `PATIENT`인 자료가 전부 실패한 적이 있다)
+- 빼는 영상(`why_not`): 화소 없음, `BurnedInAnnotation=YES`, 캡처(SOP Class, ConversionType, ImageType, 설명), `_PLAIN_MODALITIES`에 없는 종류, 컬러, 화소 안 오버레이. 초음파(`is_ultrasound`)는 이 규칙보다 먼저 갈라진다(아래). 이유 코드는 `SKIPPED`(검사 전체를 넣지 않는 `R_NUMBERED`와 `R_UNREAD`도), 화면 문구는 `lib_an_r_<코드>`. 태그가 **있는지가 아니라 값이 있는지**(`_filled`)로 판단한다: Philips MR은 모든 영상에 빈 `ConversionType`을 넣어 두므로, 있는지만 보았을 때는 전부 캡처로 빠졌다
 - 실행: `anonymize_files`를 8개씩 워커 풀에 (`_read_in_batches`의 `work`). 워커가 시작한 묶음은 취소되지 않으므로 `settle=True`로 부른다: 중지, 오류, 풀 고장, 예외 어느 경우에도 실행 중인 묶음을 기다려 그 결과까지 센 다음 끝난다 (**복사가 끝났다고 알린 뒤에 파일이 써지면 안 된다**). 컬렉션 쪽 쓰기 오류는 예외가 아니라 `(errno, 문구)`로 돌려준다 — 예외로 올리면 풀이 깨진 것으로 처리된다
 - 색인과 파일의 Study/SOP UID가 다르면 실패로 센다 (색인한 뒤 다른 환자 파일로 바뀐 경우). 화소가 모자란 파일도 같다(`_is_cut_short`): 새로 쓰면 온전한 파일처럼 보인다. 보통 컬렉션의 복사도 끝이 잘린 파일은 실패로 센다(`hvd.is_cut_short`). 길이만 본다: 헤더와 화소 항목의 길이를 파일의 크기와 맞춰 보는 것이고, 압축된 화소 안의 손상은 모른다. 거의 모든 파일은 `_ends_with_its_pixels`에서 끝난다: 헤더까지 읽으면 복사만큼 걸려, 빠른 SSD에서 초당 10,000장이 2,250장이 된다. 규칙을 고치면 pydicom의 견본 파일로 다시 볼 것(정상 파일이 하나도 걸리지 않아야 한다)
 - 익명화된 스터디는 색인에서 별개의 스터디다. `미확인` 보기에서는 뺀다 (`row['anonymous']`). 마지막 사본 경고는 원본 UID로 찾는다 (`originals`)
