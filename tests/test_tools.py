@@ -34,12 +34,13 @@ if HAVE_QT:
 
 import numpy as np                                                      # noqa: E402
 import pydicom                                                          # noqa: E402
-from pydicom.uid import generate_uid                                    # noqa: E402
 import hv_look                                                          # noqa: E402
 import hv_marks as hvm                                                  # noqa: E402
 import hv_movie                                                         # noqa: E402
 import hv_collection as hvc                                              # noqa: E402
-from make_dicom import change, region, write_file, write_study, write_us, write_views       # noqa: E402
+from films import FRAMES, film, number_of                               # noqa: E402
+from make_dicom import (change, generate_uid, region, write_file, write_film, write_study, write_us,     # noqa: E402
+                        write_views)
 
 AXIAL, SAGITTAL = [1, 0, 0, 0, 1, 0], [0, 1, 0, 0, 0, -1]
 
@@ -653,8 +654,8 @@ class Panels(ToolCase):
             self.link(*panels)
             self.drag(axial, (20, 20), (30, 30), (40, 40))
             self.assertEqual(len(axial.annotations()), 1)
-            self.assertEqual(sum(len(self.win.marks.on(self.win.marks.key(image))) for image in few.series), n)
-        self.assertFalse(any(self.win.marks.on(self.win.marks.key(image)) for image in sagittal.series))
+            self.assertEqual(sum(len(self.win.marks.on(image)) for image in few.series), n)
+        self.assertFalse(any(self.win.marks.on(image) for image in sagittal.series))
 
     def test_a_region_only_as_it_is(self):
         """Where it would be cut off or have another shape there is none, and the user is told."""
@@ -730,7 +731,7 @@ class Panels(ToolCase):
                     said = self.said()
                     self.tool('none')
                     images = [image for _label, pairs in self.win._series_list for image in pairs]
-                    first, other = ([m['value'] for m in self.win.marks.on(self.win.marks.key(image))] for image in images)
+                    first, other = ([m['value'] for m in self.win.marks.on(image)] for image in images)
                     self.assertEqual((len(first), len(other)), (1, int(want)))
                     self.assertEqual(said, '' if want else dv.tr('mark_left_out').format(n=1))
                     if want:
@@ -765,7 +766,7 @@ class Panels(ToolCase):
                         box[0], (box[0][0], box[1][1]), box[1], (box[1][0], box[0][1])])
                     self.win.marks.put(panels[0]._with_copies(mark))
                     images = [image for _label, pairs in self.win._series_list for image in pairs]
-                    first, other = ([m['value'] for m in self.win.marks.on(self.win.marks.key(image))] for image in images)
+                    first, other = ([m['value'] for m in self.win.marks.on(image)] for image in images)
                     self.assertEqual((len(first), len(other)), (1, int(want)))
                     self.assertEqual([v['mean'] for v in other], [900] * want)
                     self.assertEqual(self.said(), '' if want else dv.tr('mark_left_out').format(n=1))
@@ -800,7 +801,7 @@ class Panels(ToolCase):
                 self.drag(panel, (12, 20), (20, 30), (32, 44))
                 said = self.said()
                 self.tool('none')
-                on = [self.win.marks.on(self.win.marks.key(image)) for image in panel.series]
+                on = [self.win.marks.on(image) for image in panel.series]
                 self.assertEqual([len(marks) for marks in on], [1, int(want)])
                 if want:
                     first, other = (marks[0]['value']['area'] for marks in on)
@@ -824,7 +825,7 @@ class Panels(ToolCase):
                 self.tool('roi')
                 self.drag(panel, (12, 20), (20, 30), (32, 44))
                 self.tool('none')
-                self.assertEqual(len(self.win.marks.on(self.win.marks.key(panel.series[1]))), want)
+                self.assertEqual(len(self.win.marks.on(panel.series[1])), want)
 
     def test_where_slices_are_missing(self):
         """The cross and a region are on the slice where the place is, not on the next one there is."""
@@ -854,7 +855,7 @@ class Panels(ToolCase):
                 self.tool('roi')
                 self.drag(one, (12, 20), (20, 30), (32, 44))
                 self.tool('none')
-                self.assertEqual([len(self.win.marks.on(self.win.marks.key(image))) for image in two.series],
+                self.assertEqual([len(self.win.marks.on(image)) for image in two.series],
                                  [0] * len(two.series))
 
     def test_one_place_in_all_planes(self):
@@ -1685,8 +1686,23 @@ class TwoStudies(ToolCase):
         self.assertTrue(self.compare('one', 'two'))
         self.assertEqual(means(self.win), drawn)
 
-    def test_large_files_that_cannot_be_told_apart(self):
-        """What stands for a UID does not see the middle of a large file: then nothing is drawn on them."""
+    def test_two_films(self):
+        """Endoscopies of two days: they play beside each other."""
+        for folder, kind, syntax in ('before', 'mpeg2', 100), ('after', 'h264_mp4', 102):
+            write_film(os.path.join(self.data, folder, '1.dcm'), film(kind), syntax, patient_id='7')
+        self.assertTrue(self.compare('before', 'after'))
+        panels = [p for p in self.win.viewer_grid.panels if p.series]
+        self.assertEqual([len(p.series) for p in panels], [FRAMES, FRAMES])
+        for k in 5, 39, 2:
+            for p in panels:
+                p.show_frame(k)
+                image = p._raw_pix.toImage()
+                row = [image.pixelColor(16 * n + 8, 16).lightness() > 127 for n in range(6)]
+                self.assertEqual(sum(1 << n for n in range(6) if row[n]), k)
+
+    def test_large_files_that_differ_in_the_middle(self):
+        """What stood for a UID up to v4.12 does not see that: a mark that has it can be of either.  Those
+        that are drawn now say what they are on."""
         ids = dict(study_uid=generate_uid(), series_uid=generate_uid(), sop_uid=generate_uid(), modality='MR')
         pixels = np.full((1280, 1280), 100, np.uint16)
         for folder in 'one', 'two':
@@ -1701,21 +1717,23 @@ class TwoStudies(ToolCase):
         self.assertTrue(self.compare('one', 'two'))
         self.assertIn(dv.tr('marks_unclear').format(n=1), self.said())
         self.win.sync_manager.ctrl_clear()
-        before = len(self.library.marks_of(ids['study_uid']))
         for panel in self.win.viewer_grid.panels:
+            self.assertEqual(panel.annotations(), [])
             self.win.viewer_grid._activate(panel)
-            for tool in 'roi', 'measure', 'angle':
-                self.tool(tool)
-                self.win.statusBar().clearMessage()
-                self.drag(panel, (600, 600), (620, 620), (660, 660))
-                self.assertEqual(self.said(), dv.tr('mark_unsure'))
+            self.tool('roi')
+            self.drag(panel, (600, 600), (620, 620), (660, 660))
+            self.tool('none')
             self.win._toggle_key_image()
-            self.assertEqual((panel.annotations(), self.said()), ([], dv.tr('mark_unsure')))
-        self.assertEqual(len(self.library.marks_of(ids['study_uid'])), before)
+        for again in False, True:
+            if again:
+                self.win = self.window()
+                self.assertTrue(self.compare('one', 'two'))
+            self.assertEqual([[m['value']['mean'] for m in p.annotations()] for p in self.win.viewer_grid.panels], [[100], [900]])
+            self.assertEqual(len({p.key_mark()['id'] for p in self.win.viewer_grid.panels}), 2)
 
-    def test_another_one_that_cannot_be_told_apart(self):
-        """Of three large files with one UID two differ where content_id looks.  Nothing is drawn on these
-        either: a third one may have been, or may come.  What is there stays as it is, and is counted."""
+    def test_three_of_which_two_cannot_be_told_apart_by_what_v412_kept(self):
+        """Of three large files with one UID two differ where content_id looks.  What it kept of these is
+        not shown either: a third one may have been meant.  It stays as it is, and is counted."""
         ids = dict(study_uid=generate_uid(), series_uid=generate_uid(), sop_uid=generate_uid(), modality='MR')
         for folder, middle, edge in ('x', 100, 0), ('y', 900, 0), ('z', 700, 50):
             path = os.path.join(self.data, folder, '1.dcm')
@@ -1729,19 +1747,22 @@ class TwoStudies(ToolCase):
         marks = lambda: [[m['value'].get('mean') for m in p.annotations()] for p in self.win.viewer_grid.panels]  # noqa: E731
 
         def draw():
-            """Every way to put something on these images -> what was said"""
-            said = set()
+            """Something new on each of them is on no other -> the values of it"""
             self.win.sync_manager.ctrl_clear()
-            for panel in self.win.viewer_grid.panels:
+            before, out = marks(), []
+            for n, panel in enumerate(self.win.viewer_grid.panels):
                 self.win.viewer_grid._activate(panel)
                 self.tool('roi')
-                self.win.statusBar().clearMessage()
-                self.drag(panel, (600, 600), (620, 620), (660, 660))
-                said.add(self.said())
+                self.drag(panel, (500, 600), (520, 620), (560, 660))
                 self.tool('none')
                 self.win._toggle_key_image()
-                said.add(self.said())
-            return said
+                out.append(panel.annotations()[-1]['value']['mean'])
+                self.assertEqual(marks(), [[*m, *([out[-1]] if k == n else [])] for k, m in enumerate(before)])
+                self.assertEqual([p.key_mark() is not None for p in self.win.viewer_grid.panels],
+                                 [k == n for k in range(len(before))])
+                self.win._toggle_key_image()
+                self.assertTrue(panel.delete_last_annotation())
+            return out
         # one by its UID, from when x was open by itself; and two that an earlier version would have kept
         self.open('x')
         self.tool('roi')
@@ -1751,8 +1772,9 @@ class TwoStudies(ToolCase):
         value = self.win.viewer_grid.panels[0].annotations()[0]['value']
         self.library.put_marks([hvm.new('roi', study, name, 0, points=[[600, 600], [660, 660]], value={**value, 'mean': mean})
                                 for name, mean in ((x, 111), (z, 777))])
-        rows = lambda: [tuple(row) for row in self.library._conn().execute('SELECT * FROM mark ORDER BY id')]   # noqa: E731
-        kept = rows()
+        rows = lambda: [tuple(row) for row in self.library._conn().execute(                                     # noqa: E731
+            "SELECT * FROM mark WHERE type<>'' ORDER BY id")]
+        kept, means = rows(), dict(x=100, y=900, z=700)
         self.assertEqual(len(kept), 3)
         # whichever two, in whichever order, in one window and in one that has not seen the others
         for fresh in False, True:
@@ -1761,33 +1783,35 @@ class TwoStudies(ToolCase):
                     if fresh:
                         self.win = self.window()
                     self.assertTrue(self.compare(*folders))
-                    self.assertEqual(marks(), [[], []])
-                    self.assertEqual(self.said(), dv.tr('marks_unclear').format(n=3 if 'z' in folders else 2))
-                    self.assertEqual(draw(), {dv.tr('mark_unsure')})
-                    self.assertEqual(marks(), [[], []])
-                    self.assertEqual(rows(), kept)
+                    there = [[100] if folder == 'x' else [] for folder in folders]
+                    self.assertEqual(marks(), there)
+                    self.assertEqual(self.said(), dv.tr('marks_unclear').format(n=2 if 'z' in folders else 1))
+                    self.assertEqual(draw(), [means[folder] for folder in folders])
+                    self.assertEqual((marks(), rows()), (there, kept))
                     got = []
                     with mock.patch.object(self.win.library_page, '_measured_dialog', lambda found, rid: got.extend(found)):
                         self.win._save_measurements()
-                    self.assertEqual(got, [])
-                    # nor by itself, as long as it is known that there is another one
+                    self.assertEqual([m['value']['mean'] for _study, m, _where in got], [100] * ('x' in folders))
+                    # the same by itself, as long as it is known that there is another one
                     self.win._close_session(self.win._session)
                     self.open(folders[0])
-                    self.assertEqual((marks(), draw()), ([[]], {dv.tr('mark_unsure')}))
+                    self.assertEqual((marks(), draw()), ([there[0]], [means[folders[0]]]))
                     self.win._close_session(self.win._session)
-        self.win = self.window()                            # nobody knows any more: by its UID, as ever
+        self.win = self.window()
         self.open('x')
         self.assertEqual(marks(), [[100]])
         self.assertEqual(rows(), kept)
 
     def test_one_whose_size_cannot_be_read(self):
-        """It may be a large one: nothing is drawn on it until it is opened again and can be read."""
+        """It may be a large one: what v4.12 kept of it is not shown until it is opened again and can be read."""
         ids = dict(study_uid=generate_uid(), series_uid=generate_uid(), sop_uid=generate_uid(), modality='MR')
         for folder, value in ('x', 100), ('y', 900):
             path = os.path.join(self.data, folder, '1.dcm')
             write_file(path, **ids)
             change(path, PixelData=np.full((64, 64), value, np.uint16).tobytes())
         size, gone = os.path.getsize, [os.path.join(self.data, 'y', '1.dcm')]
+        self.library.put_marks([hvm.new('roi', ids['study_uid'], hvm.content_id(gone[0]), 0, points=[[30, 30], [44, 44]],
+                                        value=dict(mean=900, sd=0, min=900, max=900, area=1, pixels=1, unit='', area_unit='mm²'))])
 
         def getsize(path):
             if str(path) in gone:
@@ -1795,16 +1819,8 @@ class TwoStudies(ToolCase):
             return size(path)
         marks = lambda: [[round(m['value']['mean']) for m in p.annotations()] for p in self.win.viewer_grid.panels]  # noqa: E731
         with mock.patch.object(os.path, 'getsize', getsize):
-            for want in [[100], []], [[100], [900]]:
+            for want in [[], []], [[], [900]]:
                 self.assertTrue(self.compare('x', 'y'))
-                self.win.sync_manager.ctrl_clear()
-                self.tool('roi')
-                for panel, mean in zip(self.win.viewer_grid.panels, want):
-                    self.win.statusBar().clearMessage()
-                    if not panel.annotations():
-                        self.drag(panel, (30, 30), (35, 35), (44, 44))
-                    self.assertEqual(self.said() == dv.tr('mark_unsure'), not mean)
-                self.tool('none')
                 self.assertEqual(marks(), want)
                 self.win._close_session(self.win._session)
                 gone.clear()
@@ -1822,7 +1838,7 @@ class TwoStudies(ToolCase):
         """What was found when they were compared does not hold for it, however alike its name, size and time."""
         rows = lambda: [tuple(row) for row in self.library._conn().execute('SELECT * FROM mark ORDER BY id')]   # noqa: E731
         marks = lambda: [[round(m['value']['mean']) for m in p.annotations()] for p in self.win.viewer_grid.panels]  # noqa: E731
-        for (kind, size), how in itertools.product((('large', 1280), ('small', 64)), ('closed', 'behind', 'in front')):
+        for (kind, size), how in itertools.product((('large', 1280), ('small', 64)), ('closed', 'behind', 'in front', 'as v4.12')):
             name = f'{kind} {how}'
             with self.subTest(name):
                 ids = dict(study_uid=generate_uid(), series_uid=generate_uid(), sop_uid=generate_uid(), modality='MR')
@@ -1844,27 +1860,26 @@ class TwoStudies(ToolCase):
                 draw(self.win.viewer_grid.panels[0])
                 self.assertEqual(marks(), [[100], [100]])   # it is one image
                 both = self.win._session
-                before = rows()
-                if how == 'closed':
+                before, old = rows(), how == 'as v4.12'     # (that does not say what it was drawn on)
+                if old:
+                    self.as_v412()
+                    before = rows()
+                if how == 'closed' or old:
                     self.win._close_session(both)
                 elif how == 'behind':
                     self.open('a')
                 self.replace(y, z)
                 if how == 'in front':                       # it is on screen all the time: nobody has opened it again
                     panel = both.grid.panels[1]
-                    panel._reset_pixel_cache()
-                    self.win.statusBar().clearMessage()
                     self.drag(panel, (size * .5, size * .5), (size * .52, size * .52), (size * .56, size * .56))
-                    self.assertEqual((marks(), rows(), self.said()), ([[100], [100]], before, dv.tr('mark_replaced')))
-                    self.assertIsNone(panel._new_mark('roi', shape[::2]))
-                    self.assertIsNone(panel._new_mark('measure', shape[::2]))
+                    self.assertEqual((marks(), rows(), self.said()), ([[100], []], before, dv.tr('mark_look_again')))
                 self.assertTrue(self.compare(x, y))
-                self.assertEqual(self.win._session is both, how != 'closed')
-                self.assertEqual(marks(), [[], []] if size > 100 else [[], []])
+                self.assertEqual(self.win._session is both, how in ('behind', 'in front'))
+                self.assertEqual(marks(), [[] if old else [100], []])
                 draw(self.win.viewer_grid.panels[1])
-                self.assertEqual(marks(), [[], []] if size > 100 else [[], [900]])
+                self.assertEqual(marks(), [[] if old else [100], [900]])
                 self.assertEqual(rows()[:len(before)], before)
-                self.assertEqual(len(rows()) - len(before), int(size < 100))
+                self.assertEqual(len(rows()) - len(before), 1)
                 self.win._close_session(self.win._session)
                 self.win = self.window()
                 self.open(x)
@@ -1878,7 +1893,7 @@ class TwoStudies(ToolCase):
                 x, y = f'x{library}', f'y{library}'
                 for folder, value in (x, 100), (y, 900):
                     path = os.path.join(self.data, folder, '1.dcm')
-                    write_file(path, modality='MR', study_uid=None, series_uid=None, sop_uid=None)
+                    write_file(path, modality='MR', study_uid=None, series_uid=None, sop_uid='1.2.3.4')
                     change(path, StudyInstanceUID=None, SeriesInstanceUID=None, SOPInstanceUID=None,
                            PixelData=np.full((64, 64), value, np.uint16).tobytes())
                 if not library:
@@ -1996,7 +2011,9 @@ class TwoStudies(ToolCase):
         self.assertTrue(self.compare('one', 'again'))
         self.assertEqual(means(), [[old], [old]])
         self.assertTrue(self.compare('one', 'two'))
-        self.assertEqual(means(), [[], []])                 # (it does not say on which of them it was drawn)
+        self.assertEqual(means(), [[old], []])
+        self.as_v412()
+        self.assertEqual(means(), [[], []])                 # (now it does not say on which of them it was drawn)
         self.win.sync_manager.ctrl_clear()
         for panel in self.win.viewer_grid.panels:
             self.drag(panel, (30, 30), (35, 35), (44, 44))
@@ -2471,10 +2488,51 @@ class Saving(ToolCase):
             panel.bring(5)
             for what in 'active', 'whole':
                 self.assertFalse(self.win.saver.write_slides(os.path.join(self.out, 'a.pptx'), what))
-            self.win._toggle_key_image()
+            self.win.marks.toggle_key(panel.series[5], (40, 400))               # from when it could be read
+            self.assertIsNotNone(panel.key_mark())
             self.assertFalse(self.win.saver.write_slides(os.path.join(self.out, 'a.pptx'), 'keys'))
         self.assertEqual(os.listdir(self.out), ['a.gif'])
         self.assertEqual(len(self.movie('b.gif', [0, 1, 2])), 3)            # those without it can be saved
+
+    def test_an_image_of_another_patient_by_now(self):
+        """Its file was replaced after the study was opened: not under the name of the one before."""
+        panel = self.open('a2')[0]
+        change(os.path.join(self.data, 'a2', 's1', '005.dcm'), PatientName='OTHER^ONE', PatientID='9')
+        panel._reset_pixel_cache()
+        panel.bring(0)
+        with mock.patch.object(QMessageBox, 'warning') as warning:
+            self.movie('a.gif', tags=True)
+        self.assertEqual([c[0][2] for c in warning.call_args_list], [dv.tr('save_unreadable').format(image='Img 6 / 12')])
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_from_a_film(self):
+        """Of an endoscopy, which is a film already"""
+        write_film(os.path.join(self.data, 'es', '1.dcm'), film('h264_mp4'), 102)
+        panel = self.open('es')[0]
+        self.assertEqual(len(panel.series), FRAMES)
+        frames = self.movie('a.gif', [0, 7, 39, 20])
+        self.assertEqual(len(frames), 4)
+        rows, columns = frames[0].shape[:2]
+        seen = [number_of(f[np.arange(64) * rows // 64][:, np.arange(96) * columns // 96]) for f in frames]
+        self.assertEqual(seen, [0, 7, 39, 20])
+        write_film(os.path.join(self.data, 'es', '2.dcm'), film('hevc_ts'), 107, series_number=2)
+        pair = self.open('es')[:2]                              # and all panels, those that are linked going along
+        for p in pair:
+            self.win.sync_manager.ctrl_toggle(p)
+        stage = hv_save._Stage(self.win)
+        self.addCleanup(stage.close)
+        for k in (7, 39, 20):
+            stage.go(k)
+            self.assertEqual([number_of(p._get_pixel(p.idx)) for p in stage.grid.panels[:2]], [k, k])
+            self.assertEqual([p.idx for p in stage.grid.panels[:2]], [k, k])
+            self.assertEqual([p.wanted() for p in stage.grid.panels[:2]], [None, None])
+        panel = pair[0]
+        panel.show_frame(13)
+        self.win._toggle_key_image()
+        path = os.path.join(self.out, 'a.pptx')
+        self.assertTrue(self.win.saver.write_slides(path, 'keys'))
+        with zipfile.ZipFile(path) as z:
+            self.assertEqual(sum('slides/slide' in n and n.endswith('.xml') for n in z.namelist()), 1)
 
     def test_names_in_the_pixels_are_pointed_out(self):
         """For what is to be saved, not for the panel that happens to be active."""

@@ -471,6 +471,7 @@ STRINGS = {
         'lib_ms_none':      "저장할 측정값이 없습니다. 거리, 각도, 타원, 다각형으로 잰 것이 표에 들어갑니다.",
         'lib_ms_done':      "측정값 {n}개를 저장했습니다: {path}",
         'lib_ms_names':     "측정값 {n}개를 저장했습니다. 환자 이름과 ID가 들어 있습니다: {path}",
+        'lib_ms_reading':   "잰 영상을 읽고 있습니다. 어느 파일에서 잰 것인지 영상으로 확인합니다.",
         'lib_ms_unknown':   "측정값 {n}개는 누구의 영상에서 잰 것인지 확실하지 않아, 표에 환자 이름이나 ID를 비워 두었습니다(파일에 원래 비어 있던 것은 세지 않았습니다).\n\n잰 영상의 파일이 등록한 폴더에 없거나 스캔한 뒤에 바뀌었습니다. 또는 UID가 같은 파일이 여럿이고 적힌 이름이나 ID가 서로 다릅니다.\n\n파일을 옮기거나 바꾼 적이 있으면 폴더를 다시 스캔한 뒤 저장해 보세요.",
         'lib_ms_elsewhere': "측정값 {n}개는 이 컬렉션에 든 영상에서 잰 것인지 확실하지 않아 표에 넣지 않았습니다.\n\n잰 영상의 파일이 이 컬렉션에 없거나, 읽을 수 없거나, 스캔한 뒤 또는 검사를 연 뒤에 바뀌었습니다. 또는 UID가 같고 내용이 다른 파일이 등록한 다른 폴더에 있습니다. 그 폴더의 드라이브가 연결되어 있지 않으면 비교할 수 없습니다.\n\n드라이브를 연결하거나, 컬렉션을 다시 스캔하고 검사를 다시 연 뒤 저장해 보세요.",
         'lib_ms_head':      "환자|ID|검사일|검사명|종류|시리즈 번호|시리즈|영상 번호|프레임|측정|길이 (mm)|길이 (px)|각도 (°)|면적 (mm²)|면적 (px²)|평균|표준편차|최소|최대|단위|Study UID|SOP Instance UID",
@@ -844,6 +845,7 @@ STRINGS = {
         'lib_ms_none':      "There is nothing to save. The table holds distances, angles, ellipses and polygons.",
         'lib_ms_done':      "{n} measurements saved: {path}",
         'lib_ms_names':     "{n} measurements saved. The file holds patient names and IDs: {path}",
+        'lib_ms_reading':   "Reading the images that were measured, to see from them which file each measurement belongs to.",
         'lib_ms_unknown':   "For {n} of the measurements it is not certain whose image they were made on. The name or the ID of the patient is left empty in the table (those that are empty in the file itself are not counted).\n\nThe file of the image is not in the registered folders, or was changed after the scan. Or several files have the same UID, and the name or the ID in them is not the same.\n\nIf you moved or changed files, scan the folder again and save once more.",
         'lib_ms_elsewhere': "Measurements left out of the table: {n}. It is not certain that they were made on an image in this collection.\n\nThe file of the image is not in this collection, cannot be read, or was changed after the scan or after the study was opened. Or a file in another registered folder has the same UID and other contents. If the drive of that folder is not connected, they cannot be compared.\n\nConnect the drive, or scan the collection and open the study again, and save once more.",
         'lib_ms_head':      "Patient|ID|Date|Description|Modality|Series no.|Series|Image no.|Frame|Measured with|Length (mm)|Length (px)|Angle (°)|Area (mm²)|Area (px²)|Mean|SD|Min|Max|Unit|Study UID|SOP Instance UID",
@@ -1217,6 +1219,7 @@ STRINGS = {
         'lib_ms_none':      "No hay nada que guardar. La tabla contiene distancias, ángulos, elipses y polígonos.",
         'lib_ms_done':      "{n} mediciones guardadas: {path}",
         'lib_ms_names':     "{n} mediciones guardadas. El archivo contiene nombres e ID de pacientes: {path}",
+        'lib_ms_reading':   "Se están leyendo las imágenes medidas, para comprobar con ellas a qué archivo pertenece cada medición.",
         'lib_ms_unknown':   "No es seguro de quién es la imagen de {n} de las mediciones. En la tabla, el nombre o el ID del paciente queda vacío (no se cuentan los que ya están vacíos en el archivo).\n\nEl archivo de la imagen no está en las carpetas registradas o cambió después del escaneo. O bien varios archivos tienen el mismo UID y el nombre o el ID que contienen no coincide.\n\nSi ha movido o cambiado archivos, vuelva a escanear la carpeta y guarde de nuevo.",
         'lib_ms_elsewhere': "Mediciones que no se han incluido en la tabla: {n}. No es seguro que se hicieran en una imagen de esta colección.\n\nEl archivo de la imagen no está en esta colección, no se puede leer o cambió después del escaneo o después de abrir el estudio. O bien un archivo de otra carpeta registrada tiene el mismo UID y un contenido distinto. Si la unidad de esa carpeta no está conectada, no se pueden comparar.\n\nConecte la unidad, o vuelva a escanear la colección y a abrir el estudio, y guarde de nuevo.",
         'lib_ms_head':      "Paciente|ID|Fecha|Descripción|Modalidad|N.º de serie|Serie|N.º de imagen|Fotograma|Medido con|Longitud (mm)|Longitud (px)|Ángulo (°)|Área (mm²)|Área (px²)|Media|DE|Mín.|Máx.|Unidad|Study UID|SOP Instance UID",
@@ -1590,6 +1593,7 @@ STRINGS = {
         'lib_ms_none':      "保存する計測値がありません。表には距離、角度、楕円、多角形で測ったものが入ります。",
         'lib_ms_done':      "計測値 {n} 件を保存しました: {path}",
         'lib_ms_names':     "計測値 {n} 件を保存しました。患者の氏名と ID が含まれています: {path}",
+        'lib_ms_reading':   "計測した画像を読み込んでいます。どのファイルで測ったものかを画像で確認します。",
         'lib_ms_unknown':   "計測値 {n} 件は、だれの画像で測ったものか確かでないため、表の患者名または ID を空にしました (ファイルにもともと書かれていないものは数えていません)。\n\n測った画像のファイルが登録したフォルダーにないか、スキャンの後に変わっています。または、同じ UID のファイルが複数あり、書かれている氏名や ID が異なります。\n\nファイルを移動または変更した場合は、フォルダーを再スキャンしてから保存し直してください。",
         'lib_ms_elsewhere': "計測値 {n} 件は、このコレクションの画像で測ったものか確かでないため、表に入れませんでした。\n\n測った画像のファイルがこのコレクションにないか、読み込めないか、スキャンの後または検査を開いた後に変わっています。または、同じ UID で内容の異なるファイルが登録済みの別のフォルダーにあります。そのフォルダーのドライブが接続されていないと比較できません。\n\nドライブを接続するか、コレクションを再スキャンして検査を開き直してから保存し直してください。",
         'lib_ms_head':      "患者|ID|検査日|検査名|種別|シリーズ番号|シリーズ|画像番号|フレーム|計測|長さ (mm)|長さ (px)|角度 (°)|面積 (mm²)|面積 (px²)|平均|標準偏差|最小|最大|単位|Study UID|SOP Instance UID",
@@ -1963,6 +1967,7 @@ STRINGS = {
         'lib_ms_none':      "没有可保存的测量值。表格包含用距离、角度、椭圆和多边形测得的值。",
         'lib_ms_done':      "已保存 {n} 个测量值: {path}",
         'lib_ms_names':     "已保存 {n} 个测量值，文件中含有患者姓名和 ID: {path}",
+        'lib_ms_reading':   "正在读取测量过的图像，以便通过图像确认每个测量值属于哪个文件。",
         'lib_ms_unknown':   "有 {n} 个测量值无法确定是在哪位患者的图像上测得的，表格中的患者姓名或 ID 已留空（文件中原本为空的不计在内）。\n\n该图像的文件不在已注册的文件夹中，或在扫描后发生了变化；或者有多个文件的 UID 相同，但其中的姓名或 ID 不一致。\n\n如果移动或更改过文件，请重新扫描该文件夹后再保存。",
         'lib_ms_elsewhere': "有 {n} 个测量值无法确定是否在此合集的图像上测得，因此未放入表格。\n\n该图像的文件不在此合集中、无法读取，或在扫描后或打开检查后发生了变化；或者已注册的其他文件夹中有 UID 相同但内容不同的文件。如果该文件夹所在的驱动器未连接，则无法比较。\n\n请连接驱动器，或重新扫描该合集并重新打开检查后再保存。",
         'lib_ms_head':      "患者|ID|检查日期|检查名称|类型|序列号|序列|图像号|帧|测量方式|长度 (mm)|长度 (px)|角度 (°)|面积 (mm²)|面积 (px²)|平均值|标准差|最小值|最大值|单位|Study UID|SOP Instance UID",
@@ -3583,18 +3588,18 @@ class _LeftOutDialog(QDialog):
 
 
 class _ReadingDialog(QDialog):
-    """Files are being read again on a thread: how many of them so far, and a
+    """Files are being read on a thread: how many of them so far, and a
     button to stop.  read() -> that number, or None when it is over."""
 
-    def __init__(self, tr, total, read, parent=None):
+    def __init__(self, tr, title, text, total, read, parent=None):
         super().__init__(parent)
         self._read = read
-        self.setWindowTitle(tr('lib_rescan'))
+        self.setWindowTitle(title)
         self.setMinimumWidth(480)
         box = QVBoxLayout(self)
         box.setContentsMargins(18, 16, 18, 16)
         box.setSpacing(12)
-        text = QLabel(tr('lib_rereading'))
+        text = QLabel(text)
         text.setWordWrap(True)
         self.bar = QProgressBar()
         self.bar.setRange(0, total)
@@ -5339,7 +5344,21 @@ class LibraryPage(QWidget):
         return True
 
     def _read_again(self, files, total):
-        """Read the files of Library.unread(), on a thread: a folder may be on a
+        """Read the files of Library.unread() -> False if the user did not want to wait for it."""
+        done = self._read_here(lambda library, *how: library.read_again(files, *self._executors, *how),
+                               total, self._tr('lib_rescan'), self._tr('lib_rereading'))
+        self.reload()
+        return done
+
+    def _read_looks(self, uids):
+        """The images of these studies on which something was measured: a table of it goes by what
+        they look like -> as _read_again"""
+        files = self._library.looks_to_read(uids)
+        return not files or self._read_here(lambda library, *how: library.read_looks(files, *how), len(files),
+                                            self._tr('lib_ms_menu').rstrip('…'), self._tr('lib_ms_reading'))
+
+    def _read_here(self, work_on, total, title, text):
+        """work_on(library, is_cancelled, progress), on a thread: a folder may be on a
         slow drive -> False if the user did not want to wait for it."""
         read, stop, library = [0], threading.Event(), self._library
         earlier = [t for t, _stop in self._rereads]
@@ -5348,8 +5367,7 @@ class LibraryPage(QWidget):
             try:
                 for t in earlier:                  # one that was stopped ends first: Windows
                     t.join()                       # moves no folder in which a file is open
-                library.read_again(files, *self._executors, stop.is_set,
-                                   lambda n: read.__setitem__(0, n))
+                work_on(library, stop.is_set, lambda n: read.__setitem__(0, n))
             except Exception:
                 traceback.print_exc()              # they stay as they are
             finally:
@@ -5366,12 +5384,11 @@ class LibraryPage(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
         if thread.is_alive():
-            dlg = _ReadingDialog(self._tr, total, lambda: None if self._closed or not thread.is_alive()
-                                 else read[0], self)
+            dlg = _ReadingDialog(self._tr, title, text, total,
+                                 lambda: None if self._closed or not thread.is_alive() else read[0], self)
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 stop.set()                         # it ends after the files it is at: _read_late
             dlg.deleteLater()
-        self.reload()
         return not stop.is_set()
 
     def _stop_reading(self, timeout=15.0):
@@ -6113,7 +6130,7 @@ class LibraryPage(QWidget):
     def measurements_dialog(self, uids, rid=None):
         """Save what was measured in studies, with the entries of the
         collection rid (or a folder, which has none) that a table needs."""
-        if not self._certain(uids) or not (uids := self._still_here(uids)):
+        if not self._certain(uids) or not (uids := self._still_here(uids)) or not self._read_looks(uids):
             return
         rows = []
         for i in sorted(self.model.row_of(uid) for uid in uids):
@@ -6147,6 +6164,8 @@ class LibraryPage(QWidget):
             uid, _at, rid = source.removeprefix('study:').rpartition('@') if source.startswith('study:') else ('',) * 3
             rid = int(rid) if rid.isdecimal() else None
             if rid in self._copies:     # (also while the study is not listed there: see _SEEN)
+                if not self._read_looks([uid]):
+                    return
                 rows += self._measured_in(rid, uid, measured)
                 copies.add(True)
             else:

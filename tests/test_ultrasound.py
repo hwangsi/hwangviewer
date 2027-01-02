@@ -214,7 +214,8 @@ class Frames(Files):
         path = self.path()
         write_us(path, frames=5)
         ds = pydicom.dcmread(path)
-        ds.file_meta.TransferSyntaxUID = '1.2.840.10008.1.2.4.102'       # H.264
+        ds.film = 0, None, 0, 0                                          # H.264 that cannot be decoded
+        ds.file_meta.TransferSyntaxUID = '1.2.840.10008.1.2.4.102'
         (_p, header), = hd.images_of(path, ds)
         self.assertTrue(hd.is_video(header))
         self.assertFalse(hd.is_clip(header))

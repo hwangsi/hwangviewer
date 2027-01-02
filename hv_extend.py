@@ -451,8 +451,7 @@ class Host:
     # ── annotations (hv_marks) ────────────────────────────────
     def marks(self, image):
         """What is on an image, key images too: [mark, ...].  Not to be changed."""
-        marks = self.window.marks
-        return marks.on(marks.key(image))
+        return self.window.marks.on(image)
 
     def new_mark(self, image, kind, points=(), pixels=None, **rest):
         """A mark on an image, measured like one that is drawn, for put_marks -> it,

@@ -8,6 +8,7 @@ indexing threads.
 
 import contextlib
 import ctypes
+import filecmp
 import functools
 import itertools
 import math
@@ -115,12 +116,13 @@ def _is_image_header(ds):
 def stamp_of(path):
     """What tells a file from another one that is put in its place, or written over it: (size, times).
     Its size and time alone do not.  Many programs keep the time of what they copy, and some give all
-    files the same one.  But when it was last changed in any way cannot be put back."""
+    files the same one.  But when it was last changed in any way is not up to them.  (Copying on Windows
+    takes it along: it can be of long ago, and the same again once the first file is back.)"""
     if sys.platform == 'win32':
         with contextlib.suppress(OSError):          # (a drive that cannot say, or no such file)
             return _stamp_on_windows(str(path))
     there = os.stat(path)
-    return there.st_size, there.st_mtime_ns, there.st_ctime_ns
+    return there.st_size, there.st_mtime_ns, 0 if sys.platform == 'win32' else there.st_ctime_ns
 
 
 @functools.lru_cache(1)
@@ -145,7 +147,38 @@ def _stamp_on_windows(path):
                 raise ctypes.WinError(ctypes.get_last_error())
     finally:
         kernel.CloseHandle(file)
-    return sizes[1], times[2], times[0], times[3]   # the end; written, made, changed
+    return sizes[1], times[2], times[0], _since_1970(times[3])      # the end; written, made, changed
+
+
+def _since_1970(time):
+    """A time of Windows in ns, as in os.stat; 0 for none."""
+    return time and (time - 116444736000000000) * 100
+
+
+def changes_in(folder):
+    """{name: the last number of stamp_of()} of the files in a folder, on Windows: os.scandir does not
+    tell there, and to ask for each file takes ten times as long.  Without those of which the drive
+    does not know; OSError if it cannot say anything."""
+    kernel, found = _files_of_windows(), {}
+    handle = ctypes.c_void_p(kernel.CreateFileW(    # to list it, whatever others do with it
+        ctypes.c_wchar_p(os.path.abspath(folder)), 0x1, 7, None, 3, 0x02000000, None))
+    if handle.value in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        buffer = (ctypes.c_int64 * 8192)()          # (64 KB: more is not possible over a network)
+        while kernel.GetFileInformationByHandleEx(handle, 14, buffer, ctypes.sizeof(buffer)):   # FileFullDirectoryInfo
+            data, at, step = bytes(buffer), 0, 1
+            while step:
+                step, _index, _made, _read, _written, changed, _end, _room, kind, length = struct.unpack_from(
+                    '<LL6qLL', data, at)
+                if changed > 0 and not kind & 0x410:        # neither a folder nor a link, which is not what it leads to
+                    found[data[at + 68:at + 68 + length].decode('utf-16-le', 'surrogatepass')] = _since_1970(changed)
+                at += step
+        if ctypes.get_last_error() != 18:           # ERROR_NO_MORE_FILES
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(handle)
+    return found
 
 
 def _without_damage(ds):
@@ -164,8 +197,10 @@ def _read_dicom_header(path_str: str):
             _without_damage(ds)
             if not _is_image_header(ds):
                 return None
-            if frame_count(ds) > 1:
+            if frame_count(ds) > 1 or is_video(ds):
                 ds.pixels_at = f.tell()           # to read single frames from: see _read_frame
+                if is_video(ds):
+                    ds.film = _about_film(path_str, ds, f.seek(0, os.SEEK_END))
         _ = str(getattr(ds, 'SeriesInstanceUID', None) or '')
         return (path_str, ds)
     except Exception:
@@ -289,15 +324,43 @@ def _lacks_its_end(f):
         return True
 
 
+_FILM = re.compile(r'1\.2\.840\.10008\.1\.2\.4\.10\d')
+
+
 def is_video(ds):
-    """MPEG-2, H.264 or H.265 inside a DICOM file: there is no decoder for these here."""
-    return re.match(r'1\.2\.840\.10008\.1\.2\.4\.10\d', _transfer_syntax(ds)) is not None
+    """MPEG-2, H.264 or H.265 inside a DICOM file: that is for hv_video, not for pydicom."""
+    return _FILM.match(_transfer_syntax(ds)) is not None
+
+
+_FILM_READ_WHOLE = 200 << 20
+
+
+def _about_film(path_str, ds, size):
+    """(frames, frames a second or None, rows, columns).  What the film itself says goes before the
+    header (PS3.5, 8.2.5).  To count them all of it is read, though not decoded: of a large one the
+    number in the header is believed."""
+    import hv_video
+    try:
+        n, *rest = hv_video.look_at(path_str, _pixel_source(ds), size <= _FILM_READ_WHOLE or 'NumberOfFrames' not in ds)
+        return (frame_count(ds) if n is None else n), *rest
+    except Exception:
+        return 0, None, 0, 0
+    finally:
+        _close_films_of_a_worker()
+
+
+def _close_films_of_a_worker():
+    """There may be many workers, and none of them knows what it will be asked for next."""
+    if 'hv_video' in sys.modules and multiprocessing.parent_process() is not None:
+        sys.modules['hv_video'].close_films()
 
 
 def is_slow(ds):
     """Compressed in a way that takes long to decode, during which no other
-    thread gets a turn: neither uncompressed nor the JPEG that hv_jpeg does."""
-    return re.fullmatch(r'1\.2\.840\.10008\.1\.2(\.1|\.2|\.1\.99|\.4\.50|\.4\.51)?', _transfer_syntax(ds)) is None
+    thread gets a turn: neither uncompressed nor the JPEG that hv_jpeg does.  (Nor a film:
+    the frames of one are decoded one after another, by whoever has it open.)"""
+    return re.fullmatch(r'1\.2\.840\.10008\.1\.2(\.1|\.2|\.1\.99|\.4\.50|\.4\.51|\.4\.10\d(\.1)?)?',
+                        _transfer_syntax(ds)) is None
 
 
 # ─────────────────────────────────────────────────────────────
@@ -373,18 +436,23 @@ def images_of(path, ds):
 
 
 def _frames_of(ds):
-    n = frame_count(ds)
+    n, film = frame_count(ds), getattr(ds, 'film', None)
     groups = ds.get('PerFrameFunctionalGroupsSequence') or ()
-    if (n < 2 and not groups) or is_video(ds):
+    if film is not None:
+        n = film[0]
+    if n < 2 and not (groups and n):
         return None
     shared = (ds.get('SharedFunctionalGroupsSequence') or (None,))[0]
     source = _pixel_source(ds)
     common = _values_of_frame(None, shared)
+    if film is not None and film[2:] != (ds.get('Rows'), ds.get('Columns')):
+        # No scale is certain for pixels that are not those which the header speaks of.
+        common.update(Rows=film[2], Columns=film[3], PixelSpacing=None, SequenceOfUltrasoundRegions=None)
     frames = [Frame(ds, i, n, _values_of_frame(groups[i], shared) if i < len(groups) else common, source)
               for i in range(n)]
     kinds = {(tuple(f.own.get('ImagePositionPatient') or ()), f.own.get('DiffusionBValue')) for f in frames}
     if n > 1 and len(kinds) < 2:
-        rate = frame_rate(ds)
+        rate = frame_rate(ds) or film and film[1]
         for f in frames:
             f.clip, f.rate = True, rate
     return frames
@@ -397,6 +465,12 @@ def is_clip(ds):
 def image_starts(images):
     """Where each image begins in such a list; a clip counts as one image."""
     return [i for i, (_path, ds) in enumerate(images) if not is_clip(ds) or ds.frame == 0]
+
+
+def middle_frame(path, ds):
+    """The frame of a clip that stands for it in the lists.  Of a large film the first: to find
+    another one, all of it would have to be read."""
+    return 0 if is_video(ds.ds) and os.path.getsize(path) > _FILM_READ_WHOLE else ds.frames // 2
 
 
 def image_key(image):
@@ -482,6 +556,11 @@ def _look_up(arr, lut):
 def _pixel_source(ds):
     """What it takes to read single frames without going through the header
     again, which takes seconds when that describes thousands of frames."""
+    if is_video(ds):
+        grey = not is_colour(ds)
+        return {'syntax': str(_transfer_syntax(ds)), 'at': getattr(ds, 'pixels_at', None), 'grey': grey,
+                'options': {'photometric_interpretation': 'MONOCHROME2' if grey else 'RGB', 'bits_stored': 8},
+                'palette': None, 'rescale': _rescale(ds), 'lut': None}
     from pydicom.pixels.utils import as_pixel_options
     options = as_pixel_options(ds)
     try:
@@ -505,6 +584,9 @@ def _decoder(syntax, without_qt):
 
 def _read_frame(path_str, frame, source, without_qt=False):
     """One frame as it is stored (in RGB if it is in colour)."""
+    if _FILM.match(source['syntax']):
+        import hv_video
+        return hv_video.read_frame(path_str, frame or 0, source)
     decoder = _decoder(source['syntax'], without_qt)
     if source['at'] is not None:
         from pydicom.pixels import get_decoder
@@ -556,7 +638,10 @@ def _read_pixel_array(path_str: str, frame=None, source=None, rescale=None, with
     Of a multi-frame file only the one frame is read and decoded.
     without_qt: exactly the values that the workers get, in this process too."""
     try:
-        if source is None:
+        if source is None and _is_film(path_str):
+            source = _pixel_source(_read_dicom_header(path_str)[1])
+            arr = _read_frame(path_str, frame, source)
+        elif source is None:
             ds = pydicom.dcmread(path_str, force=True)
             source = _pixel_source(ds)
             decoder = _decoder(source['syntax'], without_qt)
@@ -572,6 +657,31 @@ def _read_pixel_array(path_str: str, frame=None, source=None, rescale=None, with
                          None if rescale else source['lut'])
     except Exception:
         return None
+
+
+def read_pixels(path_str, *of_frame):
+    """(_read_pixel_array, stamp_of the file, None if it has gone since).  That comes after it: a file
+    that is replaced meanwhile is not taken for the one before."""
+    arr = _read_pixel_array(path_str, *of_frame)
+    with contextlib.suppress(OSError):
+        return arr, stamp_of(path_str)
+    return arr, None
+
+
+_LOSSY = frozenset(f'1.2.840.10008.1.2.4.{n}' for n in (50, 51, 52, 53, 54, 55, 56, 81, 91, 93, 203))
+
+
+def is_lossy(ds):
+    """Whether the pixels are not quite those that were taken: another program, or one that decodes it
+    in another way, can have slightly different ones of the same image."""
+    return (str(ds.get('LossyImageCompression') or '').strip() == '01' or is_video(ds)
+            or _transfer_syntax(getattr(ds, 'ds', ds)) in _LOSSY)
+
+
+def _is_film(path_str):
+    with open(path_str, 'rb') as f:
+        return _FILM.search(f.read(4096).decode('latin-1')) is not None \
+            and is_video(pydicom.dcmread(path_str, stop_before_pixels=True, force=True))
 
 
 def luminance(arr):
@@ -688,8 +798,11 @@ def _thumbnail(path_str: str, *of_frame):
             found = _read_dicom_header(path_str)
             images = images_of(path_str, found[1]) if found else []
             if images:
-                ds = images[len(images) // 2][1]
-                path_str, *of_frame = _pixel_args(images[len(images) // 2])
+                k = len(images) // 2
+                if is_clip(images[0][1]):
+                    k = middle_frame(path_str, images[0][1])
+                ds = images[k][1]
+                path_str, *of_frame = _pixel_args(images[k])
         else:                           # (not its header again: that can take seconds)
             ds = {'PhotometricInterpretation': of_frame[1]['options'].get('photometric_interpretation')}
         arr = _read_pixel_array(path_str, *of_frame)
@@ -706,6 +819,8 @@ def _thumbnail(path_str: str, *of_frame):
         return arr.shape[1], arr.shape[0], arr.tobytes()
     except Exception:
         return None
+    finally:
+        _close_films_of_a_worker()
 
 
 # ─────────────────────────────────────────────────────────────
@@ -817,11 +932,47 @@ _NON_DICOM_EXTS = frozenset({
 _NON_DICOM_NAMES = frozenset({'dicomdir', 'thumbs.db', 'desktop.ini', 'autorun.inf'})
 
 
+def may_lack_dcm(path):
+    """Whether a file that lies among *.dcm may be an image, too, by its name: IM00012,
+    1.2.840.113619.2, scan.IMA."""
+    return re.fullmatch(r'(\.(\d+|ima|dic|dicom))?', os.path.splitext(path)[1].lower()) is not None
+
+
+def without_twins(headers):
+    """[(path, header)] without the images that are there twice, as IM1 and as IM1.dcm, in one folder."""
+    def name(path, ds):
+        uid = str(ds.get('SOPInstanceUID') or '')
+        return (os.path.dirname(path), uid or os.path.getsize(path), *(str(ds.get(tag) or '') for tag in (
+            'StudyInstanceUID', 'SeriesInstanceUID', 'InstanceNumber', 'PatientID', 'PatientName', 'PatientBirthDate',
+            'StudyDate')))
+
+    def is_dcm(path):
+        return str(path).lower().endswith('.dcm')
+    folders = {os.path.dirname(path) for path, _ds in headers if is_dcm(path)}
+    lacking = {str(path) for path, _ds in headers if not is_dcm(path) and os.path.dirname(path) in folders}
+    if not lacking:
+        return headers
+    there = {}
+    for path, ds in headers:
+        if is_dcm(path):
+            with contextlib.suppress(OSError):
+                there.setdefault(name(path, ds), []).append(path)
+
+    def is_twin(path, ds):
+        with contextlib.suppress(OSError):
+            others = there.get(name(path, ds), ())
+            return bool(others) and (bool(ds.get('SOPInstanceUID')) or any(
+                filecmp.cmp(path, other, shallow=False) for other in others))
+        return False
+    return [(path, ds) for path, ds in headers if str(path) not in lacking or not is_twin(path, ds)]
+
+
 def _collect_dicom_candidates(p: Path):
     """Files to header-scan under p.
 
-    In each folder *.dcm files win if there are any, otherwise every file that is not
-    obviously something else, as in the library.  Extensions are compared
+    Of a folder with *.dcm files those, and what may be an image without that in its name
+    (may_lack_dcm); of others every file that is not obviously something else.  As in the
+    library.  Extensions are compared
     case-insensitively in a single walk: the old rglob("*.dcm") + rglob("*.DCM")
     matched every file twice on Windows, whose glob ignores case, doubling the scan
     and every slice in the stack."""
@@ -838,7 +989,7 @@ def _collect_dicom_candidates(p: Path):
                 dcm.append(Path(root, name))
             elif ext not in _NON_DICOM_EXTS and name.lower() not in _NON_DICOM_NAMES:
                 other.append(Path(root, name))
-        found += dcm or other
+        found += dcm + [path for path in other if may_lack_dcm(path)] if dcm else other
     return sorted(found)
 
 

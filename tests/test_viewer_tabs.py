@@ -872,6 +872,7 @@ class ViewerTabTests(Waits, unittest.TestCase):
             reading.append(path)
             time.sleep(0.5)
             reading.remove(path)
+            return None, None
 
         def trash(path):                              # Windows does not move an open file
             tries.append(path)
@@ -884,7 +885,7 @@ class ViewerTabTests(Waits, unittest.TestCase):
             page._view = page.proxy.view = ('root', rid)
             page._refilter()
             self.open_study(self.uid_a)
-            with mock.patch.object(dv, '_read_pixel_array', slow_read):
+            with mock.patch.object(dv, 'read_pixels', slow_read):
                 panel = self.win.viewer_grid.panels[0]
                 panel._reset_pixel_cache()
                 panel._schedule_prefetch()
