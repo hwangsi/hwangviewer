@@ -28,7 +28,8 @@ import hv_export as hve                                                     # no
 import hv_nifti                                                             # noqa: E402
 from hv_dicom import _collect_dicom_candidates                              # noqa: E402
 from hv_library import Library                                              # noqa: E402
-from make_dicom import write_file, write_study, write_twins                 # noqa: E402
+from films import film                                                      # noqa: E402
+from make_dicom import write_file, write_film, write_study, write_twins     # noqa: E402
 
 
 def files_in(folder):
@@ -79,6 +80,21 @@ class ExportCase(unittest.TestCase):
     def assertClean(self):
         """No half-written files, and no folders for the workers to look into."""
         self.assertFalse([n for n in files_in(self.tmp) if n.endswith('.part')])
+
+
+class Films(ExportCase):
+    def test_a_film_leaves_as_it_is(self):
+        path = os.path.join(self.data, 'es', 'film.dcm')
+        study = write_film(path, film('h264_ts'), 102, patient_id='P3')
+        self.lib.scan_root(self.root)
+        res = self.export('dicom', self.plans(study))
+        self.assertEqual((res['new'], res['failed'], res['skipped']), (1, 0, []))
+        there, = (os.path.join(d, n) for d, _s, names in os.walk(self.out) for n in names if n != 'DICOMDIR')
+        with open(path, 'rb') as a, open(there, 'rb') as b:
+            self.assertEqual(a.read(), b.read())
+        shutil.rmtree(self.out)
+        res = self.export('nifti', self.plans(study))
+        self.assertEqual((res['new'], [s[-2:] for s in res['skipped']]), (0, [('color', 1)]))
 
 
 class Plans(ExportCase):

@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hv_library                                   # noqa: E402
 from hv_library import Library                      # noqa: E402
-from make_dicom import numbers_again, write_file, write_study, write_twins      # noqa: E402
+from make_dicom import numbers_again, write_file, write_over, write_study, write_twins      # noqa: E402
 from pydicom import Dataset, dcmread                # noqa: E402
 from pydicom.dataelem import RawDataElement          # noqa: E402
 from pydicom.tag import Tag                          # noqa: E402
@@ -35,7 +35,8 @@ from pydicom.valuerep import PersonName              # noqa: E402
 def as_version(version, db_path):
     """Make an index file as an earlier version wrote it.  2 (v4.3 to v4.9.0):
     a series is known by its UID alone, and is of the study that was read last;
-    1: no study_root.subdir either."""
+    1: no study_root.subdir either.  The folders were added when their files had been
+    there for days."""
     conn = sqlite3.connect(db_path)
     conn.executescript("""
         CREATE TABLE s(series_uid TEXT PRIMARY KEY, study_uid TEXT NOT NULL,
@@ -48,6 +49,7 @@ def as_version(version, db_path):
         INSERT INTO f SELECT file.id, root_id, relpath, size, mtime_ns, sop_uid, series_uid, instance_number
             FROM file LEFT JOIN series ON series.id = series_id;
         DROP TABLE file; ALTER TABLE f RENAME TO file; CREATE INDEX file_series ON file(series_uid, root_id);
+        UPDATE root SET added_at = added_at + 2 * 86400;
         DROP TABLE series; ALTER TABLE s RENAME TO series; CREATE INDEX series_study ON series(study_uid);
         CREATE TABLE old AS SELECT * FROM study_root;
         DROP TABLE study_root;
@@ -315,6 +317,120 @@ class ScanTests(LibraryCase):
         rid = self.add()
         self.lib.scan_root(rid)
         self.assertEqual(set(self.by_uid()), {a, b})
+
+    def test_another_file_of_the_same_size_and_time(self):
+        """Programs that copy keep the time, and some give all files the same one."""
+        place, other = os.path.join(self.data, 'a'), os.path.join(self.tmp, 'b')
+        write_study(place, patient_name='KIM^ONE', patient_id='0001')
+        uid, _series = write_study(other, patient_name='LEE^TWO', patient_id='0002')
+        rid = self.add()
+        self.lib.scan_root(rid)
+        for k in range(1, 5):
+            write_over(os.path.join(place, 'S001', f'IM000{k}.dcm'), os.path.join(other, 'S001', f'IM000{k}.dcm'))
+        res = self.lib.scan_root(rid)
+        self.assertEqual((res['read'], res['added']), (4, 4))
+        self.assertEqual([(s['study_uid'], s['patient_id'], s['n_images']) for s in self.lib.studies()], [(uid, '0002', 4)])
+        self.assertEqual(self.lib.scan_root(rid)['read'], 0)
+
+        os.chmod(os.path.join(place, 'S001', 'IM0001.dcm'), 0o600)      # touched, by a virus scanner for one
+        res = self.lib.scan_root(rid)
+        self.assertIn((res['read'], res['added']), ((1, 0), (0, 0)))
+        self.assertEqual(self.lib.scan_root(rid)['read'], 0)
+
+    def test_a_drive_that_does_not_say_when_a_file_was_changed(self):
+        write_study(os.path.join(self.data, 'a'))
+        rid = self.add()
+        with mock.patch.object(hv_library.sys, 'platform', 'win32'), \
+                mock.patch.object(hv_library, 'changes_in', side_effect=OSError(1, 'no such thing')):
+            self.assertEqual([self.lib.scan_root(rid)['read'] for _ in range(2)], [4, 0])
+        self.assertEqual([self.lib.scan_root(rid)['read'] for _ in range(2)], [4, 0])      # (it does now)
+
+    def test_an_index_that_does_not_know_when_files_were_changed(self):
+        """Up to v4.12.  What has not been changed since its folder was added is not read again."""
+        write_study(os.path.join(self.data, 'a'), patient_id='0001')
+        rid = self.add(os.path.join(self.data, 'a'))
+        self.lib.scan_root(rid)
+
+        def forget(days):
+            with self.lib._conn() as conn:
+                conn.execute("UPDATE file SET changed=NULL")
+                conn.execute("UPDATE root SET added_at=?", (time.time() + days * 86400,))
+        forget(2)
+        self.assertEqual(self.scan(rid)[0], (0, 0, 0, 0))
+        self.assertEqual(self.lib._conn().execute("SELECT COUNT(*) FROM file WHERE changed IS NULL").fetchone(), (0,))
+        for days in (0, -30):
+            forget(days)
+            self.assertEqual(self.scan(rid)[0], (4, 0, 0, 0))
+            self.assertEqual(self.scan(rid)[0], (0, 0, 0, 0))
+        forget(-30)
+        outer, how, _inner = self.lib.add_root(self.data)
+        self.assertEqual(how, 'merged')
+        self.assertLess(self.lib._conn().execute("SELECT added_at FROM root WHERE id=?", (outer,)).fetchone()[0],
+                        time.time() - 29 * 86400)
+        self.assertEqual(self.scan(outer)[0], (4, 0, 0, 0))
+
+    def test_v4_12_can_still_open_it(self):
+        write_study(os.path.join(self.data, 'a'))
+        rid = self.add()
+        self.lib.scan_root(rid)
+        with self.lib._conn() as conn:          # as it writes a file again
+            conn.execute("INSERT INTO file(root_id, relpath, size, mtime_ns, sop_uid, series_id, instance_number, patient) "
+                         "SELECT root_id, relpath, 1, 1, sop_uid, series_id, instance_number, patient FROM file WHERE true "
+                         "ON CONFLICT(root_id, relpath) DO UPDATE SET size=excluded.size, mtime_ns=excluded.mtime_ns")
+        self.assertEqual(self.scan(rid)[0][0], 4)
+        self.assertEqual(hv_library.SCHEMA_VERSION, 3)
+
+    def test_images_without_dcm_among_those_with_it(self):
+        """Those are listed, too, unless they are the same ones twice."""
+        folder = os.path.join(self.data, 'a')
+        uid, (series,) = write_study(folder, series=[(1, 'Ax', 3)])
+        folder = os.path.join(folder, 'S001')
+        for name, k in (('IM0004', 4), ('1.2.840.5', 5), ('IM0006.IMA', 6)):
+            write_file(os.path.join(folder, name), study_uid=uid, series_uid=series, instance_number=k)
+        for name in ('README', 'notes.txt', 'IM0007.bak'):
+            with open(os.path.join(folder, name), 'w') as f:
+                f.write('this is not DICOM\n' * 50)
+        for k in (1, 2):
+            shutil.copy(os.path.join(folder, f'IM000{k}.dcm'), os.path.join(folder, f'IM000{k}'))
+        rid = self.add()
+        res = self.lib.scan_root(rid)
+        self.assertEqual((res['files'], res['read'], res['added']), (9, 9, 6))
+        self.assertEqual(self.by_uid()[uid]['n_images'], 6)
+        self.assertEqual(len(self.lib.study_files(uid, rid)), 6)
+        self.assertEqual(self.scan(rid)[0], (0, 0, 0, 0))
+
+        os.remove(os.path.join(folder, 'IM0001.dcm'))                   # then the other one is the image
+        self.assertEqual(self.scan(rid)[0][:3], (2, 1, 1))
+        self.assertEqual(self.by_uid()[uid]['n_images'], 6)
+        write_file(os.path.join(folder, 'IM0002.dcm'), study_uid=uid, series_uid=series, instance_number=9)
+        self.scan(rid)
+        self.assertEqual(self.by_uid()[uid]['n_images'], 7)             # and these are two images
+        self.assertEqual(self.scan(rid)[0], (0, 0, 0, 0))
+
+    def test_one_that_was_left_out_is_not_forgotten(self):
+        uid, _series = write_study(os.path.join(self.data, 'a'), series=[(1, 'Ax', 1)])
+        one = os.path.join(self.data, 'a', 'S001', 'IM0001.dcm')
+        twin = shutil.copy(one, one[:-4])
+        rid = self.add()
+        self.scan(rid)
+        os.remove(one)
+        self.assertEqual(self.scan(rid, closed=[twin])[0], (1, 0, 1, 1))
+        self.assertEqual(self.scan(rid)[1], {'Test study': 1})
+
+    def test_those_without_uids_are_compared(self):
+        folder = os.path.join(self.data, 'old')
+        for k in (1, 2):
+            path = os.path.join(folder, f'{k}.dcm')
+            write_file(path, study_uid=None, series_uid=None, instance_number=k)
+            ds = dcmread(path)
+            del ds.SOPInstanceUID
+            ds.save_as(path)
+        shutil.copy(os.path.join(folder, '1.dcm'), os.path.join(folder, '1'))
+        ds.PixelData = ds.PixelData[::-1]                               # another image of the same number
+        ds.save_as(os.path.join(folder, '2'))
+        rid = self.add()
+        self.lib.scan_root(rid)
+        self.assertEqual([s['n_images'] for s in self.lib.studies()], [3])
 
     def test_files_without_uids_group_by_folder(self):
         for k in (1, 2):

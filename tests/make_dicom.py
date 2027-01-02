@@ -6,13 +6,16 @@ Nothing here is real patient data.
 """
 
 import os
+import shutil
 import sys
+import time
 
 import numpy as np
 import pydicom
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.encaps import encapsulate
-from pydicom.uid import ExplicitVRLittleEndian, JPEGBaseline8Bit, generate_uid
+from pydicom.uid import ExplicitVRLittleEndian, JPEGBaseline8Bit
+from pydicom.uid import generate_uid as _any_uid
 
 _SOP_CLASS = {
     'CT': '1.2.840.10008.5.1.4.1.1.2',
@@ -21,10 +24,17 @@ _SOP_CLASS = {
     'CR': '1.2.840.10008.5.1.4.1.1.1',
 }
 _US_CLIP = '1.2.840.10008.5.1.4.1.1.3.1'
+_ENDOSCOPY = '1.2.840.10008.5.1.4.1.1.77.1.1.1'
 
 # What an ultrasound image made here shows in its four quarters (RGB).
 QUARTERS = {'top left': (220, 40, 20), 'top right': (20, 60, 230),
             'bottom left': (30, 200, 60), 'bottom right': (128, 128, 128)}
+
+
+def generate_uid():
+    """Always as long as it can be: one in a hundred of pydicom's is shorter, and two files that are to
+    be of one size are not."""
+    return next(uid for uid in iter(_any_uid, None) if len(uid) == 64)
 
 
 def _pixels(size, k, n):
@@ -203,6 +213,26 @@ def write_us(path, *, colour='RGB', frames=1, compress=None, rows=120, columns=1
     return study_uid
 
 
+def write_film(path, data, syntax, *, frames=40, rows=64, columns=96, pieces=1, tags=None, **ids):
+    """One file with a film in it (see films.py) -> its study UID.  syntax: 102 for 1.2.840.10008.1.2.4.102;
+    frames, rows, columns: what the header says, which need not be so."""
+    study_uid = write_us(path, rows=rows, columns=columns, study_description='Endoscopy', **ids)
+    ds = pydicom.dcmread(path)
+    ds.SOPClassUID = ds.file_meta.MediaStorageSOPClassUID = _ENDOSCOPY
+    ds.Modality = 'ES'
+    ds.PhotometricInterpretation = 'YBR_PARTIAL_420'
+    ds.NumberOfFrames, ds.FrameTime = frames, 40.0
+    for name, value in (tags or {}).items():
+        setattr(ds, name, value)
+    ds.file_meta.TransferSyntaxUID = f'1.2.840.10008.1.2.4.{syntax}'
+    each = -(-len(data) // pieces // 2) * 2
+    ds.PixelData = encapsulate([data[k:k + each] for k in range(0, len(data), each)], has_bot=False)
+    ds['PixelData'].VR = 'OB'
+    ds['PixelData'].is_undefined_length = True
+    ds.save_as(path)
+    return study_uid
+
+
 def write_study(folder, *, series=((1, 'Axial', 4),), ext='.dcm', study_uid=None, **tags):
     """Write one study -> (study_uid, [series_uid, ...]).
 
@@ -217,6 +247,18 @@ def write_study(folder, *, series=((1, 'Axial', 4),), ext='.dcm', study_uid=None
                        study_uid=study_uid, series_uid=suid, series_number=number,
                        series_description=desc, instance_number=k, n_instances=n, **tags)
     return study_uid, series_uids
+
+
+def write_over(path, source):
+    """Another file comes to the place of this one: of the same size, and with the same time."""
+    was = os.stat(path)
+    with open(source, 'rb') as f:
+        new = f.read()
+    assert len(new) == was.st_size, (len(new), was.st_size)
+    time.sleep(0.02)                                # (the clock of a file system has steps)
+    with open(path, 'r+b') as f:
+        f.write(new)
+    os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns))
 
 
 def numbers_again(library):
@@ -279,6 +321,35 @@ def write_mixed(root):
     for b, day in ((0, '20261101'), (1000, '20261102')):
         write_b_value(os.path.join(root, 'nouids', day), b, study_uid='', series_uid='', study_date=day,
                       patient_name='NOUID^DAYS', patient_id='N1')
+
+
+def write_replaced(root):
+    """What can come to the place of a study: before; after, of another patient; uids, of that one and with
+    the UIDs of the first; pixels, the first one processed anew.  The files of all four have the same names,
+    sizes and times.  names: eight images in one folder, half of them without .dcm, and one of the others twice."""
+    for folder, who, uids, inverse in (('before', 1, 1, False), ('after', 2, 2, True), ('uids', 2, 1, True),
+                                       ('pixels', 1, 1, True)):
+        for k in range(1, 9):
+            path, uid = os.path.join(root, folder, f'{k}.dcm'), f'1.2.826.0.1.3680043.8.498.77{uids}'
+            write_file(path, study_uid=uid, series_uid=f'{uid}.1', sop_uid=f'{uid}.1.{k}', instance_number=k, n_instances=8,
+                       patient_name=('FIRST^PATIENT', 'OTHER^PATIENT')[who - 1], patient_id=f'77{who}')
+            if inverse:
+                ds = pydicom.dcmread(path)
+                ds.PixelData = (4095 - ds.pixel_array).astype(np.uint16).tobytes()
+                ds.save_as(path)
+            os.utime(path, (1.8e9, 1.8e9))
+    for k in range(1, 9):
+        path = os.path.join(root, 'names', f'IM{k}' + '.dcm' * (k < 5))
+        write_file(path, study_uid='1.2.826.0.1.3680043.8.498.773', series_uid='1.2.826.0.1.3680043.8.498.773.1',
+                   instance_number=k, n_instances=8, patient_name='HALF^NAMED', patient_id='773')
+    shutil.copy(os.path.join(root, 'names', 'IM1.dcm'), os.path.join(root, 'names', 'IM1'))
+
+
+def write_films(root):
+    """One of each kind that can be in a DICOM file, each in a folder of its own."""
+    from films import film
+    for kind, syntax in {'mpeg2': 100, 'mpeg2_ts': 101, 'h264_ts': 102, 'h264_mp4': 103, 'hevc_ts': 107, 'hevc_10': 108}.items():
+        write_film(os.path.join(root, kind, '1.dcm'), film(kind), syntax, patient_name=f'FILM^{kind.upper()}', patient_id=kind)
 
 
 def _body(x, y, z, lesion):

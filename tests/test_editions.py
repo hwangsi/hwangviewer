@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -175,11 +176,11 @@ class BuildTests(unittest.TestCase):
             return call
         saved = {k: os.environ.pop(k, None) for k in ('HWANG_BUILD_MODE', 'HWANG_EDITION')}
         os.environ.update(env)
+        self.spec = {'SPECPATH': folder, **{k: part(k) for k in ('Analysis', 'PYZ', 'EXE', 'COLLECT')}}
         try:
             # (The version information is made with PyInstaller itself, on Windows only.)
             source = read('HwangViewer.spec').replace("sys.platform == 'win32'", 'False')
-            exec(compile(source, 'HwangViewer.spec', 'exec'),
-                 {'SPECPATH': folder, **{k: part(k) for k in ('Analysis', 'PYZ', 'EXE', 'COLLECT')}})
+            exec(compile(source, 'HwangViewer.spec', 'exec'), self.spec)
         finally:
             for k, v in saved.items():
                 os.environ.pop(k, None)
@@ -196,6 +197,29 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(self.build(HWANG_BUILD_MODE='onedir')['COLLECT']['name'], 'HwangViewer')
         with self.assertRaisesRegex(SystemExit, 'reserch'):                  # not the other one by mistake
             self.build(HWANG_EDITION='reserch')
+
+    def test_what_films_are_played_with(self):
+        """It is packed as hv_video looks for it, and a build without it is none."""
+        import hv_video
+        self.build()
+        tmp = tempfile.mkdtemp(prefix='hvspec-')
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        names = [f'{name}-63.dll' for name in hv_video._LIBRARIES]
+        for name in names[:-1] + ['Qt6Core.dll']:
+            with open(os.path.join(tmp, name), 'wb') as f:
+                f.write(name.encode())
+        with self.assertRaisesRegex(SystemExit, 'swscale'):
+            self.spec['_video_parts'](tmp)
+        with open(os.path.join(tmp, names[-1]), 'wb') as f:
+            f.write(names[-1].encode())
+        path = self.spec['_packed'](self.spec['_video_parts'](tmp), os.path.join(tmp, hv_video.PACKED))
+        with mock.patch.object(sys, '_MEIPASS', tmp, create=True):
+            folder = hv_video._folder()
+            self.assertEqual(sorted(os.listdir(folder)), sorted(names))
+            for name in hv_video._LIBRARIES:
+                self.assertEqual(hv_video._file_of(folder, name), os.path.join(folder, f'{name}-63.dll'))
+            os.remove(path)
+            self.assertEqual(hv_video._folder(), folder)            # a folder build has them like this
 
     def test_the_research_edition(self):
         tmp = tempfile.mkdtemp(prefix='hvspec-')

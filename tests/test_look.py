@@ -510,9 +510,11 @@ class ImageTests(unittest.TestCase):
     def test_a_folder_with_dcm_does_not_hide_the_others(self):
         write_study(os.path.join(self.tmp, 'one'), series=((1, 'A', 2),))
         write_study(os.path.join(self.tmp, 'two'), series=((1, 'B', 3),), ext='')
-        Path(self.tmp, 'one', 'S001', 'readme').write_text('x')     # beside .dcm files: not one of them
+        for name in ('readme.txt', 'thumbs.db', 'readme'):          # beside .dcm files
+            Path(self.tmp, 'one', 'S001', name).write_text('x')
         found = hvd._collect_dicom_candidates(Path(self.tmp))
-        self.assertEqual([len([p for p in found if part in p.parts]) for part in ('one', 'two')], [2, 3])
+        self.assertEqual([len([p for p in found if part in p.parts]) for part in ('one', 'two')], [3, 3])
+        self.assertEqual([p.name for p in found if not hvd._read_dicom_header(p)], ['readme'])     # (it is looked at)
 
 
 class MeasureTests(unittest.TestCase):

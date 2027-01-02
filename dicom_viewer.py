@@ -37,7 +37,7 @@ import numpy as np
 from pathlib import Path
 from datetime import datetime
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, wait, FIRST_COMPLETED
 
 try:
     import pydicom
@@ -46,7 +46,7 @@ except ImportError:
     PYDICOM_OK = False
 
 APP_NAME    = "HwangViewer"
-APP_VERSION = "4.12.0"
+APP_VERSION = "4.13.0"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -55,11 +55,11 @@ APP_VERSION = "4.12.0"
 #  the pool workers and prefetch threads use are unchanged.
 # ─────────────────────────────────────────────────────────────
 from hv_dicom import (
-    _read_dicom_header, _read_dicom_headers, _read_pixel_array, _pixel_args,
+    _read_dicom_header, _read_dicom_headers, _read_pixel_array, read_pixels, _pixel_args,
     _thumbnail, _collect_dicom_candidates, _tag, _fmt_date,
-    _end_with_parent, full_speed, images_of, image_starts, image_key, still, is_clip, is_colour, is_slow, is_video,
+    _end_with_parent, full_speed, images_of, image_starts, image_key, still, is_clip, is_colour, is_slow, is_video, middle_frame,
     header_window, auto_window, own_curve, is_inverse, windowed, luminance, pixel_shape, scale_between, scales_of, AS_STORED,
-    Frame, _number, is_lost, stamp_of,
+    Frame, _number, is_lost, stamp_of, without_twins,
 )
 import hv_look
 from hv_nifti import _diffusion
@@ -113,6 +113,15 @@ def _ensure_pool_warm():
 def _trim_idle_pool():
     if _POOL is not None and time.monotonic() - _pool_last_used > _POOL_IDLE_SECONDS:
         _discard_pool()
+    _let_go_of_films(60)
+
+
+def _let_go_of_films(idle=0, paths=None):
+    """On another thread: one may just be on its way to a frame, and that takes as long as it takes.
+    (hv_video is only there when a film has been opened.)"""
+    if 'hv_video' in sys.modules:
+        with contextlib.suppress(RuntimeError):         # (the program is closing)
+            _prefetch_pool().submit(sys.modules['hv_video'].close_films, idle, paths)
 
 
 def _warm_pool():
@@ -379,8 +388,11 @@ _LEGACY_SETTINGS_PATH = Path(__file__).with_name('settings.json')
 _TRANSLATIONS = {
     'ko': {
         'panel_placeholder':    "시리즈를 목록에서 끌어다 놓거나 더블클릭\n또는 파일/폴더를 여기에 드롭",
-        'panel_video':          "동영상 압축(MPEG·H.264)으로 저장된 영상이라\n이 뷰어에서 열 수 없습니다",
+        'panel_video':          "이 동영상은 열 수 없습니다\n(파일이 손상되었거나 모르는 형식입니다)",
         'panel_unreadable':     "이 영상은 읽을 수 없습니다",
+        'panel_replaced':       "연 뒤에 이 영상의 파일이 다른 것으로 바뀌었습니다\n검사를 다시 열어 주세요",
+        'marks_of_another':     "UID가 같은 다른 영상이나 바뀌기 전의 영상에 그린 주석 {n}개는 이 영상에 보이지 않습니다.",
+        'mark_look_again':      "이 영상의 파일이 바뀌어 다시 읽었습니다. 지금 보이는 영상에 그려 주세요.",
         'clip_tip':             "재생 / 정지 (S), 끌어서 이동",
         'status_no_clip':       "활성 패널에 재생할 클립이 없습니다",
         'area_select_hint':     "✂️  영역을 좌클릭 드래그로 선택하세요  (Esc 취소)",
@@ -473,8 +485,11 @@ _TRANSLATIONS = {
     },
     'en': {
         'panel_placeholder':    "Drag a series here from the list, or double-click it\nor drop file / folder here",
-        'panel_video':          "This image is stored as compressed video (MPEG, H.264),\nwhich this viewer cannot open",
+        'panel_video':          "This video cannot be opened\n(the file is damaged, or of an unknown kind)",
         'panel_unreadable':     "This image cannot be read",
+        'panel_replaced':       "The file of this image has been replaced since it was opened\nPlease open the study again",
+        'marks_of_another':     "{n} annotation(s) are not shown here: they were drawn on another image with the same UID, or on this one before it was changed.",
+        'mark_look_again':      "The file of this image has changed and was read again. Please draw on the image that is shown now.",
         'clip_tip':             "Play / stop (S), drag to move",
         'status_no_clip':       "No clip to play in the active panel",
         'area_select_hint':     "✂️  Click and drag to select area  (Esc to cancel)",
@@ -567,8 +582,11 @@ _TRANSLATIONS = {
     },
     'es': {
         'panel_placeholder':    "Arrastre aquí una serie de la lista, o doble clic en ella\no arrastre archivo/carpeta aquí",
-        'panel_video':          "Esta imagen está guardada como vídeo comprimido (MPEG, H.264)\ny este visor no puede abrirla",
+        'panel_video':          "No se puede abrir este vídeo\n(el archivo está dañado o es de un tipo desconocido)",
         'panel_unreadable':     "No se puede leer esta imagen",
+        'panel_replaced':       "El archivo de esta imagen se ha sustituido por otro desde que se abrió\nVuelva a abrir el estudio",
+        'marks_of_another':     "{n} anotación(es) no se muestran aquí: se hicieron en otra imagen con el mismo UID, o en esta antes de que cambiara.",
+        'mark_look_again':      "El archivo de esta imagen ha cambiado y se ha vuelto a leer. Anote en la imagen que se ve ahora.",
         'clip_tip':             "Reproducir / detener (S), arrastrar para mover",
         'status_no_clip':       "No hay ningún clip en el panel activo",
         'area_select_hint':     "✂️  Arrastre para seleccionar área  (Esc para cancelar)",
@@ -661,8 +679,11 @@ _TRANSLATIONS = {
     },
     'ja': {
         'panel_placeholder':    "シリーズを一覧からドラッグ、またはダブルクリック\nまたはファイル/フォルダをドロップ",
-        'panel_video':          "動画圧縮（MPEG・H.264）で保存された画像のため\nこのビューアでは開けません",
+        'panel_video':          "この動画は開けません\n（ファイルが破損しているか、不明な形式です）",
         'panel_unreadable':     "この画像は読み込めません",
+        'panel_replaced':       "開いた後にこの画像のファイルが別のものに変わりました\n検査を開き直してください",
+        'marks_of_another':     "UIDが同じ別の画像、または変更前の画像に付けた注釈{n}件は、この画像には表示していません。",
+        'mark_look_again':      "この画像のファイルが変わったため、読み直しました。今表示されている画像に付けてください。",
         'clip_tip':             "再生 / 停止 (S)、ドラッグで移動",
         'status_no_clip':       "アクティブパネルに再生できるクリップがありません",
         'area_select_hint':     "✂️  ドラッグで領域を選択  (Esc でキャンセル)",
@@ -755,8 +776,11 @@ _TRANSLATIONS = {
     },
     'zh': {
         'panel_placeholder':    "从列表拖动序列到此处，或双击序列\n或将文件/文件夹拖放至此",
-        'panel_video':          "此图像以视频压缩格式（MPEG、H.264）存储，\n本查看器无法打开",
+        'panel_video':          "无法打开此视频\n（文件已损坏或格式未知）",
         'panel_unreadable':     "无法读取此图像",
+        'panel_replaced':       "打开之后，此图像的文件已被换成别的文件\n请重新打开该检查",
+        'marks_of_another':     "有 {n} 个标注画在 UID 相同的另一幅图像上，或画在更改之前的图像上，因此不在此图像上显示。",
+        'mark_look_again':      "此图像的文件已更改，已重新读取。请在现在显示的图像上标注。",
         'clip_tip':             "播放 / 停止 (S)，拖动可移动",
         'status_no_clip':       "活动面板中没有可播放的片段",
         'area_select_hint':     "✂️  拖动鼠标选择区域  (Esc 取消)",
@@ -1502,7 +1526,7 @@ class _ClipBar(QWidget):
         if clip is not None:
             left, width = self._track()
             part = max(0.0, min(1.0, (x - left) / max(1, width)))
-            self.panel.show_frame(clip[0] + round(part * (clip[1] - clip[0] - 1)))
+            self.panel.go_to(clip[0] + round(part * (clip[1] - clip[0] - 1)))
 
     def mousePressEvent(self, event):
         event.accept()
@@ -1548,10 +1572,11 @@ class _ClipBar(QWidget):
         left, width = self._track()
         p.setBrush(QColor(110, 110, 110))
         p.drawRoundedRect(left, c - 1, width, 3, 1, 1)
-        done = int(width * ds.frame / max(1, ds.frames - 1))
+        wanted = self.panel.wanted()            # (not decoded yet: the picture is still the one before)
+        done = int(width * (ds.frame if wanted is None else self.panel.series[wanted][1].frame) / max(1, ds.frames - 1))
         p.setBrush(QColor(10, 132, 255))
         p.drawRoundedRect(left, c - 1, done, 3, 1, 1)
-        p.setBrush(QColor(235, 235, 235))
+        p.setBrush(QColor(235, 235, 235) if wanted is None else QColor(110, 110, 110))
         p.drawEllipse(QPoint(left + done, c), 5, 5)
         p.end()
 
@@ -1573,16 +1598,12 @@ def _measure(kind, points, image, pixels):
     found = luminance(pixels())
     if found is None:
         return None
-    return hvm.region(kind, points, found, spacing, _unit(ds))
-
-
-def _unit(ds):
-    return 'HU' if str(ds.get('Modality') or '').upper() == 'CT' else 'SI'
+    return hvm.region(kind, points, found, spacing, hvm.unit_of(ds))
 
 
 def _measured_by(ds):
     """All of a header that _measure() goes by, but for the values of the pixels"""
-    return scales_of(ds), pixel_shape(ds), _unit(ds)
+    return scales_of(ds), pixel_shape(ds), hvm.unit_of(ds)
 
 
 def _show_the_same(one, other):
@@ -1636,11 +1657,17 @@ class _Marks(QObject):
         twins: (image UID, study UID) -> the files that have them on the two sides of a comparison,
         each as the images in it, or nothing
 
-        A key names an image: its UID, the frame, and the study UID in its header."""
+        What is drawn on an image is known by its UID, the frame and the study UID.  Another image can
+        have those, too, or come to the place of its file.  So each mark says what the image looked like
+        (hv_marks.look_of), and is on no other one.  Those that were made up to v4.12 do not: where
+        images that are open together have one UID, nobody can say on which of them such a mark is.
+        (Where v4.9.1 to v4.12 knew that, they gave it the content_id of the file in place of the UID.)"""
         super().__init__(parent)
         self._library, self._study_of, self._twins = library, study_of, twins
         self._compared = set()   # (UID, study UID) of a comparison whose files have been looked at
         self._on = {}            # (image UID, frame) -> {id: mark}
+        self._looks = {}         # (path, frame) -> {stamp_of the file: what it looked like}
+        self.others = {}         # image_key -> how many marks of another image it would have, if it had any
         self._ids = {}           # path of a file without a UID of its own -> _stand_in() of it
         self._shared = set()     # (UID, study UID) that different images have
         self._differ = set()     # those of them that a comparison has found
@@ -1660,28 +1687,52 @@ class _Marks(QObject):
     def _study_in(ds):
         return str(ds.get('StudyInstanceUID') or '').strip()
 
-    def key(self, image, make=False):
-        """The key of a (path, header), or None: the file has no UID of its own, or nothing tells it
-        from another.  make: work out something that stands for it; this reads the file."""
-        uid, frame = hvm.image_of(image)
-        study = self._study_in(image[1])
-        if (uid, study) in self._differ and not self._is_small(str(image[0])):
+    def _at(self, image):
+        return hvm.image_of(image)[0], self._study_in(image[1])
+
+    def _name(self, image, make=False):
+        """The UID of a (path, header), or what stands for it in a file that has none, or None: that is
+        not known yet.  make: work it out; this reads the file."""
+        path, uid = str(image[0]), hvm.image_of(image)[0]
+        if not uid and make and path not in self._ids:
+            with contextlib.suppress(OSError):
+                self._ids[path] = self._stand_in(path)
+        return uid or self._ids.get(path, (None,))[0]
+
+    def look(self, image, pixels=None, stamp=None):
+        """hv_marks.look_of() a (path, header), or None: it cannot be read.
+        pixels: () -> those that are on the screen; stamp: of the file that they were read from.  Without
+        them: as it was when it was last looked at, or as it is now"""
+        frame = hvm.image_of(image)[1]
+        known = self._looks.setdefault((str(image[0]), frame), {})
+        if stamp in known:                      # (None: it has gone since)
+            return known[stamp]
+        if known and pixels is None:
+            return next(reversed(known.values()))
+        if pixels is None:
+            arr, stamp = read_pixels(*_pixel_args(image))
+        else:
+            arr = pixels()
+        if arr is None:
             return None
-        if not uid or (uid, study) in self._shared:
-            path = str(image[0])
-            if make and path not in self._ids:
-                with contextlib.suppress(OSError):
-                    self._ids[path] = self._stand_in(path)
-            uid = self._ids.get(path, (None,))[0]
-        return (uid, frame, study) if uid else None
+        known.pop(stamp, None)
+        known[stamp] = hvm.look_of(image, arr)
+        return known[stamp]
+
+    def read_looks(self, images):
+        """Look at those that have marks, several at a time: they may be on a slow drive."""
+        images = [image for image in images if not self._looks.get((str(image[0]), hvm.image_of(image)[1]))
+                  and any('look' in m for m in self._marks_of(image))]
+        if images:
+            with ThreadPoolExecutor(min(8, len(images))) as pool:
+                list(pool.map(self.look, images))
 
     def _is_unsure(self, image):
-        """Whether nothing is shown on an image, and nothing can be drawn: a comparison has found that
-        another one with its UID is not the same, and content_id does not see all of the file, or nobody
+        """Whether a mark that goes by the content_id of this file may be of another one: a comparison has
+        found that one with its UID is not the same, and content_id does not see all of the file, or nobody
         knows how large it is.  That the two differ where it looks would not do: a third file that is the
         same as one of them there may have been drawn on before, or be opened next."""
-        return ((hvm.image_of(image)[0], self._study_in(image[1])) in self._differ
-                and not self._is_small(str(image[0])))
+        return self._at(image) in self._differ and not self._is_small(str(image[0]))
 
     def _is_small(self, path):
         if path not in self._small:
@@ -1707,28 +1758,24 @@ class _Marks(QObject):
         at = path, opened, now
         try:
             if at not in self._looked:
-                there, uid = _read_dicom_header(path), (hvm.image_of(image)[0], self._study_in(image[1]))
-                # (That a comparison has found it to be the same as the other one may not hold any more.)
-                files = () if uid in self._shared else self._twins(uid)
+                there = _read_dicom_header(path)
                 self._looked[at] = there is None or there[1] != ds or (
-                    path in self._ids and hvm.content_id(path) != self._ids[path][0]) or not all(
-                    _show_the_same(files[0], other) for other in files[1:])
+                    path in self._ids and hvm.content_id(path) != self._ids[path][0])
             if pixels is not None and not self._looked[at]:
                 self._looked[at] = not np.array_equal(pixels(), _read_pixel_array(*_pixel_args(image)), equal_nan=True)
         except Exception:                       # gone in between, or a header that makes no sense
             self._looked[at] = True
         return self._looked[at]
 
-    def key_to_draw(self, image):
-        """key(make=True) before something is drawn on the image, or None: it could not be kept"""
-        if self.is_replaced(image):
-            return None
-        self._compare([(hvm.image_of(image)[0], self._study_in(image[1]))])
-        return self.key(image, make=True)
+    def may_draw(self, image, pixels=None, stamp=None):
+        """Whether what is drawn on the image can be kept: it is known which one it is."""
+        return not self.is_replaced(image) and self._name(image, make=True) is not None and (
+            self._at(image) not in self._shared or self.look(image, pixels, stamp) is not None)
 
     def why_not(self, image):
         """What to tell the user when nothing can be drawn on an image: that, or ''"""
-        return tr('mark_replaced') if self.is_replaced(image) else tr('mark_unsure') if self._is_unsure(image) else ''
+        return (tr('mark_replaced') if self.is_replaced(image) else
+                tr('mark_unsure') if self._at(image) in self._shared and self.look(image) is None else '')
 
     def _read_ids(self, paths):
         """What stands for the UIDs of these files: several at a time, as they may be on a slow drive."""
@@ -1760,12 +1807,33 @@ class _Marks(QObject):
         with one study UID.  Both are of one tab: hv_library.tell_apart has seen them together."""
         return _in_one_space(a, b) and self._study_of(a) == self._study_of(b)
 
-    def on(self, key):
-        """What is on an image, the oldest first."""
-        if key is None:
-            return []
-        return sorted((m for m in self._on.get(key[:2], {}).values() if hvm.belongs(m, key[2])),
-                      key=lambda m: m['id'])
+    def _marks_of(self, image):
+        """Those that go by its UIDs: they can be on another image that has them, too."""
+        uid, frame = hvm.image_of(image)
+        study, found = self._study_in(image[1]), self._on.get((self._name(image), frame), {}).values()
+        if (uid, study) in self._shared:
+            found = [m for m in found if 'look' in m]
+            if (it := self._ids.get(str(image[0]))) and not self._is_unsure(image):
+                found += self._on.get((it[0], frame), {}).values()
+        return [m for m in found if hvm.belongs(m, study)]
+
+    def _is_on(self, mark, image, look):
+        same = hvm.looks_like(mark.get('look'), look, mark['type'])
+        return same or same is None and ('look' not in mark or self._at(image) not in self._shared)
+
+    def on(self, image, pixels=None, stamp=None):
+        """What is on a (path, header), the oldest first.  pixels, stamp: see look()"""
+        found = self._marks_of(image)
+        look = self.look(image, pixels, stamp) if any('look' in m for m in found) else None
+        return sorted((m for m in found if self._is_on(m, image, look)), key=lambda m: m['id'])
+
+    def left_out(self, image, pixels=None, stamp=None):
+        """How many marks have the UIDs of this image, and are of another one."""
+        found = [] if self._at(image) in self._shared else self._marks_of(image)
+        n = len(found) - len(self.on(image, pixels, stamp)) if found else 0
+        if n:
+            self.others[image_key(image)] = n
+        return n
 
     def load(self, *tabs, opened=True):
         """These have been opened, the images of a tab: get what the library has on them.
@@ -1780,22 +1848,28 @@ class _Marks(QObject):
                  not self._study_in(image[1]) and _who(image))
                 for image in dict(images).items() if image[1].get('SOPInstanceUID'))    # one frame of a file will do
         images = [image for images in tabs for image in images]
-        known = {str(image[0]) for image in images} & self._ids.keys()
-        if opened and known:                    # their pixels are read anew, so this is, too
+        paths = {str(image[0]) for image in images}
+        known = paths & self._ids.keys()
+        if opened:                              # their pixels are read anew, so this is, too
+            self._looks = {at: looks for at, looks in self._looks.items() if at[0] not in paths}
+            for image in images if self.others else ():
+                self.others.pop(image_key(image), None)
             for path in known:
                 del self._ids[path]
-            self._read_ids(known)
+            if known:
+                self._read_ids(known)
         for path in known & self._ids.keys():
             with contextlib.suppress(OSError):
                 if self._ids[path][1] != stamp_of(path):
                     del self._ids[path]                 # another file by now
         library, self._compared, self._small, self._looked = self._library(), set(), {}, {}
+        # Which of two files with one UID is an earlier mark on, one that does not say what it looked like?
         twins = {at: [str(file[0][0]) for file in files] for image in images
-                 if (files := self._twins(at := (hvm.image_of(image)[0], self._study_in(image[1]))))}
-        marked = {uid for uid, _frame in self._on}
+                 if (files := self._twins(at := self._at(image)))}
+        marked = {uid for (uid, _frame), marks in self._on.items() if any('look' not in m for m in marks.values())}
         if twins and library is not None:
             with contextlib.suppress(sqlite3.Error):                # (it will say so again)
-                marked |= {m['image'] for m in library.marks_on({uid for uid, _study in twins})}
+                marked |= {m['image'] for m in library.marks_on({uid for uid, _study in twins}) if 'look' not in m}
                 rest = {at: paths for at, paths in twins.items() if at[0] not in marked}
                 if rest and library.marks_by_content():     # what was drawn when they had been compared
                     self._read_ids(path for paths in rest.values() for path in paths)
@@ -1805,19 +1879,19 @@ class _Marks(QObject):
         self._compare(at for at in twins if at[0] in marked or at in self._shared)
         shared = {}
         for image in images:
-            at = hvm.image_of(image)[0], self._study_in(image[1])
+            at = self._at(image)
             if at in self._shared:
                 shared.setdefault(at[0], set()).add(at[1])
         if library is None:
             return 0
         try:
-            make = library.marks_by_content()
-            if make:
-                self._read_ids(str(image[0]) for image in images if self.key(image) is None)
-            uids = {key[0] for key in (self.key(image, make) for image in images) if key}
-            marks = library.marks_on(uids)
-            unclear = library.marks_on([*shared, *{self._ids[path][0] for image in images
-                                                   if (path := str(image[0])) in self._ids and self._is_unsure(image)}])
+            if library.marks_by_content():
+                self._read_ids(str(image[0]) for image in images if not self._at(image)[0] or self._at(image) in self._shared)
+            marks = library.marks_on({uid for image in images for uid in (
+                self._name(image), self._ids.get(str(image[0]), (None,))[0]) if uid})
+            unsure = {self._ids[path][0] for image in images if (path := str(image[0])) in self._ids
+                      and self._is_unsure(image)}
+            unclear = [m for m in library.marks_on([*shared, *unsure]) if 'look' not in m]
         except sqlite3.Error as exc:
             self.failed.emit(str(exc))
             return 0
@@ -1831,7 +1905,7 @@ class _Marks(QObject):
         """These have just been opened.  What was drawn on files without UIDs
         that the library did not have has no study yet; now it may."""
         self.put([{**m, 'study': study, 'changed': hvm.stamp(m)} for image in images
-                  if (marks := [m for m in self.on(self.key(image)) if not m['study']])
+                  if (marks := [m for m in self._marks_of(image) if not m['study']])
                   and (study := self._study_of(image)) for m in marks], undoable=False)
 
     def reload(self, *tabs):
@@ -1843,12 +1917,15 @@ class _Marks(QObject):
                 self._place(m)
         self.changed.emit()
 
-    def make(self, kind, image, **rest):
-        """A new mark on an image, not yet put -> it, or None."""
-        key = self.key_to_draw(image)
-        return hvm.new(kind, self._study_of(image), *key[:2], **rest) if key else None
+    def make(self, kind, image, pixels=None, stamp=None, **rest):
+        """A new mark on an image, not yet put -> it, or None.  pixels, stamp: see look()"""
+        if not self.may_draw(image, pixels, stamp):
+            return None
+        look = self.look(image, pixels, stamp)
+        return hvm.new(kind, self._study_of(image), self._name(image), hvm.image_of(image)[1],
+                       **({'look': look} if look else {}), **rest)
 
-    def draw(self, kind, image, points, pixels, **rest):
+    def draw(self, kind, image, points, pixels, stamp=None, **rest):
         """The same with its points, and measured -> it, or None also if there is
         nothing to measure.  pixels() -> those of the image"""
         points = hvm.rounded(points)
@@ -1856,7 +1933,7 @@ class _Marks(QObject):
             rest['value'] = _measure(kind, points, image, pixels)
             if rest['value'] is None or self.is_replaced(image, pixels if kind in ('roi', 'polygon') else None):
                 return None
-        return self.make(kind, image, points=points, **rest)
+        return self.make(kind, image, pixels, stamp, points=points, **rest)
 
     def _place(self, mark):
         """-> what was in its place"""
@@ -1894,39 +1971,45 @@ class _Marks(QObject):
         self.edited.emit(studies)
 
     def undo(self, images):
-        """Take the last step on one of these images back -> the key of the
-        image, or None if there was none."""
-        studies = {}
-        for key in filter(None, map(self.key, images)):
-            studies.setdefault(key[:2], {})[key[2]] = key
+        """Take the last step on one of these images back -> the image, or None if there
+        was none."""
+        there = {}
+        for image in images if self._done else ():
+            for name in {self._name(image), self._ids.get(str(image[0]), (None,))[0]}:
+                there.setdefault((name, hvm.image_of(image)[1]), []).append(image)
 
         def at(mark):
-            return next((key for study, key in studies.get((mark['image'], mark['frame']), {}).items()
-                         if hvm.belongs(mark, study)), None)
+            return next((image for image in there.get((mark['image'], mark['frame']), ())
+                         if hvm.belongs(mark, self._study_in(image[1]))
+                         and self._is_on(mark, image, self.look(image) if 'look' in mark else None)), None)
         step = next((n for n in reversed(range(len(self._done)))
-                     if any(at(after) for _before, after in self._done[n])), None)
+                     if any(at(before or after) for before, after in self._done[n])), None)
         if step is None:
             return None
-        back = []
+        back, done = [], [before or after for before, after in self._done[step]]
         for before, after in self._done.pop(step):
             now = self._on.get((after['image'], after['frame']), {}).get(after['id'], after)
             back.append(hvm.deleted(now) if before is None else {**before, 'changed': hvm.stamp(now)})
+        where = next(filter(None, map(at, done)))
         self.put(back, undoable=False)
-        return next(filter(None, map(at, back)))
+        return where
 
-    def toggle_key(self, image, window):
+    def toggle_key(self, image, window, pixels=None, stamp=None):
         """Make an image a key image, or an ordinary one again -> whether it is one now."""
-        marked = [m for m in self.on(self.key(image)) if m['type'] == 'key']     # (one, but for other versions)
-        new = None if marked else self.make('key', image, window=hvm.window_kept(window))
+        marked = [m for m in self.on(image, pixels, stamp) if m['type'] == 'key']     # (one, but for other versions)
+        new = None if marked else self.make('key', image, pixels, stamp, window=hvm.window_kept(window))
         self.put([hvm.deleted(m) for m in marked] or [new])
         return new is not None
 
     def key_images(self, images):
         """Those of a list that are marked, each as an image by itself."""
-        keys = {at: marked for at, marks in self._on.items()
-                if (marked := [m for m in marks.values() if m['type'] == 'key'])}
-        return [still(image) for image in images if (key := self.key(image)) and any(
-            hvm.belongs(m, key[2]) for m in keys.get(key[:2], ()))] if keys else []
+        def is_one(marks):
+            return any(m['type'] == 'key' for m in marks)
+        if not any(is_one(marks.values()) for marks in self._on.values()):
+            return []
+        images = [image for image in images if is_one(self._marks_of(image))]
+        self.read_looks(images)
+        return [still(image) for image in images if is_one(self.on(image))]
 
 
 # ?????????????????????????????????????????????????????????????
@@ -1965,6 +2048,8 @@ class DicomPanel(QWidget):
         self._active      = False
         self.aimed        = False     # a series dragged from the list would be shown here
         self._pixel_cache = {}
+        self._stamps, self._why_blank = {}, ''
+        self._shown = None              # stamp_of() the file that the picture on the screen is from
         self._prefetch    = {}         # idx -> Future from _prefetch_pool()
         self._prefetch_queued = False
         self._last_render_idx = None   # scroll direction for prefetch
@@ -2004,6 +2089,11 @@ class DicomPanel(QWidget):
         self._grey_idx = None      # first image with more than 256 shades of grey: W/L is for these
         self.player    = _ClipPlayer(self)
         self._clip_bar = _ClipBar(self)
+        self._wanted = self._sought = None      # see go_to
+        self.at_once = False       # waits for its frames: a picture is made of each (hv_save)
+        self._seeker = QTimer(self)
+        self._seeker.setInterval(10)
+        self._seeker.timeout.connect(self._seek)
         self._bottom_text = None, None      # see bottom_text()
         self._corners = None, None, None    # see _corner_text()
 
@@ -2120,6 +2210,62 @@ class DicomPanel(QWidget):
             self.idx = idx
             self._render()
 
+    def go_to(self, idx):
+        """Show this image of the series: at once, or in the film on screen as soon as it is decoded.
+        Far from where the film was that can take seconds.  Until then the window goes on, and the
+        picture that is there stays, with its own number: what is drawn on it belongs to it."""
+        first, end = self.clip_range() or (0, 0)
+        if (idx == self.idx or self.at_once or self.is_ready(idx) or not first <= idx < end
+                or not is_video(self._get_ds().ds)):
+            self.show_frame(idx)
+            self._seek_no_more()
+            return
+        self._wanted, self._left, self._drawing = idx, self.idx, None
+        self.player.hold('wanted')
+        self._clip_bar.update()
+        if not self._seeker.isActive():
+            self._seeker.start()
+            self._seek()
+
+    def wanted(self):
+        """The frame that is to be shown once it is decoded, or None."""
+        return self._wanted
+
+    def _seek_no_more(self):
+        self._seeker.stop()
+        self._sought = None
+        if self._wanted is not None:
+            self._wanted = None
+            self._clip_bar.update()
+            self.player.release('wanted')
+
+    def _seek(self):
+        """One at a time: a film is decoded by one thread.  What was wanted meanwhile, while the bar
+        is dragged, is left out but for the last; those that were decoded are shown on the way."""
+        if (self._clip_bar.is_captured() or self._drawing is not None
+                or QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None):
+            return                              # the picture is to stand still: it is copied, drawn on, asked about
+        if self._sought is not None and self.is_ready(self._sought):
+            self._left, self._sought = self._sought, None
+            self.show_frame(self._left)
+            if self._left == self._wanted:
+                self._seek_no_more()
+                return
+        if self._sought is None:
+            self._sought = self._wanted
+            self._schedule_prefetch()
+        if self._sought not in self._prefetch and not self.is_ready(self._sought):
+            self._seek_no_more()                # nobody sees it, or the program is closing
+
+    def _on_from_there(self, step):
+        """If the panel is on its way to a place in a film: so many frames further on than that
+        -> whether it is."""
+        if self._wanted is None:
+            return False
+        first, end = self.clip_range()
+        self.go_to(max(first, min(end - 1, self._wanted + step)))
+        return True
+
     def bring(self, idx):
         """Show an image that somebody asks for, whichever b-value was chosen."""
         self.player.stop()
@@ -2168,35 +2314,89 @@ class DicomPanel(QWidget):
     def _reset_pixel_cache(self):
         """Drop cached pixels and pending prefetches (call when self.series changes), and the
         text that was made of the headers: they can be the same ones with other values."""
+        self._seek_no_more()
         self._corners = self._letters = None, None, None
         self._bottom_text = None, None
         for fut in self._prefetch.values():
             fut.cancel()
         self._prefetch = {}
         self._pixel_cache = {}
+        self._stamps = {}               # idx -> stamp_of() the file that its pixels are from
+        self._shown = None
         self._last_render_idx = None
 
+    def release_pixels(self):
+        """The picture on the screen stays, and from which file it is."""
+        stamp, shown = {self.idx: self._stamps[self.idx]} if self.idx in self._stamps else {}, self._shown
+        self._reset_pixel_cache()
+        self._stamps, self._shown = stamp, shown
+
+    def look_again(self):
+        """Is the file of the image on screen another one by now?  If so, show what there is now
+        -> whether the image is another one.  (Nobody tells when a file is replaced: it is looked
+        at when the tab comes up, and before something is drawn here or put here by another panel.)"""
+        if not self.series:
+            return False
+        if self._shown is None:
+            if self._why_blank and not self._store.is_replaced(self.series[self.idx]):
+                self._reset_pixel_cache()       # the one that was opened is back in its place
+                self._render()
+            return self._shown is not None
+        try:
+            if stamp_of(self.series[self.idx][0]) == self._shown:
+                return False
+        except OSError:                 # gone: the picture is all there is
+            return False
+
+        def shown():                    # (another one can look the same with this window)
+            image, _pixels, stamp = self._seen()
+            return (self._raw_pix and self._raw_pix.toImage(),
+                    self._store and self._store.look(image, lambda: self._pixel_cache.get(self.idx), stamp))
+        picture, look = shown()
+        self._reset_pixel_cache()
+        self._render()
+        now, its_look = shown()
+        return now is None or now != picture or look is not None and look != its_look
+
     def _get_pixel(self, idx):
-        """Pixel array for slice idx: cache -> finished/running prefetch -> disk."""
+        """Pixel array for slice idx: cache -> finished/running prefetch -> disk.
+        None if it cannot be read, or if it is of another file than the header."""
         if idx in self._pixel_cache:
             return self._pixel_cache[idx]
         if idx < 0 or idx >= len(self.series):
             return None
-        arr = None
+        arr = stamp = None
         fut = self._prefetch.pop(idx, None)
         if fut is not None and not fut.cancel():   # already running or done
             # (Workers that are just being started may take seconds to begin.)
             ds = self.series[idx][1]
             try:
-                arr = fut.result(timeout=0.4 if is_clip(ds) and is_slow(ds) else None)
+                arr, stamp = fut.result(timeout=0.4 if is_clip(ds) and is_slow(ds) else None)
+                if stamp != self._opened(idx) and stamp != stamp_of(self.series[idx][0]):
+                    arr = None                 # the file has changed again since: see _is_replaced
             except Exception:
                 arr = None
         if arr is None:
-            arr = _read_pixel_array(*_pixel_args(self.series[idx]))
-        if arr is None:
+            arr, stamp = read_pixels(*_pixel_args(self.series[idx]))
+        if arr is None or self._is_replaced(idx, stamp):
             return None
+        self._stamps[idx] = stamp
         self._cache_put(idx, arr)
+        if idx == self.idx and self._shown not in (None, stamp):
+            QTimer.singleShot(0, self._render)      # (the pixels had been let go of: see release_pixels)
         return arr
+
+    def _opened(self, idx):
+        """stamp_of() the file of an image when it was opened."""
+        ds = self.series[idx][1]
+        return getattr(getattr(ds, 'ds', ds), 'stamp', None)
+
+    def _is_replaced(self, idx, stamp):
+        """Whether pixels that were just read from a file of this stamp are not those of the image
+        that was opened: its header is that of the one before."""
+        opened = self._opened(idx)
+        return (stamp is not None and opened is not None and stamp != opened and self._store is not None
+                and self._store.is_replaced(self.series[idx]))
 
     def _cache_put(self, idx, arr):
         self._pixel_cache[idx] = arr
@@ -2226,6 +2426,8 @@ class DicomPanel(QWidget):
 
     def _prefetch_targets(self):
         """Slice indices to read ahead, in navigation order (honours the b-value filter)."""
+        if self._sought is not None:
+            return [self._sought]                  # everything else can wait
         clip = self.clip_range() if self.player.on else None
         if clip is not None:                       # playing: what comes next, round the end
             first, end = clip
@@ -2280,10 +2482,10 @@ class DicomPanel(QWidget):
             _ensure_pool_warm()
             if _pool_running():
                 try:
-                    return _get_pool().submit(_read_pixel_array, *args)
+                    return _get_pool().submit(read_pixels, *args)
                 except RuntimeError:         # a worker has died
                     _discard_pool()
-        return _prefetch_pool().submit(_read_pixel_array, *args)
+        return _prefetch_pool().submit(read_pixels, *args)
 
     def _schedule_prefetch(self):
         """Read neighbouring slices in the background so the next scroll step
@@ -2347,31 +2549,37 @@ class DicomPanel(QWidget):
 
     # ── Rendering ─────────────────────────────────────────────
     def _render(self):
-        if self._drawing is not None and self._drawing['key'] != self.mark_key():
+        if self._drawing is not None and self._drawing['key'] != self._image_now():
             self._drawing = None            # the group has moved on, or a clip plays: that was on another image
         if self._layers is not None and self._layers.holds(self):
             self._layers.cancel(self, image_key(self.series[self.idx]) if self.series else '')
         try:
             self._crosshair = self._cross_here()
+            self._shown = None
             self._follow_window()
             arr = self._get_array()
             if arr is None:
+                self._why_blank = 'panel_replaced' if self.series and self._store and self._store.is_replaced(
+                    self.series[self.idx]) else ''
                 self._blank()
                 return
-            ds = self._get_ds()
+            self._why_blank, ds = '', self._get_ds()
             arr8 = hv_look.turned(windowed(
                 arr, *((self.wl, self.ww) if self._window_applies() else AS_STORED), self._curve(),
                 is_inverse(ds) != self.inverted), self.turn)
-            self._shape = arr.shape[:2]
+            self._shape, self._shown = arr.shape[:2], self._stamps.get(self.idx)
             self._raw_pix = QPixmap.fromImage(as_image(
                 (arr8.shape[1], arr8.shape[0], arr8.tobytes())))
             self._make_display()
             self._request_prefetch()
+            self._tell_left_out()
         except Exception:
             # one panel that cannot be drawn must not stop the others from loading
             traceback.print_exc()
             self._blank()
         finally:
+            if self._wanted is not None and self.idx != self._left:
+                self._seek_no_more()        # the user has gone elsewhere
             grid = self.parentWidget()
             if hasattr(grid, 'update_lines'):
                 grid.update_lines(self)
@@ -2419,6 +2627,10 @@ class DicomPanel(QWidget):
         self._render()
         if self.sync_manager:
             self.sync_manager.broadcast_wl(self, self.wl, self.ww)
+
+    def why_blank(self):
+        """What to say in place of an image that cannot be shown"""
+        return tr(self._why_blank or ('panel_video' if is_video(self._get_ds()) else 'panel_unreadable'))
 
     def _blank(self):
         """Nothing to show, or nothing that can be shown: paintEvent says which."""
@@ -2611,7 +2823,7 @@ class DicomPanel(QWidget):
             if self.series:
                 p.setPen(QColor(150, 150, 150))
                 text = (f"Img {self._image_no() + 1} / {len(self._starts)}\n\n"
-                        + tr('panel_video' if is_video(self._get_ds()) else 'panel_unreadable'))
+                        + self.why_blank())
             p.drawText(self.rect().adjusted(8, 8, -8, -8),
                        Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, text)
             if self._active:
@@ -2821,20 +3033,34 @@ class DicomPanel(QWidget):
     def _store(self):
         return getattr(self.window(), 'marks', None)
 
-    def mark_key(self):
-        """What names the image on screen in _Marks, or None."""
-        if not self.series or self._store is None:
-            return None
-        return self._store.key(self.series[self.idx])
+    def _image_now(self):
+        """What names the image on screen."""
+        return image_key(self.series[self.idx]) if self.series else None
+
+    def _seen(self, idx=None):
+        """(image of the series, its pixels, the stamp of their file), as _Marks.look takes them"""
+        idx = self.idx if idx is None else idx
+        return self.series[idx], lambda: self._get_pixel(idx), self._stamps.get(idx)
+
+    def marks_here(self):
+        """All on the image on screen, the oldest first."""
+        return self._store.on(*self._seen()) if self.series and self._store is not None else []
+
+    def _tell_left_out(self):
+        """Say once if there are marks with the UIDs of this image that were drawn on another one."""
+        if self._store is None or self.covered is not None or not self.isVisible() or self._image_now() in self._store.others:
+            return
+        n = self._store.left_out(*self._seen())
+        if n:
+            self.window().statusBar().showMessage(tr('marks_of_another').format(n=n), 12000)
 
     def annotations(self):
         """Those on the image on screen, the oldest first; [] while they are hidden."""
-        key = self.mark_key() if self.show_annotations else None
-        if key is None:
+        if not self.show_annotations:
             return []
         moving = self._drawing['mark'] if self._drawing and self._drawing['what'] in ('move', 'box') else None
         return [moving if moving is not None and m['id'] == moving['id'] else m
-                for m in self._store.on(key) if m['type'] != 'key'
+                for m in self.marks_here() if m['type'] != 'key'
                 and (self.covered is None or m['id'] in self.covered)]
 
     def _shows_all(self):
@@ -2843,8 +3069,7 @@ class DicomPanel(QWidget):
 
     def key_mark(self):
         """The mark that makes the image on screen a key image, or None."""
-        key = self.mark_key()
-        return next((m for m in self._store.on(key) if m['type'] == 'key'), None) if key else None
+        return next((m for m in self.marks_here() if m['type'] == 'key'), None)
 
     def _measured(self, kind, points, idx=None):
         """-> what `value` of a mark is on an image of the series, or None: no
@@ -2855,8 +3080,8 @@ class DicomPanel(QWidget):
     def _new_mark(self, kind, points, idx=None, **rest):
         """A mark on an image of the series, measured -> it, or None if there is
         nothing to measure or the image has nothing to be recognised by."""
-        idx = self.idx if idx is None else idx
-        mark = self._store.draw(kind, self.series[idx], points, lambda: self._get_pixel(idx), **rest)
+        image, pixels, stamp = self._seen(idx)
+        mark = self._store.draw(kind, image, points, pixels, stamp, **rest)
         if mark is not None and self.covered is not None:
             self.covered.add(mark['id'])
         return mark
@@ -2907,6 +3132,8 @@ class DicomPanel(QWidget):
                 if at is None:                  # part of it is on another one, cut off, or has another shape
                     left.add(image_key(panel.series[i]))
                     continue
+                if i == panel.idx:
+                    panel.look_again()          # what is measured is to be what is seen there
                 panel.show_frame(i)
                 out.append(panel._new_mark(kind, at))
                 if out[-1] is None:             # nothing is in it, or the image cannot be read
@@ -2914,7 +3141,7 @@ class DicomPanel(QWidget):
         first = {}
         for m in out:
             if m is not None:
-                first.setdefault((m['study'], m['image'], m['frame']), m)
+                first.setdefault((m['study'], m['image'], m['frame'], m.get('look')), m)
         if left:
             self._store.told = tr('mark_left_out').format(n=len(left))
             self.window().statusBar().showMessage(self._store.told, 8000)
@@ -3011,7 +3238,7 @@ class DicomPanel(QWidget):
         for mark in self.annotations():
             self._paint_annotation(painter, mark)
         drawing = self._drawing
-        if drawing is None or drawing['what'] not in ('new', 'outline') or drawing['key'] != self.mark_key():
+        if drawing is None or drawing['what'] not in ('new', 'outline') or drawing['key'] != self._image_now():
             return
         mark = drawing['mark']
         if drawing['what'] == 'outline':
@@ -3131,7 +3358,7 @@ class DicomPanel(QWidget):
             tool = self._annotation_tool()
             row, col = self._screen_to_image(pos.x(), pos.y())
             if self._drawing is not None and self._drawing['what'] == 'outline':
-                if self._drawing['key'] == self.mark_key():
+                if self._drawing['key'] == self._image_now():
                     if row is not None:
                         self._add_corner(pos, (row, col))
                     return True
@@ -3139,27 +3366,31 @@ class DicomPanel(QWidget):
             mark, anchor, rect = self._annotation_label_at(pos)
             if mark is not None:
                 at = pos.toPoint()          # the box is moved by whole steps, as it is painted
-                self._drawing = {'what': 'box', 'key': self.mark_key(), 'mark': dict(mark), 'was': mark,
+                self._drawing = {'what': 'box', 'key': self._image_now(), 'mark': dict(mark), 'was': mark,
                                  'grab': (at.x() - rect.x() + anchor[0], at.y() - rect.y() + anchor[1])}
                 return True
             if row is None:
                 return False
             mark = self._annotation_body_at(pos)
             if mark is not None:
-                self._drawing = {'what': 'move', 'key': self.mark_key(), 'mark': dict(mark), 'was': mark,
+                if self.look_again():
+                    return self._say_why_not(tr('mark_look_again'))
+                self._drawing = {'what': 'move', 'key': self._image_now(), 'mark': dict(mark), 'was': mark,
                                  'from': (row, col)}
                 return True
             if tool == 'none' or not self.series or self._store is None:
                 return False
-            key = self._store.key_to_draw(self.series[self.idx])
-            if key is None:
+            if self.look_again():
+                return self._say_why_not(tr('mark_look_again'))
+            if not self._store.may_draw(*self._seen()):
                 return self._say_why_not()
+            key, idx = self._image_now(), self.idx
             if not self.show_annotations:           # hidden (T) in this tab, or since the tool was chosen
                 self.parentWidget().show_drawn()
             if tool == 'text':
                 text, ok = QInputDialog.getText(self, tr('mark_text_title'), tr('mark_text_label'))
                 if ok and text.strip():
-                    self._keep(self._new_mark('text', [(row, col)], text=text.strip()))
+                    self._keep(self._new_mark('text', [(row, col)], idx, text=text.strip()))
                 return True
             if tool in ('polygon', 'angle'):
                 for panel in getattr(self.parentWidget(), 'panels', ()):
@@ -3242,7 +3473,9 @@ class DicomPanel(QWidget):
                                                if mark['type'] in ('roi', 'polygon') else None):
                         self._say_why_not()
                     elif mark.get('value', True) is not None:   # else it is off the image: back again
-                        changed = mark
+                        changed, look = mark, self._store.look(*self._seen())
+                        if look:
+                            mark['look'] = look
             else:
                 a, b = mark['points']
                 if self._screen_to_image(pos.x(), pos.y())[0] is not None and math.hypot(
@@ -3258,9 +3491,9 @@ class DicomPanel(QWidget):
             self._annotation_error(exc)
             return True
 
-    def _say_why_not(self):
+    def _say_why_not(self, else_=''):
         """Nothing can be drawn on the image on screen -> whether there is a reason to give."""
-        why = self._store.why_not(self.series[self.idx])
+        why = self._store.why_not(self.series[self.idx]) or else_
         if why:
             self.window().statusBar().showMessage(why, 10000)
         return bool(why)
@@ -3809,10 +4042,13 @@ class DicomPanel(QWidget):
             return                         # (a drawing belongs to the image it was begun on)
         playing = self.player.on
         self.player.stop()
+        if not images and self._on_from_there(step):
+            if self.sync_manager and not alone:
+                self.sync_manager.broadcast_scroll(self, delta=step)
+            return
         new_idx = self._index_after(step, images)
         if new_idx != self.idx:
-            self.idx = new_idx
-            self._render()
+            self.go_to(new_idx)
             if self.sync_manager and alone:
                 self.sync_manager.shifted(self)
             elif self.sync_manager:
@@ -3881,10 +4117,9 @@ class DicomPanel(QWidget):
         if not self.series:
             return
         self.player.stop()
-        new_idx = self._index_after(delta, images)
-        if new_idx != self.idx:
-            self.idx = new_idx
-            self._render()
+        if not images and self._on_from_there(delta):
+            return
+        self.go_to(self._index_after(delta, images))
 
     def sync_scroll_to_world(self, world):
         """Receive broadcast scroll: navigate to closest slice at world position.
@@ -5728,7 +5963,8 @@ class _ViewerSession:
         """Free decoded slices while the tab is in the background.  What is on
         screen stays; a slice is decoded again when the user scrolls to it."""
         for p in self.grid.panels:
-            p._reset_pixel_cache()
+            p.release_pixels()
+        _let_go_of_films(paths={str(path) for _label, pairs in self.series_list for path, _ds in pairs})
 
     def dispose(self):
         self.study, self.twins = None, {}
@@ -6347,13 +6583,26 @@ class DicomViewer(QMainWindow):
         QApplication.processEvents()
 
     # ?? ?쒕━利?媛?대뜲 ?щ씪?댁뒪濡??몃꽕??QPixmap) ?앹꽦 ??????
+    @staticmethod
+    def _as_they_come(futures):
+        """Like concurrent.futures.as_completed(), but the window goes on meanwhile: a long film
+        takes seconds."""
+        left = set(futures)
+        while left:
+            wait(left, 0.03, FIRST_COMPLETED)
+            done = [fut for fut in left if fut.done()]
+            left.difference_update(done)
+            yield from done
+            if not done:
+                QApplication.processEvents()
+
     def _scan_headers(self, candidates):
         """Stage 1: header-only read of every candidate -> [(Path, ds), ...].
 
         Uses the worker pool in batches; results keep the input (sorted path)
         order.  Tiny loads, small loads while no workers are running (starting
         them would cost more than it saves), or a broken pool are read in this
-        process instead."""
+        process instead, on other threads."""
         total = len(candidates)
         paths = [str(f) for f in candidates]
         if total > _INPROCESS_MAX_FILES and (_pool_running()
@@ -6365,7 +6614,7 @@ class DicomViewer(QMainWindow):
                 futures = {pool.submit(_read_dicom_headers, c): k
                            for k, c in enumerate(chunks)}
                 parts, done = [None] * len(chunks), 0
-                for fut in as_completed(futures):
+                for fut in self._as_they_come(futures):
                     n, part = fut.result()
                     parts[futures[fut]] = part
                     done += n
@@ -6374,34 +6623,31 @@ class DicomViewer(QMainWindow):
             except Exception:
                 traceback.print_exc()
                 _discard_pool()          # recreated on next use
-        out = []
-        for i, s in enumerate(paths, 1):
-            r = _read_dicom_header(s)
-            if r:
-                out.append((Path(r[0]), r[1]))
+        futures = [_prefetch_pool().submit(_read_dicom_header, s) for s in paths]
+        for i, _fut in enumerate(self._as_they_come(futures), 1):
             if i % 10 == 0 or i == total:
                 self._progress_show("Header scan", i, total)
-        return out
+        return [(Path(r[0]), r[1]) for r in (fut.result() for fut in futures) if r]
 
     def _make_thumbnails(self, series_list, size=144):
         """Stage 3: middle-slice thumbnail per series -> [QPixmap or None, ...].
 
-        Decoding runs in the worker pool (in parallel); only the cheap QPixmap
-        conversion happens here on the GUI thread."""
+        Decoding runs in the worker pool (in parallel) or on other threads; only
+        the cheap QPixmap conversion happens here on the GUI thread."""
         def middle(pairs):              # the middle image; of a clip, its middle frame
             starts = image_starts(pairs)
             i = starts[len(starts) // 2]
-            return pairs[i + pairs[i][1].frames // 2 if is_clip(pairs[i][1]) else i]
+            return pairs[i + middle_frame(*pairs[i]) if is_clip(pairs[i][1]) else i]
 
         mids = [_pixel_args(middle(pairs)) if pairs else None for _label, pairs in series_list]
         n = len(mids)
         raw = [None] * n
         if n > 1 and _pool_running():
             try:
-                pool = _get_pool()
-                futures = {pool.submit(_thumbnail, *m): i
+                films, pool = sys.modules.get('hv_video'), _get_pool()
+                futures = {(_prefetch_pool() if films and films.is_open(m[0]) else pool).submit(_thumbnail, *m): i
                            for i, m in enumerate(mids) if m}
-                for done, fut in enumerate(as_completed(futures), 1):
+                for done, fut in enumerate(self._as_they_come(futures), 1):
                     raw[futures[fut]] = fut.result()
                     self._progress_show("Thumbnails", done, n)
                 return [self._thumb_pixmap(r, size) for r in raw]
@@ -6409,10 +6655,10 @@ class DicomViewer(QMainWindow):
                 traceback.print_exc()
                 _discard_pool()
                 raw = [None] * n
-        for i, m in enumerate(mids):
-            if m:
-                raw[i] = _thumbnail(*m)
-            self._progress_show("Thumbnails", i + 1, n)
+        futures = {_prefetch_pool().submit(_thumbnail, *m): i for i, m in enumerate(mids) if m}
+        for done, fut in enumerate(self._as_they_come(futures), 1):
+            raw[futures[fut]] = fut.result()
+            self._progress_show("Thumbnails", done, n)
         return [self._thumb_pixmap(r, size) for r in raw]
 
     @staticmethod
@@ -7035,6 +7281,8 @@ class DicomViewer(QMainWindow):
             # Already open and unchanged: show its tab as the user left it.
             self._activate_session(open_tab)
             self._show_library(False)
+            for panel in open_tab.grid.panels:      # (also if it was on the screen already)
+                panel.look_again()
             self._loading_hide()
             self.statusBar().showMessage(
                 tr('status_tab_switched').format(name=open_tab.title), 5000)
@@ -7071,6 +7319,7 @@ class DicomViewer(QMainWindow):
               + (" [캐시 히트]" if cache_hit else ""))
 
         lost = self._count_lost(candidates, file_headers)
+        file_headers = without_twins(file_headers)
         if not file_headers:
             self._progress_hide()
             self.statusBar().showMessage(tr('status_no_dicom_readable'))
@@ -7195,7 +7444,9 @@ class DicomViewer(QMainWindow):
         session.study = hv_extend.Study(session)
         self._update_page_label()
         self._progress_hide()
-        text = tr('marks_unclear').format(n=unclear) if unclear else msg + ('' if parts else tr('status_multi_hint'))
+        other = sum(self.marks.others.get(image_key(image), 0) for image in session.images()) if self.marks.others else 0
+        text = tr('marks_unclear').format(n=unclear) if unclear else tr('marks_of_another').format(n=other) if other else (
+            msg + ('' if parts else tr('status_multi_hint')))
         self.statusBar().showMessage(f"⚠ {tr('files_lost').format(n=lost)}   {text}" if lost else text)
         return True
 
@@ -7271,6 +7522,8 @@ class DicomViewer(QMainWindow):
         elif changed:
             if was_on:
                 self.statusBar().clearMessage()
+            for panel in self.viewer_grid.panels:
+                panel.look_again()
             panel = self.viewer_grid.active_panel
             if panel is not None:
                 panel.setFocus()
@@ -8099,7 +8352,7 @@ class DicomViewer(QMainWindow):
         at = self.marks.undo(self._session.images())
         text = tr('mark_no_undo' if at is None else 'mark_undone')
         for _label, pairs in self._series_list if at is not None else ():
-            n = next((n for n, image in enumerate(pairs) if self.marks.key(image) == at), None)
+            n = next((n for n, image in enumerate(pairs) if image_key(image) == image_key(at)), None)
             if n is not None:                        # it may not be the one on the screen
                 number = pairs[n][1].get('SeriesNumber')
                 text += f"  (Series #{number}, Img {n + 1} / {len(pairs)})"
@@ -8119,16 +8372,15 @@ class DicomViewer(QMainWindow):
 
     def _clear_annotations(self, images):
         """Those on these images, key images stay what they are."""
-        keys = dict.fromkeys(self.marks.key(image) for image in images)
         covered = self.viewer_grid.panels[0].covered
-        found = [m for key in keys if key for m in self.marks.on(key) if m['type'] != 'key'
-                 and (covered is None or m['id'] in covered)]          # not what a hidden diagnosis hides
+        found = {m['id']: m for image in images for m in self.marks.on(image) if m['type'] != 'key'
+                 and (covered is None or m['id'] in covered)}          # not what a hidden diagnosis hides
         if len(found) > 1 and QMessageBox.question(
                 self, tr('mark_clear_title'), tr('mark_clear_ask').format(n=len(found)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
             return
-        self.marks.put([hvm.deleted(m) for m in found])
+        self.marks.put([hvm.deleted(m) for m in found.values()])
         self.statusBar().showMessage(
             tr('mark_cleared').format(n=len(found)) if found else tr('mark_none'), 6000)
 
@@ -8137,11 +8389,16 @@ class DicomViewer(QMainWindow):
         if p is None or not p.series:
             return
         p.player.stop()
-        image = p.series[p.idx]
-        if self.marks.key_to_draw(image) is None and (why := self.marks.why_not(image)):
-            self.statusBar().showMessage(why, 10000)
+        if p.look_again():
+            p._say_why_not(tr('mark_look_again'))
             return
-        on = self.marks.toggle_key(image, p.window_to_mark())
+        if not self.marks.may_draw(*p._seen()) and p._say_why_not():
+            return
+        if p._raw_pix is None and p.key_mark() is None:
+            self.statusBar().showMessage(p.why_blank().split('\n')[0], 10000)
+            return                                  # nobody sees what it would be
+        image, *seen = p._seen()
+        on = self.marks.toggle_key(image, p.window_to_mark(), *seen)
         self.statusBar().showMessage(tr('key_on' if on else 'key_off'), 4000)
 
     def _show_key_images(self):
@@ -8174,15 +8431,15 @@ class DicomViewer(QMainWindow):
     def _save_measurements(self):
         """What was measured in the study of this tab, or in both of a comparison, as a table."""
         session = self._session
-        there, part = {}, {}            # (the same image may be there twice, and say two names)
-        for _label, pairs in self._series_list:
-            for image in pairs:
-                key = self.marks.key(image)
-                there.setdefault(key, []).append(image[1])
-                part.setdefault(key, session.part_of.get(str(image[0]), 0))
+        images, found = [image for _label, pairs in self._series_list for image in pairs], {}
+        self.marks.read_looks(images)
+        for image in images:
+            for m in self.marks.on(image):
+                if m['type'] in hvm.MEASURED and 'value' in m:      # (the image may be there twice, and say two names)
+                    found.setdefault(m['id'], (m, [], session.part_of.get(str(image[0]), 0)))[1].append(image[1])
         self.library_page.measured_parts([(source, [
-            (m, headers) for key, headers in there.items() if part[key] == i for m in self.marks.on(key)
-            if m['type'] in hvm.MEASURED and 'value' in m]) for i, source in enumerate(session.sources())])
+            (m, headers) for m, headers, part in found.values() if part == i])
+            for i, source in enumerate(session.sources())])
 
     def _toggle_pan_mode(self):
         pan = not self._pan_mode

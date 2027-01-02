@@ -191,7 +191,7 @@ class _Stage:
         for p, from_ in zip(grid.panels, shown):
             p.setMinimumSize(1, 1)
             p.covered = from_.covered
-            p.show_tags, p.show_annotations = tags, marks
+            p.show_tags, p.show_annotations, p.at_once = tags, marks, True
             p._clip_bar.capture(True)
         grid._relayout_panels()
         for p, from_ in zip(grid.panels, shown):

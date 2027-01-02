@@ -35,7 +35,8 @@ except ImportError:
 
 import numpy as np                                                       # noqa: E402
 import hv_dicom as hd                                                    # noqa: E402
-from make_dicom import QUARTERS, region, us_frame, write_file, write_us  # noqa: E402
+from films import FRAMES, film, number_of                                # noqa: E402
+from make_dicom import QUARTERS, region, us_frame, write_file, write_film, write_us  # noqa: E402
 from test_jpeg import jpeg                                              # noqa: E402
 from qt_cleanup import close_viewer, stop_timer                          # noqa: E402
 from qt_wait import Waits                                                # noqa: E402
@@ -371,14 +372,14 @@ class ClipTests(Waits, unittest.TestCase):
             self.assertLessEqual(len(panel._prefetch), panel._PREFETCH_PLAYING)
 
     def test_slow_decoding_slows_it_down_and_skips_nothing(self):
-        real = hd._read_pixel_array
+        real = hd.read_pixels
 
         def slow(*args):
             time.sleep(0.05)
             return real(*args)
         panel = self.clip(rate=100, frames=30)
         panel._reset_pixel_cache()
-        with mock.patch.object(dv, '_read_pixel_array', slow):
+        with mock.patch.object(dv, 'read_pixels', slow):
             panel.player.start()
             self.pump_until(lambda: panel.idx > 5)
             panel.player.stop()
@@ -476,7 +477,8 @@ class ClipTests(Waits, unittest.TestCase):
             panel._reset_pixel_cache()
             late = Future()
             late.set_running_or_notify_cancel()
-            timer = threading.Timer(0.8, late.set_result, [np.zeros((4, 4), np.float32)])
+            timer = threading.Timer(0.8, late.set_result, [
+                (np.zeros((4, 4), np.float32), dv.stamp_of(panel.series[5][0]))])
             timer.start()
             self.addCleanup(stop_timer, timer)
             panel._prefetch[5] = late
@@ -766,6 +768,293 @@ class ClipTests(Waits, unittest.TestCase):
         a, b = self.open()[:2]
         self.assertNotIn('Pixel', str(self.text(a)))
         self.assertIn('Pixel 0.30 x 0.30 mm', self.text(b))
+
+    # ── films ──
+    def film_on_screen(self, panel):
+        image = panel._raw_pix.toImage().convertToFormat(dv.QImage.Format.Format_RGB888)
+        data = np.frombuffer(image.constBits().asarray(image.sizeInBytes()), np.uint8)
+        return number_of(data.reshape(image.height(), image.bytesPerLine())[:, :image.width() * 3].reshape(
+            image.height(), image.width(), 3))
+
+    def test_a_film_is_a_clip(self):
+        for k, (kind, syntax) in enumerate({'mpeg2': 100, 'h264_mp4': 102, 'hevc_ts': 107}.items(), 1):
+            write_film(os.path.join(self.tmp, 'es', f'{kind}.dcm'), film(kind), syntax, study_uid=self.study,
+                       series_uid=generate_uid(), series_number=k, tags=dict(PixelSpacing=[0.5, 0.5]))
+        panels = self.open('es')
+        for panel in panels[:3]:
+            self.assertEqual((len(panel.series), self.film_on_screen(panel)), (FRAMES, 0))
+            self.assertTrue(panel._clip_bar.isVisible())
+            for k in (1, 2, 30, 7, FRAMES - 1, 0, 13):
+                panel._navigate_slice(k - panel.idx)
+                self.arrive(panel)
+                self.assertEqual(self.film_on_screen(panel), k)
+            self.assertIn('10.0 mm', dv.hvm.lines(panel._new_mark('measure', ((10, 10), (10, 30))))[0])
+            panel.show_frame(25)
+            self.assertEqual(self.film_on_screen(panel), 25)
+        for k in range(3):
+            icon = self.win.sidebar.lw.item(k).icon().pixmap(144, 144).toImage()
+            c = icon.pixelColor(icon.width() // 6, icon.height() * 3 // 4)
+            self.assertLess(abs(c.red() - 255) + c.green() + c.blue(), 40)
+        panel = panels[1]
+        panel._navigate_slice(-panel.idx)
+        self.arrive(panel)
+        seen, render = [], panel._render
+
+        def look():
+            render()
+            seen.append((panel.idx, self.film_on_screen(panel)))
+        with mock.patch.object(panel, '_render', look):
+            panel.player.toggle()
+            self.pump_until(lambda: len(seen) > 20, 10)
+            panel.player.toggle()
+        self.assertGreater(len(seen), 20)
+        self.assertTrue(all(a == b for a, b in seen), seen)
+        self.win._show_library(True)                        # a tab in the background keeps none of them open
+        sys.modules['hv_video'].close_films()
+        self.win.toggle_library()
+        before = panel.idx
+        panel._navigate_slice(1)
+        self.arrive(panel)
+        self.assertEqual((panel.idx, self.film_on_screen(panel)), (before + 1, before + 1))
+
+    def arrive(self, panel):
+        self.pump_until(lambda: panel.wanted() is None, 10)
+        self.assertIsNone(panel.wanted())
+
+    def slow_film(self, *more):
+        """A film whose frames come when self.gate is set; those asked for are in self.asked."""
+        write_film(os.path.join(self.tmp, 'es', 'a.dcm'), film('h264_mp4'), 102, study_uid=self.study,
+                   series_uid=generate_uid(), series_number=1)
+        if more:
+            self.series(*more, number=2, folder='es')
+        panels = self.open('es')
+        self.pump(0.2)
+        self.gate, self.asked, real = threading.Event(), [], dv.read_pixels
+        self.addCleanup(self.gate.set)
+
+        def slow(path, *args):
+            if args:                                            # (the others are not films)
+                self.assertIsNot(threading.current_thread(), threading.main_thread())
+                self.asked.append(args[0])
+                self.gate.wait(10)
+            return real(path, *args)
+        patch = mock.patch.object(dv, 'read_pixels', slow)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return panels
+
+    def test_the_window_does_not_wait_for_a_film(self):
+        """Far from where it was a frame takes seconds.  Until then the one before is there, with its number."""
+        panel = self.slow_film()[0]
+        seen, render, bar = [], panel._render, panel._clip_bar
+
+        def look():
+            render()
+            seen.append((panel.idx, self.film_on_screen(panel)))
+        patch = mock.patch.object(panel, '_render', look)
+        patch.start()
+        self.addCleanup(patch.stop)
+        left, width = bar._track()
+        for part in (1.0, 0.2, 0.9, 0.6):                       # dragged
+            self.mouse(bar, QEvent.Type.MouseButtonPress if part == 1 else QEvent.Type.MouseMove, left + width * part)
+            self.pump(0.03)
+        last = round(0.6 * (FRAMES - 1))
+        self.assertEqual((panel.idx, self.film_on_screen(panel), panel.wanted()), (0, 0, last))
+        self.assertIn(f'1 / {FRAMES}', '\n'.join(self.text(panel)))
+        handle = bar.grab().toImage().pixelColor(QPoint(left + int(width * last / (FRAMES - 1)), bar._H // 2)
+                                                 * bar.devicePixelRatioF())
+        self.assertLess(max(handle.getRgb()[:3]) - min(handle.getRgb()[:3]), 12)     # it is where the mouse is, and grey
+        self.win._toggle_key_image()                            # belongs to what is seen
+        self.assertEqual([k for k, image in enumerate(panel.series[:30:29]) if self.win.marks.on(image)], [0])
+        self.mouse(bar, QEvent.Type.MouseButtonRelease, left + width * 0.6)
+        self.assertEqual((panel.idx, self.asked), (0, [FRAMES - 1]))      # one at a time
+        self.gate.set()
+        self.arrive(panel)
+        self.assertEqual(seen, [(FRAMES - 1, FRAMES - 1), (last, last)])    # what was decoded, and the last one
+        self.assertEqual(self.asked[:2], [FRAMES - 1, last])
+        self.pump(0.1)
+        self.assertEqual(panel.idx, last)
+        self.assertFalse(panel._seeker.isActive())
+
+    def test_a_mark_is_on_the_frame_that_was_clicked(self):
+        """A frame that comes while something is typed or drawn waits until that is done."""
+        panel = self.slow_film()[0]
+        store, asked, at = self.win.marks, [], QPointF(panel.letterbox().center())
+
+        def far():
+            """-> the frame on the screen; another one is on its way"""
+            self.gate.clear()
+            panel.show_frame(0)
+            self.win._set_annotation_tool('none')
+            panel._pixel_cache = {0: panel._pixel_cache[0]}
+            panel._prefetch = {}
+            panel.go_to(FRAMES - 1)
+            self.assertEqual((panel.idx, panel.wanted()), (0, FRAMES - 1))
+
+        def meanwhile():
+            self.gate.set()
+            self.pump_until(lambda: panel.is_ready(FRAMES - 1), 10)
+            self.pump(0.1)
+            return panel.idx, self.film_on_screen(panel), panel.wanted()
+
+        def typed(word, ok):                                    # (nothing is to fail in here: it is called by Qt)
+            box = QApplication.activeModalWidget()
+            asked.append((type(box), *meanwhile()))
+            if box is not None:
+                box.setTextValue(word)
+                (box.accept if ok else box.reject)()
+        for word, ok in ('kept', True), ('not kept', False):
+            with self.subTest(word):
+                far()
+                self.win._set_annotation_tool('text')
+                dv.QTimer.singleShot(0, lambda: typed(word, ok))
+                panel._annotation_press(at)
+                panel._annotation_release(at)
+                self.assertEqual(asked.pop(), (dv.QInputDialog, 0, 0, FRAMES - 1))
+                self.assertEqual(panel.idx, 0)
+                self.arrive(panel)                              # then it goes there
+                self.assertEqual((panel.idx, self.film_on_screen(panel)), (FRAMES - 1, FRAMES - 1))
+        on = [(k, m) for k, image in enumerate(panel.series) for m in store.on(image)]
+        self.assertEqual([(k, m['frame'], m['type'], m['text']) for k, m in on], [(0, 1, 'text', 'kept')])
+        self.assertEqual(on[0][1]['look'], store.look(panel.series[0], lambda: hd.read_pixels(*dv._pixel_args(panel.series[0]))[0]))
+        store.put([{**on[0][1], 'deleted': True}])
+        for tool, clicks in ('measure', 1), ('roi', 1), ('polygon', 3):
+            with self.subTest(tool):
+                far()
+                self.win._set_annotation_tool(tool)
+                for n in range(clicks):
+                    panel._annotation_press(at + QPointF(0, 30 * (n == 2)))
+                    if n == 0:
+                        self.assertEqual(meanwhile(), (0, 0, FRAMES - 1))
+                    panel._annotation_move(at + QPointF(40 * (n != 2), 30 * (n != 0 or clicks == 1)))
+                    panel._annotation_release(at + QPointF(40 * (n != 2), 30 * (n != 0 or clicks == 1)))
+                if panel.is_outlining():
+                    self.pump(0.05)
+                    self.assertEqual(panel.idx, 0)
+                    panel.finish_outline()
+                self.assertEqual(panel.idx, 0)
+                mark = [m for m in panel.annotations() if m['type'] == tool]
+                self.assertEqual([m['frame'] for m in mark], [1])
+                self.arrive(panel)
+                self.assertEqual((panel.idx, panel.annotations()), (FRAMES - 1, []))
+                store.put([{**mark[0], 'deleted': True}])
+        # The wheel does nothing meanwhile, and whoever clicks on the bar gives up what was being drawn.
+        far()
+        self.win._set_annotation_tool('polygon')
+        panel._annotation_press(at)
+        panel._annotation_release(at)
+        panel._navigate_slice(-1)
+        self.assertEqual((panel.is_outlining(), panel.wanted()), (True, FRAMES - 1))
+        left, width = panel._clip_bar._track()
+        for kind in QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease:
+            self.mouse(panel._clip_bar, kind, left + width * 0.5)
+        half = panel.wanted()
+        self.assertEqual((panel.is_outlining(), half), (False, round(0.5 * (FRAMES - 1))))
+        self.gate.set()
+        self.arrive(panel)
+        self.assertEqual((panel.idx, self.film_on_screen(panel)), (half, half))
+
+    def test_another_tab_does_not_wait_for_a_film(self):
+        """... that is being decoded: it is let go of when that is done, and only that of the tab that was left."""
+        path = os.path.join(self.tmp, 'es2', 'b.dcm')
+        write_film(path, film('h264_mp4'), 102, study_uid=generate_uid(), series_uid=generate_uid(), series_number=1)
+        other, tab2 = self.open('es2')[0], self.win._session
+        panel, tab = self.slow_film()[0], self.win._session
+        self.gate.set()
+        self.assertIsNot(tab, tab2)
+        video, name = sys.modules['hv_video'], str(panel.series[0][0])
+        self.pump_until(lambda: not video.is_open(other.series[0][0]), 10)
+        self.assertEqual((video.is_open(other.series[0][0]), video.is_open(name)), (False, True))
+        video.close_films()                                     # (also what other tests have left)
+        real, inside, go = video.Film.frame, threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def frame(one, number):
+            if one.path == name and number == FRAMES - 1:
+                with one.lock:
+                    inside.set()
+                    go.wait(10)
+            return real(one, number)
+        with mock.patch.object(video.Film, 'frame', frame):
+            panel.go_to(FRAMES - 1)
+            self.assertTrue(inside.wait(10))
+            began = time.monotonic()
+            self.win._tabs.setCurrentIndex(self.win._tab_index(tab2))
+            self.assertLess(time.monotonic() - began, 0.5)
+            self.assertEqual((self.win._session, panel.wanted()), (tab2, None))
+            other.go_to(3)
+            self.arrive(other)
+            kept = [f for f in video._films.values() if f.path == str(other.series[0][0])]
+            go.set()
+            self.pump_until(lambda: not video.is_open(name) and not dv._prefetch_reads, 10)
+            self.pump(0.1)
+        self.assertEqual(list(video._films.values()), kept)
+        self.assertEqual((len(kept), self.film_on_screen(other)), (1, 3))
+
+    def test_what_is_done_on_the_way_to_a_frame(self):
+        panel, other = self.slow_film({}, {})[:2]
+        bar, (left, width) = panel._clip_bar, panel._clip_bar._track()
+
+        def click(part):
+            self.gate.clear()
+            self.mouse(bar, QEvent.Type.MouseButtonPress, left + width * part)
+            self.mouse(bar, QEvent.Type.MouseButtonRelease, left + width * part)
+            self.assertIsNotNone(panel.wanted())
+        click(0.5)
+        half = panel.wanted()
+        for _ in range(3):                                      # the wheel: on from there
+            panel._navigate_slice(1)
+        self.assertEqual((panel.idx, panel.wanted()), (0, half + 3))
+        bar.capture(True)                                       # a picture is being copied: it stands still
+        self.gate.set()
+        self.pump(0.2)
+        self.assertEqual(panel.idx, 0)
+        bar.capture(False)
+        self.arrive(panel)
+        self.assertEqual((panel.idx, self.film_on_screen(panel)), (half + 3, half + 3))
+        # It plays on from there, not before.
+        panel.player.start()
+        self.pump(0.1)
+        panel.player.hold('test')
+        click(0.05)
+        panel.player.release('test')
+        was = panel.idx
+        self.assertEqual(self.watch(panel, 0.1), [was])
+        self.gate.set()
+        self.arrive(panel)
+        there = panel.idx
+        self.assertLess(there, 6)
+        self.pump_until(lambda: panel.idx > there + 2, 10)
+        self.assertGreater(panel.idx, there + 2)
+        self.assertTrue(panel.player.on)
+        panel.player.stop()
+        # Something else is shown meanwhile: then that stays.
+        self.gate.set()
+        self.pump(0.2)
+        click(0.95)
+        panel.load_series(other.series)
+        self.assertIsNone(panel.wanted())
+        self.gate.set()
+        self.pump(0.2)
+        self.assertEqual((panel.series is other.series, panel.idx, panel.player._holds), (True, 1, set()))
+        self.assertIsNotNone(panel._raw_pix)
+
+    def test_the_window_goes_on_while_a_film_is_opened(self):
+        for k in range(2):
+            write_film(os.path.join(self.tmp, 'es', f'{k}.dcm'), film('h264_mp4'), 102, study_uid=self.study,
+                       series_uid=generate_uid(), series_number=k)
+        beats, timer = [], dv.QTimer()
+        timer.timeout.connect(lambda: beats.append(time.perf_counter()))
+        timer.start(5)
+        self.addCleanup(timer.stop)
+        slow = {name: (lambda *args, real=getattr(dv, name): (time.sleep(0.4), real(*args))[1])
+                for name in ('_read_dicom_header', '_thumbnail')}
+        with mock.patch.multiple(dv, **slow), mock.patch.object(dv, '_pool_running', lambda: False):
+            begun = time.perf_counter()
+            self.open('es')
+        self.assertGreater(len([t for t in beats if t < begun + 0.35]), 4)
+        self.assertGreater(len([t for t in beats if t > begun + 0.45]), 4)
+        self.assertEqual(len(self.win._series_list), 2)
 
     # ── images that cannot be shown ──
     def test_it_says_so(self):

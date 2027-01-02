@@ -124,6 +124,86 @@ class Measuring(unittest.TestCase):
             self.assertEqual(row[1 if mm else 0], '')
 
 
+class WhatItLooksLike(unittest.TestCase):
+    """What a mark says of the image that it is on: no other one that has the UIDs gets it."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix='hvlook-')
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.path = os.path.join(self.dir, '1.dcm')
+
+    def look(self, pixels=None, syntax=None, frame=0, **tags):
+        """Of an image written with these"""
+        write_file(self.path, study_uid='1.2', series_uid='1.2.3', sop_uid='1.2.3.4')
+        ds = pydicom.dcmread(self.path)
+        for tag, value in tags.items():
+            setattr(ds, tag, value)
+        if pixels is not None:
+            ds.Rows, ds.Columns = pixels.shape[-2:]
+            ds.PixelData = pixels.astype(np.uint16).tobytes()
+        if syntax:
+            ds.compress(syntax)
+        ds.save_as(self.path)
+        return hvm.looks_in(self.path, [frame]).get(frame)
+
+    def test_it_is_the_same_in_years(self):
+        """The libraries are full of it: what is worked out differently is on no image any more.  If
+        this has to change, hv_marks._LOOK has to, too; then those of before are as if they said nothing."""
+        r, c = np.mgrid[:40, :30]
+        pixels = (r * 50 + c * c * 2 + 300) % 4096
+        self.assertEqual(
+            (self.look(pixels), self.look(pixels[:3, :5], PixelSpacing=None, RescaleSlope=0.5),
+             self.look(np.stack([pixels, pixels // 2]), NumberOfFrames=2, frame=2)),
+            ('1,db993c60258f1ed905ac649a,0.8:0.8:1:1:HU,40x30,-620.667,2641,3632,'
+             'AAMLGCg7VnYUFx8sO09qiicqMj9PYn2dOz5GU2N2kbFOUVlndoqkxGJlbXqKnbjYdXiBjp2xzOuJjJShscTf/w==',
+             '1,8dcb497175dcd72390f34ff8,-:-:1:1:HU,3x5,-874,-808,66,AAQPIz5hZHCDnsHF0eT/',
+             '1,d22791d669e873892ed2bf23,0.8:0.8:1:1:HU,40x30,-822.333,808.5,1816,'
+             'AAMLGCg7VnYUFx8sO09qiicqMj9PYn2dOz5GU2N2kbFOUVlndoqkxGJlbXqKnbjYdXiBjp2xzOuJjJShscTf/w=='))
+
+    def test_which_are_of_one_image(self):
+        rng = np.random.default_rng(1)
+        pixels = np.clip(rng.normal(0, 30, (256, 256)).cumsum(0).cumsum(1) / 40 + 2000, 0, 4095)
+        look, like = self.look(pixels), hvm.looks_like
+        for name, tags, kinds in (
+                ('the same', {}, (True, True)), ('who it is', dict(PatientName='X', PatientID='9', StudyDate='19990101'), (True, True)),
+                ('a digit more', dict(PixelSpacing=[0.80001, 0.8]), (True, True)),
+                ('the scale', dict(PixelSpacing=[0.5, 0.5]), (True, False)), ('no scale', dict(PixelSpacing=None), (True, False)),
+                ('the values', dict(RescaleSlope=2), (False, False)), ('the unit', dict(Modality='MR'), (True, False))):
+            with self.subTest(name):
+                other = self.look(pixels, **tags)
+                self.assertEqual((like(look, other, 'arrow'), like(look, other, 'roi')), kinds)
+                self.assertEqual((like(other, look, 'arrow'), like(other, look, 'roi')), kinds)
+        one = pixels.copy()
+        one[7, 9] += 1
+        self.assertFalse(like(look, self.look(one)))                    # one pixel, by one
+        self.assertFalse(like(look, self.look(pixels[:, :-1])))
+        self.assertTrue(like(look, self.look(pixels, pydicom.uid.RLELossless)))
+        for other in (None, '', 'x', '2' + look[1:], look + ',x', look.rpartition(',')[0], 5):
+            self.assertIsNone(like(look, other))
+        self.assertIsNone(hvm.looks_in(os.path.join(self.dir, 'none.dcm'), [0]).get(0))
+
+    def test_one_that_is_compressed_with_a_loss(self):
+        """Each program that reads it gets slightly other values, and it is sent on in another way."""
+        rng = np.random.default_rng(1)
+        pixels = np.clip(rng.normal(0, 30, (256, 256)).cumsum(0).cumsum(1) / 40 + 2000, 0, 4095).astype(int)
+        whole, lossy = self.look(pixels), dict(syntax=pydicom.uid.JPEG2000, j2k_cr=[20])
+        write_file(self.path, study_uid='1.2', series_uid='1.2.3', sop_uid='1.2.3.4', size=256)
+        ds = pydicom.dcmread(self.path)
+
+        def look(pixels, ratio):
+            ds.PixelData, ds.file_meta.TransferSyntaxUID = pixels.astype(np.uint16).tobytes(), pydicom.uid.ExplicitVRLittleEndian
+            ds['PixelData'].VR = 'OW'
+            ds.compress(lossy['syntax'], j2k_cr=[ratio])
+            ds.save_as(self.path)
+            return hvm.looks_in(self.path, [0])[0]
+        a, b = look(pixels, 8), look(pixels, 20)
+        self.assertNotEqual(a.split(',')[1], b.split(',')[1])
+        for one, other in ((a, b), (a, whole), (whole, b)):
+            self.assertTrue(hvm.looks_like(one, other, 'roi'))
+        for name, other in (('negative', 4095 - pixels), ('moved', np.roll(pixels, 30, 0)), ('brighter', pixels + 60)):
+            with self.subTest(name):
+                self.assertFalse(hvm.looks_like(a, look(other, 8), 'roi'))
+
+
 class Marks(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix='hv-marks-')
@@ -361,6 +441,81 @@ class InTheLibrary(Case):
                             m = self.measure(study, hvm.content_id(path))
                             self.assertEqual(self.whose(study, m), (name.replace('^', ' '), pid))
 
+    def measure_on(self, path, study, sop):
+        """As v4.13 does: it says what the image looks like."""
+        m = mark('measure', study, sop, value=self.LENGTH, look=hvm.looks_in(path, [0])[0])
+        self.lib.put_marks([m])
+        return m
+
+    def test_whose_a_measurement_is_when_it_says_what_it_is_on(self):
+        who = ('P1', 'A^B'), ('CODE', 'CODE')
+        for same_number in True, False:
+            study, sop, paths = self.twins(f'{same_number}', *who, same_number=same_number)
+            change(paths[1], PixelData=bytes(64 * 64 * 2))
+            self.scan()
+            on = [self.measure_on(path, study, sop) for path in paths]
+            old = self.measure(study, sop)
+
+            def places():
+                return {m['id']: (where['image'], where['patient']) for m, where in self.lib.measurements(study)}
+            number = (1, 1) if same_number else (1, 2)
+            self.assertEqual(places(), {on[0]['id']: (number[0], ('A B', 'P1')), on[1]['id']: (number[1], ('CODE', 'CODE')),
+                                        old['id']: (1 if same_number else None, (None, None))})
+            # one that shows the same as the first, and is somebody else's
+            third = os.path.join(self.src, f'{same_number}', '2', '1.dcm')
+            os.makedirs(os.path.dirname(third))
+            shutil.copy(paths[0], third)
+            change(third, PatientName='A^B', PatientID='P3')
+            self.scan()
+            self.assertEqual((places()[on[0]['id']], places()[on[1]['id']]),
+                             ((number[0], ('A B', None)), (number[1], ('CODE', 'CODE'))))
+            # its file has gone: it is on none of the others
+            os.remove(paths[1])
+            self.assertEqual(places()[on[1]['id']], (number[1], ('CODE', 'CODE')))     # (what it said when it was there)
+            self.scan()
+            self.assertEqual(places()[on[1]['id']], (None, (None, None)))
+
+    def test_whose_a_measurement_is_when_what_it_is_on_is_away(self):
+        study, sop, paths = self.twins('t', ('P1', 'A^B'), ('P1', ''))
+        change(paths[1], PixelData=bytes(64 * 64 * 2))
+        self.scan()
+        m = self.measure_on(paths[0], study, sop)
+        self.assertEqual(self.whose(study, m), ('A B', 'P1'))
+        away = shutil.move(self.src, self.src + '-away')
+        self.lib.refresh_online()
+        with mock.patch.object(hv_library.os, 'stat', side_effect=AssertionError), \
+                mock.patch.object(hvm, 'looks_in', side_effect=AssertionError):
+            self.assertEqual((self.whose(study, m), self.lib.looks_to_read([study])), ((None, 'P1'), {}))
+        shutil.move(away, self.src)
+        self.lib.refresh_online()
+        self.assertEqual(self.whose(study, m), ('A B', 'P1'))
+
+    def test_what_images_look_like_is_read_once(self):
+        """And before the table is made, where it can be stopped."""
+        study, sop, paths = self.twins('t', ('P1', 'A^B'), ('CODE', 'CODE'))
+        change(paths[1], PixelData=bytes(64 * 64 * 2))
+        self.scan()
+        m = self.measure_on(paths[1], study, sop)
+        self.measure(study, sop)
+        self.assertEqual(self.lib.looks_to_read(["1.2"]), {})
+        files, told = self.lib.looks_to_read([study]), []
+        self.assertEqual({os.path.normcase(p): frames for p, frames in files.items()},
+                         {os.path.normcase(os.path.realpath(p) if files.keys() & {os.path.realpath(p)} else p): [0] for p in paths})
+        self.lib.read_looks(files, lambda: True, told.append)               # stopped
+        self.assertEqual(self.lib.looks_to_read([study]), files)
+        self.lib.read_looks(files, progress=told.append)
+        self.assertEqual((self.lib.looks_to_read([study]), told), ({}, [1, 2, 1, 2]))
+        with mock.patch.object(hvm, 'looks_in', side_effect=AssertionError):
+            self.assertEqual(self.whose(study, m), ('CODE', 'CODE'))
+        # the files change places
+        one, two = (test_anon_collections.read(p) for p in paths)
+        for path, data in zip(paths, (two, one)):
+            with open(path, 'wb') as f:
+                f.write(data)
+        self.scan()
+        self.assertEqual(len(self.lib.looks_to_read([study])), 2)
+        self.assertEqual(self.whose(study, m), ('CODE', 'CODE'))
+
     def test_whose_a_measurement_is_when_they_are_in_two_registered_folders(self):
         """Whichever was registered first."""
         for n, order in enumerate(((0, 1), (1, 0))):
@@ -510,11 +665,11 @@ class InTheLibrary(Case):
                     if same_stat:                       # (as if it had been like that at the time of the scan)
                         now = os.stat(path)
                         with self.lib._conn() as conn:
-                            conn.execute("UPDATE file SET size=?, mtime_ns=? WHERE relpath='old/2.dcm'",
+                            conn.execute("UPDATE file SET size=?, mtime_ns=?, changed=NULL WHERE relpath='old/2.dcm'",
                                          (now.st_size, now.st_mtime_ns))
                     self.assertEqual(self.whose(study, m), ('BETA', 'B2') if same_stat and change is None else (None, None))
                     with self.lib._conn() as conn:
-                        conn.execute("UPDATE file SET size=?, mtime_ns=? WHERE relpath='old/2.dcm'",
+                        conn.execute("UPDATE file SET size=?, mtime_ns=?, changed=NULL WHERE relpath='old/2.dcm'",
                                      (there.st_size, there.st_mtime_ns))
         with open(path, 'wb') as f:
             f.write(data)
@@ -1322,6 +1477,56 @@ class InDeidentifiedCopies(Case):
         self.assertEqual(self.left(self.copy()), (1, []))
         m, = self.lib.marks_of(self.rows(self.col)[0]['study_uid'])
         self.assertEqual(m['type'], 'arrow')
+
+    def test_when_it_says_what_it_is_on(self):
+        """Another file with the UIDs, which shows something else, is no obstacle.  And it has its own."""
+        other = self.register(there := self.twin(self.negative))
+        marks = {}
+        for name, base in (('here', os.path.join(self.src, 'a')), ('there', there)):
+            sop = self.sops_a[1][0]
+            path = next(p for p in (os.path.join(base, x) for x in self.files(base)) if pydicom.dcmread(p).SOPInstanceUID == sop)
+            look = hvm.looks_in(path, [0])[0]
+            marks[name] = [{**m, 'id': m['id'][:-1] + name[0], 'look': look} for m in self.some_marks()]
+            self.lib.put_marks([hvm.deleted(m) for m in self.lib.marks_of(self.uid) if 'look' not in m])
+            self.lib.put_marks(marks[name])
+        self.assertEqual(len(self.lib.marks_of(self.uid)), 6)
+        for source, col, number, name in ((self.src_id, self.col, 'HCC-001', 'here'),
+                                          (other, self.lib.create_anonymous('LIV', self.home, 'LIV'), 'LIV-001', 'there')):
+            with self.subTest(number):
+                for went in 3, 0:                       # those of the other one are not done with: it may come, too
+                    self.assertEqual(self.left(self.add(col, [self.uid], source)), (went, [(number, 3)]))
+                copied = self.lib.marks_of(self.rows(col)[0]['study_uid'])
+                self.assertEqual(sorted(m['type'] for m in copied), ['key', 'roi', 'text'])
+                self.assertFalse(any('look' in m for m in copied))      # a copy has UIDs that no other file has
+        # where it is the only one now, and by another way of writing the same image
+        self.lib.remove_root(other)
+        self.assertEqual(self.left(self.copy()), (0, [('HCC-001', 3)]))
+
+    def test_two_images_of_one_folder_that_have_one_uid(self):
+        study, sop, paths = self.twins_in('pair')
+        src = self.src_id
+        self.lib.scan_root(src)
+        for n, path in enumerate(paths):
+            self.lib.put_marks([mark('text', study, sop, points=[(n, n)], text=f'S{n}', look=hvm.looks_in(path, [0])[0])])
+        self.assertEqual(self.left(self.copy([study])), (2, []))
+        uid = next(r['study_uid'] for r in self.rows(self.col))
+        folder = self.lib.root_path(self.col)
+        shown = {}
+        for name in self.files(folder):
+            if name.endswith('.dcm'):
+                ds = pydicom.dcmread(os.path.join(folder, name))
+                shown[ds.SOPInstanceUID] = bool(ds.pixel_array.any())
+        self.assertEqual(sorted((shown[m['image']], m['text']) for m in self.lib.marks_of(uid)), [(False, 'S1'), (True, 'S0')])
+        self.assertEqual(self.left(self.copy([study])), (0, []))
+
+    def twins_in(self, folder):
+        """Two images with one UID in one folder; the second is black."""
+        study, series, sop = generate_uid(), generate_uid(), generate_uid()
+        paths = [os.path.join(self.src, folder, f'{n}.dcm') for n in (1, 2)]
+        for n, path in enumerate(paths, 1):
+            write_file(path, study_uid=study, series_uid=series, sop_uid=sop, instance_number=n)
+        change(paths[1], PixelData=bytes(64 * 64 * 2))
+        return study, sop, paths
 
     def test_when_the_other_files_show_the_same(self):
         """A study that is sent twice is not the same to the last byte."""

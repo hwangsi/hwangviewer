@@ -375,6 +375,8 @@ def why_not(ds):
                 or ''.join(_texts(ds, 0x00280004)).upper() not in _ERASABLE or hvd.is_video(ds)):
             return R_KIND
         return REVIEW if image_regions(ds) else R_REGIONS
+    if hvd.is_video(ds):              # there can be names and voices in it that nobody has looked for
+        return R_KIND
     if 'YES' in (t.upper() for t in _texts(ds, 0x00280301)):
         return R_MARKED
     sop_class = ''.join(_texts(ds, 0x00080016)[:1])

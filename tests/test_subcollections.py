@@ -972,6 +972,7 @@ class LibraryTests(base.CollectionCase):
         series, = (s['series_uid'] for s in self.lib_series(anon, uid) if s['description'] == 'T2')
         for same in (False, True):
             if same:                            # as an image of the first series, which has three
+                self.lib.scan_root(anon)        # (those that had another name for a while are read again)
                 write_file(os.path.join(path, 'zz', '1.dcm'), study_uid=uid, series_uid=series,
                            patient_name='PRIVATE^SYNTH', patient_id='RAW-999', series_description='RAW-SERIES 2')
                 with as_v496():

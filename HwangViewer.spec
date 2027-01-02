@@ -4,7 +4,7 @@
 #
 # Build (or just run build.bat / build.bat onedir):
 #   one file : .venv\Scripts\python.exe -m PyInstaller HwangViewer.spec
-#              -> dist\HwangViewer.exe            (~39 MB, Python not required)
+#              -> dist\HwangViewer.exe            (~48 MB, Python not required)
 #   folder   : set HWANG_BUILD_MODE=onedir, then the same command
 #              -> dist\HwangViewer\HwangViewer.exe (starts faster: nothing is
 #                 unpacked to %TEMP% on each launch; ship the whole folder)
@@ -13,9 +13,12 @@
 # package research/ and is called HwangViewer-Research.  Same source, same
 # version number (docs/ROADMAP.md, section 2).
 #
+import glob
+import importlib.util
 import os
 import re
 import sys
+import zipfile
 
 ONEDIR = os.environ.get('HWANG_BUILD_MODE', '').strip().lower() == 'onedir'
 EDITION = os.environ.get('HWANG_EDITION', '').strip().lower() or 'clinical'
@@ -105,6 +108,35 @@ _UNUSED = re.compile(
 if sys.platform == 'win32':
     for _list in (a.binaries, a.datas):
         _list[:] = [e for e in _list if not _UNUSED.match(e[0].replace('\\', '/'))]
+
+
+# FFmpeg, which PyQt6 brings along for QtMultimedia: hv_video plays films with it.  In the one-file
+# EXE the five libraries are one packed file, which is unpacked when the first film is opened.
+# Otherwise every start would have to write 20 MB more, and wait for the security program to look at
+# five more DLLs.
+def _video_parts(folder):
+    parts = []
+    for name in ('avutil', 'swresample', 'avcodec', 'avformat', 'swscale'):
+        found = glob.glob(os.path.join(glob.escape(folder), name + '-*.dll'))
+        if len(found) != 1:
+            raise SystemExit(f"{name}-*.dll should be once in {folder}, not {len(found)} times")
+        parts += found
+    return parts
+
+
+def _packed(parts, path):
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for part in parts:
+            z.write(part, os.path.basename(part))
+    return path
+
+
+if sys.platform == 'win32':
+    _parts = _video_parts(os.path.join(os.path.dirname(importlib.util.find_spec('PyQt6').origin), 'Qt6', 'bin'))
+    if ONEDIR:
+        a.datas += [(os.path.join('video', os.path.basename(p)), p, 'DATA') for p in _parts]
+    else:
+        a.datas += [('video.zip', _packed(_parts, os.path.join(workpath, 'video.zip')), 'DATA')]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

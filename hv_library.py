@@ -33,7 +33,8 @@ How it is put together
     `anon_mark` says which of them have been carried to de-identified copies, or
     never will be: a file with the same UID shows something else (_is_on).
   * Saved filters of the study list are in `meta` (see Library.filters).
-  * A rescan only reads files whose size or modification time changed.
+  * A rescan only reads files whose size or modification time changed, or which were
+    changed in any other way since they were read (file.changed; see _walk_candidates).
 
 One connection per thread.  The scanner thread does the bulk writes in short
 transactions; the GUI thread reads and writes the small user edits.
@@ -50,18 +51,19 @@ import re
 import secrets
 import shutil
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
 import warnings
 from collections import Counter, deque
-from concurrent.futures import wait
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 from functools import lru_cache, partial, wraps
 from types import SimpleNamespace
 
 from hv_dicom import (pydicom, _is_image_header, _NON_DICOM_EXTS, _NON_DICOM_NAMES, _read_dicom_header, _tag,
-                      images_of, is_cut_short, scale_between)
+                      changes_in, images_of, is_cut_short, may_lack_dcm, scale_between, stamp_of)
 import hv_anonymize as hva
 import hv_collection as hvc
 import hv_export as hve
@@ -132,6 +134,7 @@ CREATE TABLE IF NOT EXISTS file(
     instance_number INTEGER,
     patient         TEXT,           -- [ID, name, birth date]; NULL: not read since version 2.
                                     -- '' for one that is not DICOM: see _NOT_DICOM
+    changed         INTEGER,        -- see _walk_candidates; NULL: not known.  Since v4.13
     UNIQUE(root_id, relpath));
 CREATE INDEX IF NOT EXISTS file_series ON file(series_id, root_id);
 CREATE INDEX IF NOT EXISTS file_unread ON file(series_id) WHERE mtime_ns IS NULL;
@@ -196,13 +199,13 @@ ON CONFLICT(study_uid, series_uid) DO UPDATE SET
     number=excluded.number, description=excluded.description,
     modality=excluded.modality, body_part=excluded.body_part
 """
-# (root id, path, size, time, SOP UID, study UID, series UID, instance number, patient);
+# (root id, path, size, time, changed, SOP UID, study UID, series UID, instance number, patient);
 # its series is there already
 _UPSERT_FILE = """
-INSERT INTO file(root_id, relpath, size, mtime_ns, sop_uid, series_id, instance_number, patient)
-VALUES(?, ?, ?, ?, ?, (SELECT id FROM series WHERE study_uid=? AND series_uid=?), ?, ?)
+INSERT INTO file(root_id, relpath, size, mtime_ns, changed, sop_uid, series_id, instance_number, patient)
+VALUES(?, ?, ?, ?, ?, ?, (SELECT id FROM series WHERE study_uid=? AND series_uid=?), ?, ?)
 ON CONFLICT(root_id, relpath) DO UPDATE SET
-    size=excluded.size, mtime_ns=excluded.mtime_ns, sop_uid=excluded.sop_uid,
+    size=excluded.size, mtime_ns=excluded.mtime_ns, changed=excluded.changed, sop_uid=excluded.sop_uid,
     series_id=excluded.series_id, instance_number=excluded.instance_number, patient=excluded.patient
 """
 # Of those, for a file that is not DICOM and need not be read again.  Up to v4.9.2
@@ -212,6 +215,8 @@ _NOT_DICOM = (None, None, None, None, '')
 # For one in a collection of de-identified copies that is not such a copy: it is noted
 # that there is one, and nothing of whose it is.
 _NOT_A_COPY = (None, None, None, None, 'not a copy')
+# For one without .dcm that is the same image as one with it in the same folder.
+_TWICE = (None, None, None, None, 'twice')
 
 # Up to v4.9.6 every image in a collection of de-identified copies was listed as one, also
 # when another collection was in that folder by then.  Their names went into lists, and they
@@ -239,9 +244,10 @@ _TO_READ = ("SELECT se.study_uid FROM file f JOIN series se ON se.id = f.series_
             f"AND ({_NOT_SEEN} OR NOT {_NAME_SEEN.format('se.study_uid')})")
 
 
-def _index_rows(root_id, rel, size, mtime_ns, r, now, is_copy=False):
+def _index_rows(root_id, rel, sig, r, now, is_copy=False):
     """-> what _UPSERT_STUDY, _UPSERT_SERIES and _UPSERT_FILE take for a record
-    of read_index_record.  is_copy: of a file in a collection of de-identified copies.
+    of read_index_record.  sig: see _walk_candidates.  is_copy: of a file in a collection of
+    de-identified copies.
     (The other two rows are those of every folder with that study: see _write_rows.)"""
     seen = _SEEN * is_copy
     return ((r['study_uid'], r['patient_name'], r['patient_id'], r['birth_date'], r['sex'], r['age'],
@@ -249,7 +255,7 @@ def _index_rows(root_id, rel, size, mtime_ns, r, now, is_copy=False):
              r['institution'], seen + r['referring'], now),
             (r['study_uid'], r['series_uid'], r['series_number'], r['series_desc'], r['modality'],
              seen + r['body_part']),
-            (root_id, rel, size, mtime_ns, r['sop_uid'], r['study_uid'], r['series_uid'], r['instance_number'],
+            (root_id, rel, *sig, r['sop_uid'], r['study_uid'], r['series_uid'], r['instance_number'],
              seen + json.dumps([r['patient_id'], r['patient_name'], r['birth_date']], ensure_ascii=False)))
 
 
@@ -396,31 +402,45 @@ def read_index_records(path_strs):
 
 
 def read_with_stat(path_strs):
-    """Another one: (size, mtime_ns, record), as the file was before it was read;
+    """Another one: (_signature of the file, as it was before it was read, record);
     None (or UNOPENED) if it is not there, cannot be read or is not DICOM."""
     out = []
     for s in path_strs:
         try:
-            st = os.stat(s)
+            sig = _signature(s)
         except OSError:
             out.append(None)
             continue
         rec = read_index_record(s)
-        out.append(rec and (st.st_size, st.st_mtime_ns, rec))
+        out.append(rec and (sig, rec))
     return out
+
+
+def _signature(path):
+    """(size, mtime_ns, changed) of one file, as _walk_candidates has them."""
+    st = os.stat(path)
+    return st.st_size, st.st_mtime_ns, stamp_of(path)[-1] or None
+
+
+def _is_same(known, now):
+    """Whether a file is still the one it was, by two of those.  Where the drive does not tell when
+    it was changed (FAT, some servers) the size and the time have to do."""
+    return tuple(known[:2]) == now[:2] and now[2] in (None, known[2])
 
 
 # ─────────────────────────────────────────────────────────────
 #  Folder walk and batched reading
 # ─────────────────────────────────────────────────────────────
 def _walk_candidates(root, is_cancelled, leave_out=(), parts=None, shut=None, others=None):
-    """{relpath: (size, mtime_ns)} of the files under root worth a header read.
+    """{relpath: (size, mtime_ns, changed)} of the files under root worth a header read.
 
     Same rules as opening a folder in the viewer (skip dot files and the
-    obvious non-DICOM extensions), except that '*.dcm wins' is decided per
-    directory: a registered folder holds many studies and some of them may use
-    extension-less file names.  size and mtime come from the directory listing,
+    obvious non-DICOM extensions, and where there are *.dcm whatever does not
+    look like an image: may_lack_dcm).  They come from the directory listing,
     so an unchanged tree costs no per-file system call on Windows.
+    changed: ns since 1970, None where the drive does not tell.  (See stamp_of.  Many
+    programs keep the time of what they copy, and some give all files the same one:
+    another patient's file of the same size would be taken for the one before.)
     leave_out: folders (normcase'd paths) that are indexed on their own.
     parts: a list that gets the paths of half-written copies.  Only for a collection:
     links in one, and other collections, are left alone, as what is there is not its own.
@@ -476,8 +496,16 @@ def _walk_candidates(root, is_cancelled, leave_out=(), parts=None, shut=None, ot
         stack += below
         if parts is not None:
             parts += unfinished
-        for sub, st in (dcm or other):
-            out[sub] = (st.st_size, st.st_mtime_ns)
+        if dcm:
+            other = [(sub, st) for sub, st in other if may_lack_dcm(sub)]
+        changes = None
+        if sys.platform == 'win32' and (dcm or other):
+            with contextlib.suppress(OSError):
+                changes = changes_in(folder)
+            changes = changes or {}
+        for sub, st in dcm + other:
+            out[sub] = st.st_size, st.st_mtime_ns, (
+                st.st_ctime_ns if changes is None else changes.get(sub.rpartition('/')[2])) or None
     return out
 
 
@@ -499,7 +527,16 @@ def _worth_reading(rels):
             dcm.setdefault(folder, set()).add(rel)
         elif _could_be_one(name, ext):
             other.setdefault(folder, set()).add(rel)
-    return set().union(*({**other, **dcm}).values())
+    return set().union(*dcm.values(), *(
+        filter(may_lack_dcm, rels) if folder in dcm else rels for folder, rels in other.items()))
+
+
+def _same_bytes(path, others):
+    """Whether one of the other files is the same."""
+    filecmp.clear_cache()
+    with contextlib.suppress(OSError):
+        return any(filecmp.cmp(path, other, shallow=False) for other in others)
+    return False
 
 
 def _abs(root, rel):
@@ -870,11 +907,11 @@ class _SyntheticIds:
     def _rows_in(self, folder):
         """[(study, (patient, path, SOP UID), whether it has not changed since)] of the
         indexed files in a folder."""
-        return [(study, (tuple(json.loads(who)), rel, sop), self._found.get(rel) == (size, mt))
-                for rel, size, mt, sop, who, study in self._conn.execute(
-            "SELECT f.relpath, f.size, f.mtime_ns, f.sop_uid, f.patient, se.study_uid FROM file f "
+        return [(study, (tuple(json.loads(who)), rel, sop), rel in self._found and _is_same(sig, self._found[rel]))
+                for rel, sop, who, study, *sig in map(list, self._conn.execute(
+            "SELECT f.relpath, f.sop_uid, f.patient, se.study_uid, f.size, f.mtime_ns, f.changed FROM file f "
             "JOIN series se ON se.id = f.series_id WHERE f.root_id=? AND f.relpath>? AND f.relpath<? "
-            "AND f.patient IS NOT NULL", (self._root_id, folder + '/', folder + '0'))]     # ('0' follows '/')
+            "AND f.patient IS NOT NULL", (self._root_id, folder + '/', folder + '0')))]    # ('0' follows '/')
 
     def _id(self, folder, what, within):
         key = (folder, what, within)
@@ -1309,6 +1346,7 @@ class Library:
         self._manifest_lock = threading.RLock()     # one writer of collection.json at a time
         self._written = {}                # (root id, digest of a collection.json) -> that of what we made of it
         self.marks_in = 0                 # goes up when annotations came in from elsewhere
+        self._looks = {}                  # (path, frame) -> (its _signature, hv_marks.look_of then)
         self._home = os.path.dirname(_norm_path(self.db_path))
         folder = os.path.dirname(self.db_path)
         if folder:
@@ -1386,6 +1424,8 @@ class Library:
             for col in ('rel', 'purpose'):       # index made before v4.3, v4.6
                 if col not in cols:
                     conn.execute(f"ALTER TABLE root ADD COLUMN {col} TEXT")
+            if 'changed' not in {r[1] for r in conn.execute("PRAGMA table_info(file)")}:        # before v4.13
+                conn.execute("ALTER TABLE file ADD COLUMN changed INTEGER")
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
                          (str(SCHEMA_VERSION),))
 
@@ -1498,14 +1538,14 @@ class Library:
         path = _norm_path(path)
         conn = self._conn()
         inner = []
-        for rid, rkind, rpath, rname in conn.execute(
-                "SELECT id, kind, path, name FROM root").fetchall():
+        for rid, rkind, rpath, rname, added in conn.execute(
+                "SELECT id, kind, path, name, added_at FROM root").fetchall():
             if os.path.normcase(rpath) == os.path.normcase(path):
                 return rid, 'exists', rname
             if _is_inside(path, rpath) and not (kind != 'folder' and rkind == 'folder'):
                 return rid, 'inside', rname
             if _is_inside(rpath, path) and rkind == 'folder':
-                inner.append((rid, rpath))
+                inner.append((rid, rpath, added))
         if not name:
             name = os.path.basename(path) or path
         with conn:
@@ -1513,10 +1553,11 @@ class Library:
             new_id = conn.execute(
                 "INSERT INTO root(id, kind, path, name, ctype, added_at, rel) "
                 "SELECT 1 + CAST(value AS INTEGER), ?, ?, ?, ?, ?, ? FROM meta WHERE key='last_root'",
-                (kind, path, name, ctype, time.time(), _rel_to(path, self._home))).lastrowid
+                (kind, path, name, ctype, min([added or 0 for *_root, added in inner], default=time.time()),     # see _scan
+                 _rel_to(path, self._home))).lastrowid
             self._note_roots(conn)
             made = {}
-            for rid, rpath in inner:
+            for rid, rpath, _added in inner:
                 prefix = os.path.relpath(rpath, path).replace(os.sep, '/')
                 made.update({f'{prefix}/{p}': name for p, name in self.folders(rid).items()})
                 conn.execute("UPDATE OR REPLACE file SET root_id=?, relpath=? || '/' || relpath "
@@ -1662,11 +1703,11 @@ class Library:
         # -2: noted as not DICOM up to v4.9.2, see _NOT_DICOM.
         # -1: of a study that is not listed for one of its rows, see _SEEN.  All its files:
         # any of them that can be read brings the name of the study back.
-        known = {rel: (size, mt) for rel, size, mt in conn.execute(
-            "SELECT relpath, size, CASE WHEN series_id IS NULL AND patient IS NULL THEN -2 ELSE mtime_ns END "
+        known = {rel: sig for rel, *sig in conn.execute(
+            "SELECT relpath, size, CASE WHEN series_id IS NULL AND patient IS NULL THEN -2 ELSE mtime_ns END, changed "
             "FROM file WHERE root_id=?", (root_id,))}
         if is_anonymous:
-            known.update((rel, (size, -1)) for rel, size in conn.execute(
+            known.update((rel, (size, -1, None)) for rel, size in conn.execute(
                 "SELECT f.relpath, f.size FROM file f JOIN series se ON se.id = f.series_id "
                 f"WHERE f.root_id=?1 AND se.study_uid IN ({_TO_READ})", (root_id,)).fetchall())
         gone = [(root_id, rel) for rel in known if rel not in found and not is_shut(rel)]
@@ -1676,7 +1717,32 @@ class Library:
             "SELECT f.relpath, se.study_uid FROM file f "
             "JOIN series se ON se.id = f.series_id WHERE f.root_id=? "
             "AND (se.series_uid LIKE 'x-series-%' OR se.study_uid LIKE 'x-study-%')", (root_id,)))
-        todo = sorted(rel for rel, sig in found.items() if known.get(rel) != sig or rel in old_ids)
+        # Those of an index up to v4.12 do not say when they were changed.  They need not be read
+        # again if that was before the folder was added.  (A day before: clocks differ.)  That
+        # leaves out what was put there later by copying on Windows, which brings the time along.
+        since = ((root[1] or 0) - 86400) * 1e9
+        settled = [rel for rel, sig in found.items() if sig[2] and sig[2] < since and rel in known
+                   and known[rel][2] is None and tuple(known[rel][:2]) == sig[:2]]
+        for k in range(0, len(settled), 5000):
+            with self._writing(root_id, root):
+                conn.executemany("UPDATE file SET changed=? WHERE root_id=? AND relpath=?",
+                                 [(found[rel][2], root_id, rel) for rel in settled[k:k + 5000]])
+        known.update((rel, found[rel]) for rel in settled)
+        todo = {rel for rel, sig in found.items() if rel not in known or not _is_same(known[rel], sig) or rel in old_ids}
+        # One that was left out for another one of the same image (_TWICE) is read again when
+        # anything in its folder has changed.  (-1: also when it is not reached this time.)
+        stirred = {rel.rpartition('/')[0] for rel in itertools.chain(todo, (rel for _id, rel in gone))}
+        twins = [rel for (rel,) in conn.execute(
+            "SELECT relpath FROM file WHERE root_id=? AND series_id IS NULL AND patient=?", (root_id, _TWICE[-1]))
+            if rel in found and rel.rpartition('/')[0] in stirred]
+        if twins:
+            with self._writing(root_id, root):
+                conn.executemany("UPDATE file SET size=-1 WHERE root_id=? AND relpath=?", [(root_id, rel) for rel in twins])
+        todo = sorted(todo.union(twins))
+        kinds = {}
+        for rel in found:
+            kinds.setdefault(rel.rpartition('/')[0], set()).add(rel.lower().endswith('.dcm'))
+        mixed = {folder for folder, both in kinds.items() if len(both) == 2}
         synthetic = _SyntheticIds(conn, root_id, root_path, found, is_collection, not shut)
         res['files'], res['removed'] = len(found), len(gone)
         res['unopened'] = max(sum(rel not in found for rel in known) - len(gone), len(shut))
@@ -1697,12 +1763,26 @@ class Library:
         first = {}                      # UID, or (study UID, series UID) -> its row, from its first file
         studies, series, files = {}, {}, []             # not written yet
         was_listed = False              # one that is not a copy, up to now
+        new = set()                     # those that are in res['added']
+
+        def is_as_before(rel, r):
+            """Whether a file says the same as before: some program has only touched it."""
+            if rel not in known or known[rel][0] != found[rel][0] or known[rel][1] not in (None, -1, found[rel][1]):
+                return False
+            says = _index_rows(root_id, rel, found[rel], r, now, is_anonymous)[2][-1]
+            return known[rel][1] in (None, -1) or conn.execute(
+                "SELECT f.sop_uid, IFNULL(f.patient, ?), se.study_uid, se.series_uid FROM file f LEFT JOIN series se "
+                "ON se.id = f.series_id WHERE f.root_id=? AND f.relpath=?", (says, root_id, rel)).fetchone() == (
+                r['sop_uid'], says, r['study_uid'], r['series_uid'])
 
         def write():
             # With all their studies and series, also those written before: the
             # index may have been emptied meanwhile, and a file whose series is
             # not there would be taken for one that is not DICOM.
             _write_rows(conn, studies.values(), series.values(), files, is_anonymous)
+            out = self._leave_out_twins(conn, root_id, root_path, mixed.intersection(
+                file[1].rpartition('/')[0] for file in files))
+            res['added'] -= len(new & out)
             for written in studies, series, files:
                 written.clear()
 
@@ -1714,15 +1794,15 @@ class Library:
                                              is_cancelled, pool_failed):
             for k, r in enumerate(recs):
                 rel = todo[offset + k]
-                size, mt = found[rel]
+                sig = found[rel]
                 if r is UNOPENED:
                     res['unopened'] += 1
                     continue
                 if r is None:
-                    files.append((root_id, rel, size, mt, *_NOT_DICOM))
+                    files.append((root_id, rel, *sig, *_NOT_DICOM))
                     continue
                 if is_anonymous and not r['is_a_copy']:
-                    files.append((root_id, rel, size, mt, *_NOT_A_COPY))
+                    files.append((root_id, rel, *sig, *_NOT_A_COPY))
                     was_listed = was_listed or known.get(rel, (0, 0))[1] == -1
                     continue
                 if not (r['study_uid'] and r['series_uid']):
@@ -1733,11 +1813,13 @@ class Library:
                         continue
                 if rel in old_ids and old_ids[rel] != r['study_uid']:
                     synthetic.renamed[old_ids[rel]] = r['study_uid']
-                study, one, file = _index_rows(root_id, rel, size, mt, r, now, is_anonymous)
+                study, one, file = _index_rows(root_id, rel, sig, r, now, is_anonymous)
                 studies[study[0]] = first.setdefault(study[0], study)
                 series[one[:2]] = first.setdefault(one[:2], one)
                 files.append(file)
-                res['added'] += not (rel in old_ids or rel in known and known[rel][1] in (None, -1))
+                if not (rel in old_ids or is_as_before(rel, r)):
+                    res['added'] += 1
+                    new.add(rel)
             done += len(recs)
             since_notify += len(recs)
             committed = False
@@ -1775,6 +1857,31 @@ class Library:
             with self._writing(root_id, root):
                 self._put_folders(root_id, there)
         res['seconds'] = time.monotonic() - t0
+
+    @staticmethod
+    def _leave_out_twins(conn, root_id, root_path, folders):
+        """Where a folder has images without .dcm besides those with it, they can be the same
+        ones twice (hv_dicom.without_twins).  Note that of them -> their paths."""
+        def is_dcm(rel):
+            return rel.lower().endswith('.dcm')
+        out = set()
+        for folder in folders:
+            lo, hi = (folder + '/', folder + '0') if folder else ('', '\U0010ffff')        # ('0' follows '/')
+            images = [(rel, size, who) for rel, size, *who in conn.execute(
+                "SELECT relpath, size, sop_uid, series_id, instance_number, patient FROM file "
+                "WHERE root_id=? AND relpath>=? AND relpath<? AND series_id IS NOT NULL", (root_id, lo, hi))
+                if rel.rpartition('/')[0] == folder]
+            twins = {}
+            for rel, size, who in images:
+                if is_dcm(rel):
+                    twins.setdefault((*who, None if who[0] else size), []).append(rel)
+            for rel, size, who in images:
+                others = () if is_dcm(rel) else twins.get((*who, None if who[0] else size), ())
+                if others and (who[0] or _same_bytes(_abs(root_path, rel), [_abs(root_path, o) for o in others])):
+                    out.add(rel)
+        conn.executemany("UPDATE file SET sop_uid=?, series_id=?, mtime_ns=IFNULL(mtime_ns, ?), instance_number=?, "
+                         "patient=? WHERE root_id=? AND relpath=?", [(*_TWICE, root_id, rel) for rel in out])
+        return out
 
     def waits_to_be_read(self, root_id):
         """Whether there are studies in this collection of de-identified copies that are
@@ -1831,7 +1938,7 @@ class Library:
                                                  discard_executor, is_cancelled, work=read_with_stat):
                 progress(done + offset + len(recs))
                 for rel, rec in zip(rels[offset:], recs):
-                    if rec and rec[2]['study_uid'] and rec[2]['series_uid']:
+                    if rec and rec[1]['study_uid'] and rec[1]['series_uid']:
                         read[rel] = _index_rows(root_id, rel, *rec, now)
             done += len(rels)
             with contextlib.suppress(_Gone):
@@ -2194,6 +2301,52 @@ class Library:
     def _measured(self, study_uid):
         return [m for m in self.marks_of(study_uid) if m['type'] in hvm.MEASURED and 'value' in m]
 
+    def looks_to_read(self, study_uids):
+        """{path: [frames]} of the images on which something was measured in these studies, as far as
+        _look_of() has to read them: measurements() and measured_in() ask for them."""
+        out, roots = {}, {}
+        for uid in study_uids:
+            frames = {}
+            for m in self._measured(uid):
+                if 'look' in m:
+                    frames.setdefault(m['image'], set()).add(m['frame'])
+            for rid, rel, sop in self._conn().execute(
+                    "SELECT f.root_id, f.relpath, f.sop_uid FROM series se CROSS JOIN file f ON f.series_id = se.id "
+                    f"WHERE se.study_uid=? AND {_COUNTS}", (uid,)).fetchall() if frames else ():
+                if rid not in roots:
+                    roots[rid] = self.root_path(rid) if self.root_online(rid) else ''
+                if sop in frames and roots[rid]:
+                    path = _abs(roots[rid], rel)
+                    with contextlib.suppress(OSError):
+                        sig = _signature(path)
+                        out[path] = [n for n in sorted(frames[sop]) if self._looks.get((path, n), ('',))[0] != sig]
+        return {path: frames for path, frames in out.items() if frames}
+
+    def read_looks(self, files, is_cancelled=lambda: False, progress=lambda n: None):
+        """Read these, of looks_to_read(): several at a time, they may be on a slow drive."""
+        def read(item):
+            if not is_cancelled():
+                path, frames = item
+                with contextlib.suppress(OSError):
+                    sig = _signature(path)
+                    self._looks.update(((path, n), (sig, look)) for n, look in hvm.looks_in(path, frames).items())
+        with ThreadPoolExecutor(4) as pool:
+            for n, _done in enumerate(pool.map(read, files.items()), 1):
+                progress(n)
+
+    def _look_of(self, path, frame):
+        """What an image in a file looks like now (hv_marks.look_of); None if it cannot be read."""
+        with contextlib.suppress(OSError):
+            if path and self._looks.get((path, frame), ('',))[0] != _signature(path):
+                self._looks.pop((path, frame), None)
+                self.read_looks({path: [frame]})
+            return self._looks.get((path, frame), (None, None))[1]
+
+    def _may_be_on(self, mark, path):
+        """Whether something was drawn on an image in this file, or on another one that has its UID;
+        None when that cannot be told: it is away, or the mark was made before v4.13."""
+        return hvm.looks_like(mark['look'], self._look_of(path, mark['frame']), mark['type']) if 'look' in mark else None
+
     def measurements(self, study_uid):
         """[(mark, {'number', 'series', 'modality', 'image', 'patient'} of where it is)]:
         what was measured in a study, in the order of its images.  patient: the
@@ -2204,7 +2357,7 @@ class Library:
         marks = self._measured(study_uid)
         files = self._conn().execute(
             "SELECT f.sop_uid, se.id, f.instance_number, se.number, se.description, se.modality, "
-            "       f.patient, f.root_id, f.relpath, f.size, f.mtime_ns, se.series_uid "
+            "       f.patient, f.root_id, f.relpath, f.size, f.mtime_ns, f.changed, se.series_uid "
             "FROM series se CROSS JOIN file f ON f.series_id = se.id "
             f"WHERE se.study_uid=? AND {_COUNTS}", (study_uid,)).fetchall() if marks else []
         shared, with_uid = hvm.shared_uids(row[:3] for row in files), {}
@@ -2213,14 +2366,17 @@ class Library:
         # ('': one that is away.  Each file on a dead network drive would be waited for.)
         roots = {rid: self.root_path(rid) if self.root_online(rid) else '' for rid in {row[7] for row in files}}
 
+        @lru_cache(maxsize=None)
         def says(row, look=False):
             """(name, ID) in a file, or None for both if it is not the one that the index has, or
             may not be.  look: read it, though the index has what it says."""
-            sop, _id, image, *_series, patient, rid, rel, size, mtime, series = row
+            sop, _id, image, *_series, patient, rid, rel, size, mtime, changed, series = row
             who, path, there = patient and tuple(json.loads(patient)), _abs(roots[rid], rel), None
             with contextlib.suppress(OSError):          # (gone, or on a drive that is: what it said then)
-                there = roots[rid] and os.stat(path)
-            changed = there and (there.st_size, there.st_mtime_ns) != (size, mtime)
+                there = roots[rid] and _signature(path)
+            if not who and changed is None and there:           # (of an index up to v4.9.0)
+                changed = there[2]
+            changed = there and not _is_same((size, mtime, changed), there)
             if there and (look or changed or not who):          # (one of version 2 may not say)
                 rec = read_index_record(path)
                 same = rec and (rec['sop_uid'], rec['instance_number']) == (sop, image) and all(
@@ -2232,15 +2388,15 @@ class Library:
                 who = now
             return (who[1], who[0]) if who else (None, None)
 
-        def place(row, rows, look=False):
-            """row: the image, or None; rows: the files that may be it."""
+        def place(mark):
+            uid = mark['image']
+            rows = [r for r in with_uid.get(uid) or by_content.get(uid, ())        # the files that may have it
+                    if self._may_be_on(mark, roots[r[7]] and _abs(roots[r[7]], r[8])) is not False]
+            row = rows[0] if len({r[1:3] for r in rows}) == 1 else None             # (else it may be several images)
             number, desc, modality = row[3:6] if row else (None, '', '')
             return dict(number=number, series=desc or '', modality=modality or '', image=row[2] if row else None,
-                        patient=all_say(says(r, look) for r in rows))
-        images, where = {m['image'] for m in marks}, {}
-        for uid in images & with_uid.keys():
-            where[uid] = place(None if uid in shared else with_uid[uid][0], with_uid[uid])
-        missing = {uid for uid in images if uid.startswith('x-')}
+                        patient=all_say(says(r, uid in by_content) for r in rows) if rows else (None, None))
+        by_content, missing = {}, {m['image'] for m in marks if m['image'].startswith('x-')}
         own = not study_uid.startswith('x')             # (without one it may be another study's UID, too)
         for uid, rows in with_uid.items():
             if own and uid and uid not in shared and len({(row[6] or '').strip() for row in rows}) == 1:
@@ -2251,30 +2407,29 @@ class Library:
                 with contextlib.suppress(OSError):
                     found = roots[row[7]] and hvm.content_id(_abs(roots[row[7]], row[8]))
                     if found in missing:
-                        where[found] = place(row, [row], look=True)
+                        by_content[found] = [row]
                         missing.discard(found)
-        nowhere = dict(number=None, series='', modality='', image=None, patient=(None, None))
-        return sorted(((m, where.get(m['image'], nowhere)) for m in marks), key=hvm.in_order)
+        return sorted(((m, place(m)) for m in marks), key=hvm.in_order)
 
     def measured_in(self, study_uid, root_id, marks=None):
         """[(mark, record of the file it is on, as from index_record)] for a collection of
         de-identified copies: what was measured in a study (or marks: these).  None for
         the record: not for certain on an image there.  A file elsewhere can have the UIDs
-        of a copy, and what is drawn on it is on the copy, too.  So every file with the UID
-        has to be the same as the one there, and that the one of the last scan: another may
+        of a copy, and what is drawn on it may be on the copy, too.  So every file with the UID
+        that may be the one (_may_be_on) has to be the same as the one there, and that the one of the last scan: another may
         have been put in its place.  All that is said is from that file, too: the rows of a
         study and its series are those of every folder that has it."""
         marks = self._measured(study_uid) if marks is None else marks
         roots, with_uid, here, ids, found = {}, {}, [], {}, {}
         for row in self._conn().execute(        # (as _index_rows has them)
-                "SELECT f.root_id, f.relpath, f.size, f.mtime_ns, f.sop_uid, se.study_uid, se.series_uid, "
+                "SELECT f.root_id, f.relpath, f.size, f.mtime_ns, f.changed, f.sop_uid, se.study_uid, se.series_uid, "
                 "f.instance_number, f.patient FROM series se CROSS JOIN file f ON f.series_id = se.id "
                 f"WHERE se.study_uid=? AND {_COUNTS} ORDER BY f.relpath", (study_uid,)).fetchall() if marks else ():
             rid = row[0]
             if rid not in roots:        # ('': one that is away.  Each file on a dead network drive would be waited for.)
                 roots[rid] = self.root_path(rid) if self.root_online(rid) else ''
             path = _abs(roots[rid], row[1]) if roots[rid] else None
-            with_uid.setdefault(row[4], []).append((path, row[2]))
+            with_uid.setdefault(row[5], []).append((path, row[2]))
             if rid == root_id and path:
                 here.append((path, tuple(row)))
 
@@ -2285,32 +2440,36 @@ class Library:
                     ids[path] = path and hvm.content_id(path)
             return ids[path]
 
+        @lru_cache(maxsize=None)
         def record(path, row, others):
             """What it says, if it is that of the last scan, and the others are the same to the last byte"""
             try:
-                st, rec = os.stat(path), read_index_record(path)
+                sig, rec = _signature(path), read_index_record(path)
                 if rec and rec['is_a_copy'] and row == _index_rows(
-                        root_id, row[1], st.st_size, st.st_mtime_ns, rec, 0, is_copy=True)[2] and all(
+                        root_id, row[1], sig, rec, 0, is_copy=True)[2] and all(
                         other and (other == path or filecmp.cmp(path, other, shallow=False)) for other in others):
                     return rec
             except OSError:
                 pass
         filecmp.clear_cache()
-        images = {m['image'] for m in marks}
-        for path, row in here:
-            if row[4] in images and row[4] not in found:
-                found[row[4]] = record(path, row, [other for other, _size in with_uid[row[4]]])
-        missing = {uid for uid in images if uid.startswith('x-')}
-        for path, row in sorted(here, key=lambda file: len(with_uid[file[1][4]]) == 1):
+
+        def of(mark):
+            uid = mark['image']
+            if uid not in with_uid:
+                return found.get(uid)
+            those = {path for path, _size in with_uid[uid] if self._may_be_on(mark, path) is not False}
+            return next((record(path, row, tuple(those)) for path, row in here if row[5] == uid and path in those), None)
+        missing = {m['image'] for m in marks if m['image'].startswith('x-')}
+        for path, row in sorted(here, key=lambda file: len(with_uid[file[1][5]]) == 1):
             if not missing:             # (all of a study may have to be read: those first that had to be told apart)
                 break
             uid = content(path)
             if uid in missing:          # (another large file may have that, too; one that is away or in use can not say)
-                found[uid] = record(path, row, [
-                    other for other, size in with_uid[row[4]]
-                    if content(other) == uid or not content(other) and size == row[2] > hvm.SEEN_WHOLE])
+                found[uid] = record(path, row, tuple(
+                    other for other, size in with_uid[row[5]]
+                    if content(other) == uid or not content(other) and size == row[2] > hvm.SEEN_WHOLE))
                 missing.discard(uid)
-        return [(m, found.get(m['image'])) for m in marks]
+        return [(m, of(m)) for m in marks]
 
     def _sync_marks(self, root_id, root, studies):
         """Bring the annotations on a collection's images and its files of them
@@ -2713,7 +2872,7 @@ class Library:
             raise OSError(errno.EACCES, "a folder cannot be looked into")
         known = dict(conn.execute(
             "SELECT relpath, size FROM file WHERE root_id=? AND series_id IS NOT NULL", (root_id,)))
-        new = [rel for rel, (size, _mtime) in found.items() if known.get(rel) != size]
+        new = [rel for rel, sig in found.items() if known.get(rel) != sig[0]]
         if len(new) == len(found):
             return not found and not others
         ctype = conn.execute("SELECT ctype FROM root WHERE id=?", (root_id,)).fetchone()[0]
@@ -2904,6 +3063,7 @@ class Library:
                 continue
             seen.add((sop, suid, image))
             which = _which(source_id, rel, suid, sop, size)
+            its_uid = sop
             if sop in shared:                   # by its content, as one that has none
                 if copied(sop, suid, image) not in there:       # (v4.9.0 put the first one in as a single image)
                     sop = None
@@ -2919,7 +3079,7 @@ class Library:
                     series[file['dir']] = suid
             else:
                 labels[suid] = (number, desc or '')
-                file.update(series=suid, source_sop=sop, which=which,
+                file.update(series=suid, source_sop=sop, which=which, uid=its_uid,
                             sop=hva.new_uid(key['secret'], sop) if sop else None)
             files.append(file)
         if not files:
@@ -3480,18 +3640,24 @@ class Library:
                 continue
             there = {n: os.path.join(d, n) for d, _dirs, names in os.walk(os.path.join(folder, plan['dir']))
                      for n in names}
-            copies = {f['source_sop']: (f['path'], f['sop']) for f in plan['files'] if f['sop']}
-            if any(m['image'].startswith('x-') for m in marks):         # files without a UID of their own
-                for path in (f['path'] for f in plan['files'] if not f['sop']):
-                    try:
-                        copies[hvm.content_id(path)] = path, hva.new_uid(key['secret'], hva.sop_from_content(path))
-                    except OSError:
-                        continue
-            copies = {image: (path, new, there[hvc.file_name(new)]) for image, (path, new) in copies.items()
-                      if hvc.file_name(new) in there}
             done = {i for (i,) in conn.execute("SELECT id FROM anon_mark WHERE set_id=?",
                                                (key['set_id'],))}
-            marks = [m for m in marks if m['image'] in copies and m['id'] not in done]
+            marks = [m for m in marks if m['id'] not in done]
+            copies = {f['source_sop']: (f['path'], f['sop']) for f in plan['files'] if f['sop']}
+            for path, uid in [(f['path'], f['uid']) for f in plan['files'] if not f['sop']]:
+                # Without a UID of its own.  A mark with the one that it shares says what it is on.
+                with_it = [m for m in marks if m['image'] == uid and 'look' in m]
+                if with_it or any(m['image'].startswith('x-') for m in marks):
+                    try:
+                        image = hvm.content_id(path)
+                        copies[image] = path, hva.new_uid(key['secret'], hva.sop_from_content(path))
+                    except OSError:
+                        continue
+                    on_it = {m['id'] for m in with_it if self._may_be_on(m, path)}
+                    marks = [{**m, 'image': image} if m['id'] in on_it else m for m in marks]
+            copies = {image: (path, new, there[hvc.file_name(new)]) for image, (path, new) in copies.items()
+                      if hvc.file_name(new) in there}
+            marks = [m for m in marks if m['image'] in copies]
             is_on = self._is_on(plan['source_uid'], marks, copies)
             sure = [m for m in marks if is_on[m['id']]]
             found = self._look_for_identity(plan, {m['id']: m['text'] for m in sure if m['type'] == 'text'}, look)
@@ -3521,11 +3687,12 @@ class Library:
 
     def _is_on(self, study_uid, marks, copies):
         """{id of a mark: whether it is on what the copy of its image shows}.  copies: {image:
-        (original, its new UID, the copy)}.  A mark does not say on which file it was drawn, and
-        its copy has a UID that no other file has: afterwards nobody can tell.  So all files
-        with the UID, in whatever folder, have to show the same.  They need not be the same to
-        the last byte: a study that is sent twice is not.  False: one of them shows something
-        else.  None: one cannot be read, or the copy is there already and of another file."""
+        (original, its new UID, the copy)}.  One that was made before v4.13 does not say on which
+        file it was drawn, and its copy has a UID that no other file has: afterwards nobody can tell.
+        So all files with the UID, in whatever folder, have to show the same.  They need not be the
+        same to the last byte: a study that is sent twice is not.  False: one of them shows something
+        else.  None: one cannot be read, or the copy is there already and of another file, or the
+        mark is not on this one."""
         roots, files = {}, []
         for rid, rel, size, sop in self._conn().execute(
                 "SELECT f.root_id, f.relpath, f.size, f.sop_uid FROM series se CROSS JOIN file f "
@@ -3578,7 +3745,13 @@ class Library:
 
         def is_on(mark):
             path, _uid, copy = copies[mark['image']]
-            answers = {holds(mark, path, other) for other in others(mark['image'])}
+            look = self._look_of(path, mark['frame']) if 'look' in mark else None
+            if look and hvm.looks_like(mark['look'], look, mark['type']) is False:
+                return None
+            if look and hvm.is_same_look(mark['look'], look):           # to the last pixel
+                return holds(mark, path, copy, True) or None
+            answers = {holds(mark, path, other) for other in others(mark['image'])
+                       if self._may_be_on(mark, other) is not False}
             if False in answers:
                 return False
             return None not in answers and holds(mark, path, copy, True) or None
@@ -3874,11 +4047,14 @@ class Library:
             raise hvc.OtherCollection(errno.EPERM, "something else is in it")
         if shut:
             raise OSError(errno.EACCES, "a folder cannot be looked into")
-        known = {rel: (size, mtime) for rel, size, mtime in self._conn().execute(
-            "SELECT relpath, size, mtime_ns FROM file WHERE root_id=?", (root_id,))}
-        if self.waits_to_be_read(root_id) or any(
-                rel not in known or size != known[rel][0] or known[rel][1] not in (None, -1, mtime)
-                for rel, (size, mtime) in found.items()):
+        known = {rel: sig for rel, *sig in self._conn().execute(
+            "SELECT relpath, size, mtime_ns, changed FROM file WHERE root_id=?", (root_id,))}
+
+        def is_listed(rel, size, mtime, changed):           # (what the index does not know says nothing)
+            was = known.get(rel)
+            return was and was[0] == size and was[1] in (None, -1, mtime) and (
+                changed is None or was[2] in (None, changed))
+        if self.waits_to_be_read(root_id) or not all(is_listed(rel, *sig) for rel, sig in found.items()):
             raise Behind
 
     def forget_copy(self, root_id, study_uid):
@@ -4012,8 +4188,8 @@ class Library:
             src_home = os.path.dirname(src_path)
             rel_col, purpose_col = (c if c in cols else 'NULL' for c in ('rel', 'purpose'))
             added, scan, entries, moves = [], [], set(), []
-            for src_id, kind, path, name, ctype, rel, purpose in src.execute(
-                    f"SELECT id, kind, path, name, ctype, {rel_col}, {purpose_col} "
+            for src_id, kind, path, name, ctype, rel, purpose, since in src.execute(
+                    f"SELECT id, kind, path, name, ctype, {rel_col}, {purpose_col}, added_at "
                     "FROM root").fetchall():
                 samples = src.execute(_SAMPLES_SQL, (src_id,)).fetchall() if readable else []
                 now = _moved_with(src_home, rel, path, samples)
@@ -4025,7 +4201,7 @@ class Library:
                 if outcome in ('added', 'merged'):
                     added.append(rid)
                 if outcome == 'added' and readable:
-                    self._copy_index(src, src_id, rid)
+                    self._copy_index(src, src_id, rid, since)
                 if outcome in ('added', 'exists') and (kind or 'folder') != 'folder':
                     entries |= self._merge_fields(src, src_id, rid, purpose)
             entries |= self._merge_user_entries(src)
@@ -4038,9 +4214,10 @@ class Library:
             shutil.rmtree(tmp_dir, ignore_errors=True)
         return {'roots': added, 'scan': scan, 'entries': len(entries)}
 
-    def _copy_index(self, src, src_root, root_id):
+    def _copy_index(self, src, src_root, root_id, since):
         """Take over what `src` knows about one folder, so its studies are
-        listed at once; the scan that follows only reads what changed."""
+        listed at once; the scan that follows only reads what changed.
+        since: when the folder was added there."""
         mine = "SELECT DISTINCT series_id FROM file WHERE root_id=? AND series_id IS NOT NULL"
         series = src.execute(
             "SELECT study_uid, series_uid, number, description, modality, body_part "
@@ -4050,8 +4227,9 @@ class Library:
             "       study_time, description, accession, institution, referring FROM study "
             f"WHERE study_uid IN (SELECT study_uid FROM series WHERE id IN ({mine}))",
             (src_root,)).fetchall()
+        changed = 'f.changed' if 'changed' in {r[1] for r in src.execute("PRAGMA table_info(file)")} else 'NULL'
         files = src.execute(
-            "SELECT f.relpath, f.size, f.mtime_ns, f.sop_uid, se.study_uid, se.series_uid, "
+            f"SELECT f.relpath, f.size, f.mtime_ns, {changed}, f.sop_uid, se.study_uid, se.series_uid, "
             "       f.instance_number, f.patient "
             "FROM file f LEFT JOIN series se ON se.id = f.series_id WHERE f.root_id=?", (src_root,)).fetchall()
         now = time.time()
@@ -4066,6 +4244,7 @@ class Library:
                 "INSERT OR IGNORE INTO series(study_uid, series_uid, number, description, "
                 "modality, body_part) VALUES(?, ?, ?, ?, ?, ?)", series)
             conn.executemany(_UPSERT_FILE, [(root_id,) + f for f in files])
+            conn.execute("UPDATE root SET added_at=? WHERE id=?", (since or 0, root_id))     # (see _scan: settled)
             self._summarise_root(conn, root_id)
 
     def _merge_user_entries(self, src):

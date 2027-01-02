@@ -19,6 +19,8 @@ a collection, which has a file for each study that has any
     value    what was measured, as it was on the screen (see length and region)
     label    [dx, dy]: where the box with the values was moved to, on the screen
     window   [level, width] with which a key image was marked
+    look     what the image looked like (see look_of).  Another one can have its UIDs, or
+             come to its place.  A mark that was made up to v4.12 has none
     changed  ms since 1970
     deleted  true: then only id, study, image, frame and changed are left
 
@@ -30,6 +32,9 @@ keys that this version does not know are kept.
 No Qt and no database here.
 """
 
+import base64
+import binascii
+import contextlib
 import hashlib
 import json
 import math
@@ -40,7 +45,9 @@ import time
 import numpy as np
 
 import hv_collection as hvc
-from hv_dicom import Frame
+from hv_dicom import (
+    Frame, _pixel_args, _read_dicom_header, _read_pixel_array, images_of, is_lossy, luminance,
+    pixel_shape, scales_of)
 
 FOLDER  = 'annotations'                 # in a collection
 _FORMAT = 'hwangviewer-annotations'
@@ -116,6 +123,103 @@ def belongs(mark, study):
 
 
 # ─────────────────────────────────────────────────────────────
+#  What an image looks like
+# ─────────────────────────────────────────────────────────────
+_LOOK = '1'                         # how it is worked out.  What is kept is compared for years: another
+                                    # way needs another number, and this one has to stay
+_BLOCKS = 8
+
+
+def unit_of(ds):
+    return 'HU' if str(ds.get('Modality') or '').upper() == 'CT' else 'SI'
+
+
+def _scale_in(ds):
+    """All of a header that measuring goes by, but for what makes the values of the pixels."""
+    scale = scales_of(ds)
+    if isinstance(scale, list):                 # the regions of an ultrasound screen
+        def plain(v):
+            return [plain(x) for x in v] if isinstance(v, (list, tuple)) else f'{v:.5g}' if isinstance(v, float) else v
+        scale = ['r' + hashlib.sha1(json.dumps(plain(scale)).encode()).hexdigest()[:12]]
+    return ':'.join(v if isinstance(v, str) else '-' if v is None else f'{v:.6g}'
+                    for v in (*scale, *pixel_shape(ds), unit_of(ds)))
+
+
+def look_of(image, pixels):
+    """What tells an image, a (path, header), from another one with its UIDs, or None if it cannot be
+    read: a hash of its pixels, as they are measured, and the scale; of one that is compressed with a
+    loss it is how bright it is in each part, which is enough there.  Nothing of it says who it is."""
+    if pixels is None or not pixels.size:
+        return None
+    sha = hashlib.sha1(f'{pixels.shape} {pixels.dtype.str}'.encode())
+    sha.update(np.ascontiguousarray(pixels))
+    grey = np.nan_to_num(luminance(pixels).astype(np.float64), posinf=0, neginf=0)
+    rows, columns = (np.linspace(0, n, min(n, _BLOCKS) + 1).astype(int) for n in grey.shape)
+    means = np.add.reduceat(np.add.reduceat(grey, rows[:-1], axis=0), columns[:-1], axis=1) / np.outer(
+        np.diff(rows), np.diff(columns))
+    low, high = float(means.min()), float(means.max())
+    blocks = np.round((means - low) / ((high - low) or 1) * 255).astype(np.uint8)
+    return ','.join((_LOOK, sha.hexdigest()[:24], _scale_in(image[1]), 'x'.join(map(str, grey.shape)) + '~' * is_lossy(image[1]),
+                     f'{low:.6g}', f'{high:.6g}', f'{float(np.ptp(grey)):.4g}',
+                     base64.b64encode(blocks.tobytes()).decode()))
+
+
+def looks_like(one, other, kind=''):
+    """Whether two of those are of the same image, or None: that cannot be told.  kind: of a mark; for
+    one that has a value the scale has to be the same, too."""
+    one, other = (look.split(',') if isinstance(look, str) else () for look in (one, other))
+    if not len(one) == len(other) == 8 or not one[0] == other[0] == _LOOK:
+        return None
+    if kind in MEASURED and not _is_same_scale(one[2], other[2]):
+        return False
+    if one[1] == other[1]:
+        return True
+    if one[3].rstrip('~') != other[3].rstrip('~') or one[3] == other[3] and not one[3].endswith('~'):
+        return False                            # (neither is compressed with a loss, or the size is another)
+    try:
+        (a, all_a), (b, all_b) = map(_blocks_of, (one, other))
+    except (ValueError, binascii.Error):
+        return None
+    if a.shape != b.shape:
+        return None
+    most = 0.01 * max(float(np.ptp(a)), float(np.ptp(b))) + 0.004 * max(all_a, all_b)
+    return bool((np.abs(a - b) <= most).all())
+
+
+def is_same_look(one, other):
+    """Whether all pixels are the same."""
+    return one.split(',')[:2] == other.split(',')[:2]
+
+
+def _blocks_of(look):
+    low, high, all_ = map(float, look[4:7])
+    return low + np.frombuffer(base64.b64decode(look[7], validate=True), np.uint8) * ((high - low) / 255), all_
+
+
+def _is_same_scale(one, other):
+    """(The same number can be written with more digits, or fewer.)"""
+    def is_same(a, b):
+        try:
+            return abs(float(a) - float(b)) <= 0.002 * abs(float(a))
+        except ValueError:
+            return a == b
+    one, other = one.split(':'), other.split(':')
+    return len(one) == len(other) and all(map(is_same, one, other))
+
+
+def looks_in(path, frames):
+    """{frame: look_of} of some images in a file; a frame as in a mark.  Without those that
+    cannot be read."""
+    looks = {}
+    with contextlib.suppress(Exception):            # a header or pixels that make no sense
+        found = _read_dicom_header(path)
+        images = {image_of(image)[1]: image for image in images_of(path, found[1])} if found else {}
+        for frame in images.keys() & set(frames):
+            looks[frame] = look_of(images[frame], _read_pixel_array(*_pixel_args(images[frame])))
+    return {frame: look for frame, look in looks.items() if look}
+
+
+# ─────────────────────────────────────────────────────────────
 #  Making and settling
 # ─────────────────────────────────────────────────────────────
 _last = [0]
@@ -131,6 +235,8 @@ def stamp(old=None):
 def new(kind, study, image, frame, **rest):
     now = stamp()
     where = f'{image}#{frame}' + (f'#{study}' if _is_uid(study) and not image.startswith('x-') else '')
+    if 'look' in rest:                      # (two images with these UIDs are two key images)
+        where += '#' + rest['look'].split(',')[1]
     mid = f"key-{hvc._hash(where, 24)}" if kind == 'key' else f"{now:012x}{secrets.token_hex(6)}"
     return {'id': mid, 'study': study, 'image': image, 'frame': frame, 'type': kind,
             'changed': now, **rest}
@@ -212,6 +318,8 @@ def clean(mark):
     for key in ('label', 'window'):
         if key in mark and not (_finite(mark[key], 2) and (key == 'label' or mark[key][1] > 0)):
             del mark[key]
+    if 'look' in mark and not (isinstance(mark['look'], str) and 0 < len(mark['look']) <= 1000):
+        del mark['look']
     return mark
 
 

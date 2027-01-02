@@ -38,6 +38,7 @@ from pydicom.uid import generate_uid                                # noqa: E402
 import hv_anonymize as hva                                          # noqa: E402
 import hv_dicom as hvd                                              # noqa: E402
 import hv_library                                                   # noqa: E402
+import hv_library_ui                                                # noqa: E402
 import hv_marks as hvm                                              # noqa: E402
 from qt_cleanup import close_viewer                                 # noqa: E402
 from qt_wait import Waits, at_once                                  # noqa: E402
@@ -107,8 +108,11 @@ class Case(Waits, unittest.TestCase):
         return QPoint(*(round(v) for v in panel._image_to_screen(row, col)))
 
     def mouse(self, what, panel, row, col, button=LEFT):
+        self.mouse_at(what, panel, self.at(panel, row, col), button)
+
+    def mouse_at(self, what, panel, place, button=LEFT):
         win = panel.window()
-        place = panel.mapTo(win, self.at(panel, row, col))
+        place = panel.mapTo(win, place)
         if what == 'Move':
             QTest.mouseMove(win.windowHandle(), place)
         else:
@@ -116,10 +120,20 @@ class Case(Waits, unittest.TestCase):
         self.app.processEvents()
 
     def drag(self, panel, *points):
-        self.mouse('Press', panel, *points[0])
-        for p in points[1:]:
-            self.mouse('Move', panel, *p)
-        self.mouse('Release', panel, *points[-1])
+        self.drag_at(panel, *(self.at(panel, *p) for p in points))
+
+    def drag_at(self, panel, *places):
+        self.mouse_at('Press', panel, places[0])
+        for place in places[1:]:
+            self.mouse_at('Move', panel, place)
+        self.mouse_at('Release', panel, places[-1])
+
+    def as_v412(self, image=None):
+        """All marks are as v4.12 wrote them: they do not say what the image looked like.
+        image: what it had in place of a UID that several images have"""
+        with self.library._conn() as conn:
+            conn.execute("UPDATE mark SET data=json_remove(data, '$.look'), image=coalesce(?, image)", (image,))
+        self.win.marks.reload(*(s.images() for s in self.win._sessions))
 
     def key(self, key, modifier=None):
         if not self.win.isActiveWindow():                    # else it gets no shortcuts
@@ -1153,7 +1167,7 @@ class Shared(Case):
                     marks = self.library.marks_of(self.uid)
                     self.assertEqual(len(marks), images)
                     self.assertEqual(len({m['image'] for m in marks}), images)
-                    self.assertIn(first.mark_key()[0], {m['image'] for m in marks})
+                    self.assertIn(hvm.image_of(first.series[first.idx])[0], {m['image'] for m in marks})
                     self.key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
                     self.assertEqual(self.library.marks_of(self.uid), [])
 
@@ -1226,7 +1240,7 @@ class Shared(Case):
                     self.drag(first, *points)
                     marks = [m for uid in (x1, x2, later) for m in self.library.marks_of(uid)]
                     self.assertEqual(sorted(m['image'] for m in marks), sorted(
-                        [first.mark_key()[0]] + [second.mark_key()[0]] * goes))
+                        [hvm.image_of(p.series[p.idx])[0] for p in (first, second)[:1 + goes]]))
                     self.assertEqual((len(first.annotations()), len(second.annotations()), second.idx),
                                      (1, int(goes), 0 if goes else 2))
                     self.assertEqual(self.said() == dv.tr('mark_left_out').format(n=1), not goes)
@@ -1334,7 +1348,7 @@ class Shared(Case):
             self.assertEqual({who: [name for name, _mean in rows] for who, rows in self.tables(save).items()},
                              {'123': ['KIM MIN'], '': ['KIM MIN', '김민']})
 
-    def copies(self, folder, first, same_image=True, code='CODE-002'):
+    def copies(self, folder, first, same_image=True, code='CODE-002', same_pixels=False):
         """An image, and one of a program that de-identified it and left all its UIDs, with other
         pixels.  first: which comes first; code: its name and its number there -> {ID: path}"""
         study, series, sop = generate_uid(), generate_uid(), generate_uid()
@@ -1346,7 +1360,8 @@ class Shared(Case):
             if pid != 'P1':
                 ds = pydicom.dcmread(path)
                 ds.PatientIdentityRemoved = 'YES'
-                ds.PixelData = (4095 - ds.pixel_array).astype('<u2').tobytes()
+                if not same_pixels:
+                    ds.PixelData = (4095 - ds.pixel_array).astype('<u2').tobytes()
                 ds.save_as(path)
         return study, paths
 
@@ -1367,6 +1382,116 @@ class Shared(Case):
             found.append(by_id)
         self.assertEqual(*found)
         return found[0]
+
+    def test_one_at_a_time(self):
+        """Two files with the same UIDs, which the viewer never has open together: what was drawn on the one
+        does not come up on the other, and the user is told that there is something."""
+        win, page = self.win, self.win.library_page
+        study, paths = self.copies('pair', 'P1')
+        folders = {pid: os.path.relpath(os.path.dirname(path), self.data) for pid, path in paths.items()}
+        drawn = {}
+        for pid, other in ('P1', 'CODE-002'), ('CODE-002', 'P1'):
+            panel = self.open(folders[pid])[0]
+            self.assertEqual((panel.annotations(), panel.key_mark()), ([], None))
+            told = dv.tr('marks_of_another').format(n=2)
+            self.assertEqual(told in self.said(), bool(drawn))
+            self.tool('roi')
+            self.drag(panel, (10, 10), (20, 20), (30, 30))
+            self.tool('none')
+            self.key(Qt.Key.Key_K)
+            drawn[pid] = [*panel.annotations(), panel.key_mark()]
+            self.assertEqual([m['type'] for m in drawn[pid]], ['roi', 'key'])
+            self.win.statusBar().clearMessage()
+            panel.show_frame(0)
+            self.assertEqual(self.said(), '')               # told once
+            win._close_session(win._session)
+        one, two = drawn.values()
+        self.assertNotEqual(one[1]['id'], two[1]['id'])
+        self.assertEqual({m['image'] for m in (*one, *two)}, {pydicom.dcmread(paths['P1']).SOPInstanceUID})
+        for fresh in False, True:
+            if fresh:
+                win = self.win = self.window()
+                page = win.library_page
+            for pid in paths:
+                panel = self.open(folders[pid])[0]
+                self.assertEqual([*panel.annotations(), panel.key_mark()], drawn[pid])
+                n = 1 if fresh and pid != 'P1' else 2           # (the key image of the first is left by then)
+                self.assertIn(dv.tr('marks_of_another').format(n=n), self.said())
+                # to take them away leaves those of the other one
+                if fresh and pid == 'P1':
+                    win._clear_annotations(panel.series)
+                    self.assertEqual(panel.annotations(), [])
+                win._close_session(win._session)
+        self.assertEqual({m['id'] for m in self.library.marks_of(study) if m['type'] == 'roi'}, {two[0]['id']})
+        # in the list they are one study
+        self.library.scan_root(self.library.add_root(os.path.join(self.data, 'pair'))[0])
+        page.reload()
+        self.assertEqual({who: [name for name, _mean in rows] for who, rows in
+                          self.tables(lambda: page.measurements_dialog([study])).items()}, {'CODE-002': ['CODE-002']})
+
+    def test_one_from_before_says_what_it_is_on_once_it_is_moved(self):
+        study, paths = self.copies('pair', 'P1')
+        one, two = (os.path.relpath(os.path.dirname(paths[pid]), self.data) for pid in ('P1', 'CODE-002'))
+        panel = self.open(one)[0]
+        self.tool('measure')
+        self.drag(panel, (10, 10), (20, 20), (30, 30))
+        self.tool('none')
+        self.as_v412()
+        self.assertEqual(len(self.open(two)[0].annotations()), 1)           # as ever: nobody knows
+        panel = self.open(one)[0]
+        self.assertNotIn('look', panel.annotations()[0])
+        self.drag(panel, (20, 20), (24, 20), (26, 20))
+        self.assertIn('look', panel.annotations()[0])
+        self.assertEqual(self.open(two)[0].annotations(), [])
+
+    def test_a_table_that_takes_long_can_be_stopped(self):
+        """The images are read for it."""
+        page = self.win.library_page
+        study, paths = self.copies('pair', 'P1')
+        panel = self.open(os.path.relpath(os.path.dirname(paths['P1']), self.data))[0]
+        self.tool('roi')
+        self.drag(panel, (10, 10), (20, 20), (30, 30))
+        self.tool('none')
+        self.library.scan_root(self.library.add_root(os.path.join(self.data, 'pair'))[0])
+        page.reload()
+        real, seen = hvm.looks_in, []
+
+        def slowly(*args):
+            time.sleep(0.3)
+            return real(*args)
+
+        def answer(dlg):
+            seen.append((dlg.windowTitle(), dlg.findChild(dv.QLabel).text(), dlg.bar.maximum()))
+            if len(seen) == 1:
+                return dlg.DialogCode.Rejected
+            while dlg._read() is not None:
+                self.pump(0.02)
+            return dlg.DialogCode.Accepted
+        with mock.patch.object(hvm, 'looks_in', slowly), mock.patch.object(hv_library_ui, '_READ_QUIETLY', 0.05), \
+                mock.patch.object(hv_library_ui._ReadingDialog, 'exec', answer), \
+                mock.patch.object(page, '_measured_dialog') as made:
+            page.measurements_dialog([study])
+            self.assertFalse(made.called)
+            page.measurements_dialog([study])
+        (rows, _rid), = (c.args for c in made.call_args_list)
+        self.assertEqual([where['patient'] for _study, _mark, where in rows], [('ONE PATIENT', 'P1')])
+        self.assertEqual(seen, [(page._tr('lib_ms_menu').rstrip('…'), page._tr('lib_ms_reading'), 2)] * 2)
+
+    def test_images_that_show_the_same_have_the_same(self):
+        """Two patients' empty slices with one UID: nothing tells them apart.  A table says nothing that is not
+        certain."""
+        win = self.win
+        study, paths = self.copies('same', 'P1', same_pixels=True)
+        panels = [p for p in self.open('same') if p.series]
+        self.assertEqual(len(panels), 2)
+        self.tool('roi')
+        self.drag(panels[0], (10, 10), (20, 20), (30, 30))
+        self.tool('none')
+        self.assertEqual([len(p.annotations()) for p in panels], [1, 1])
+        with mock.patch.object(win.library_page, '_tell') as told:
+            table = self.tables(win._save_measurements)
+        self.assertEqual({who: [name for name, _mean in rows] for who, rows in table.items()}, {'': ['']})
+        self.assertEqual(told.call_args[0][0], dv.tr('lib_ms_unknown').format(n=1))
 
     def test_a_copy_with_the_same_uids_has_annotations_of_its_own(self):
         """What was measured in the one patient is not said of the other, on the screen or in a table."""
@@ -1403,7 +1528,7 @@ class Shared(Case):
                         win.viewer_grid._activate(there[pid])
                         win._toggle_key_image()
                         self.assertEqual({who for who, p in there.items()
-                                          if any(m['type'] == 'key' for m in win.marks.on(p.mark_key()))}, {pid})
+                                          if any(m['type'] == 'key' for m in p.marks_here())}, {pid})
                         win._toggle_key_image()
                         # opened again
                         win._close_session(win._session)
@@ -1466,16 +1591,17 @@ class Shared(Case):
                 self.library.remove_root(rid)
 
     def test_a_table_does_not_say_what_a_copy_leaves_out(self):
-        """The name or the number, though the original beside it in the library has it."""
+        """The name or the number, though the original beside it in the library has it.  Where they show
+        the same, or the mark is from before v4.13, it is not known which of the two was measured."""
         win, page, code = self.win, self.win.library_page, 'CODE-002'
-        for n, (tags, viewer, library) in enumerate((
+        for (n, (tags, viewer, library)), same in itertools.product(enumerate((
                 (dict(PatientName='', PatientID='P1'), {'P1': ['']}, {'P1': ['']}),
                 (dict(PatientName='ONE^PATIENT', PatientID=''), {'': ['ONE PATIENT']}, {'': ['ONE PATIENT']}),
-                (dict(PatientName='CODE', PatientID='P1'), {'P1': ['CODE']}, {'P1': ['']}))):
+                (dict(PatientName='CODE', PatientID='P1'), {'P1': ['CODE']}, {'P1': ['']}))), (True, False)):
             for first in ('P1', code):
-                with self.subTest(tags, first=first):
-                    folder = f'{n} {first}'
-                    study, paths = self.copies(folder, first)
+                with self.subTest(tags, first=first, same_pixels=same):
+                    folder = f'{n} {first} {same}'
+                    study, paths = self.copies(folder, first, same_pixels=same)
                     ds = pydicom.dcmread(paths[code])
                     for tag, value in tags.items():
                         setattr(ds, tag, value)
@@ -1488,15 +1614,18 @@ class Shared(Case):
                     self.tool('roi')
                     self.drag(panel, (10, 10), (20, 20), (30, 30))
                     self.tool('none')
-                    told = []
-                    with mock.patch.object(page, '_tell', lambda text, *_a: told.append(text)):
-                        for save, wanted in ((win._save_measurements, viewer),
-                                             (lambda: page.measurements_dialog([study]), library)):
-                            self.assertEqual(told, [])
-                            self.assertEqual({who: [name for name, _mean in rows]
-                                              for who, rows in self.tables(save).items()}, wanted)
-                    self.assertEqual(told, [page._tr('lib_ms_unknown').format(n=1)] * 2)
+                    def saved(save):
+                        with mock.patch.object(page, '_tell') as told:
+                            table = self.tables(save)
+                        if told.call_args_list:
+                            self.assertEqual([c[0][0] for c in told.call_args_list],
+                                             [page._tr('lib_ms_unknown').format(n=1)] * 2)
+                        return {who: [name for name, _mean in rows] for who, rows in table.items()}, told.called
+                    self.assertEqual(saved(win._save_measurements), (viewer, False))
                     win._close_session(win._session)
+                    self.assertEqual(saved(lambda: page.measurements_dialog([study])), (library, True) if same else (viewer, False))
+                    self.as_v412()
+                    self.assertEqual(saved(lambda: page.measurements_dialog([study])), (library, True))
 
     KIM = dict(patient_id='7', patient_name='KIM^MIN', birth_date='19700101', study_date='20261201', series_number=2)
 
@@ -1512,7 +1641,8 @@ class Shared(Case):
                     write_file(str(path), study_uid='', series_uid=series, sop_uid=sop, **self.KIM)
                     ds = pydicom.dcmread(path)
                     ds.PatientIdentityRemoved = 'NO'
-                    ds.PixelData = (ds.pixel_array // (k + 1)).astype('<u2').tobytes()
+                    if bad:
+                        ds.PixelData = (ds.pixel_array // (k + 1)).astype('<u2').tobytes()
                     ds.save_as(path)
                     if k in bad:
                         data = path.read_bytes()
@@ -1592,9 +1722,15 @@ class Shared(Case):
                     with mock.patch.object(page, '_tell', lambda text, *_a: told.append(text)):
                         self.assertEqual(self.tables(self.win._save_measurements), wanted)
                         self.assertEqual(told, [page._tr('lib_ms_unknown').format(n=1)] * 2 * (len(name) + len(pid) > 0))
-                        if uids and change and change[0] == 'study_date':       # (the index has no day of a file)
-                            wanted = {'': [('', means[-1])]}
                         self.assertEqual(self.tables(lambda: page.measurements_dialog([mark['study']])), wanted)
+                        if uids and not one:            # one from before v4.13, drawn when nobody had seen the other
+                            self.as_v412()
+                            name, pid = (len({s[tag] for s in (self.KIM, other)}) == 1 and self.KIM[tag].replace('^', ' ') or ''
+                                         for tag in ('patient_name', 'patient_id'))
+                            self.assertEqual(self.tables(lambda: page.measurements_dialog([mark['study']])),
+                                             {pid: [(name, means[-1])]})
+                            self.library.put_marks([mark], now=True)
+                            self.win.marks.reload(self.win._session.images())
                     panel.show_frame(k)
                     self.assertTrue(panel.delete_last_annotation())
                 self.assertEqual(means[0] == means[1], one)
@@ -1607,8 +1743,11 @@ class Shared(Case):
             for registered in (False, True):
                 folder, sop = f'{bool(series)} {registered}', generate_uid()
                 for pid, name in (('A1', 'ALPHA'), ('B2', 'BETA')):
-                    write_file(os.path.join(self.data, folder, pid, '1.dcm'), study_uid='', series_uid=series,
-                               sop_uid=sop, patient_id=pid, patient_name=name)
+                    path = os.path.join(self.data, folder, pid, '1.dcm')
+                    write_file(path, study_uid='', series_uid=series, sop_uid=sop, patient_id=pid, patient_name=name)
+                    ds = pydicom.dcmread(path)
+                    ds.PixelData = (ds.pixel_array // (1 + (pid == 'B2'))).astype('<u2').tobytes()
+                    ds.save_as(path)
                 if registered:
                     self.library.scan_root(self.library.add_root(os.path.join(self.data, folder))[0])
                     page.reload()
@@ -1631,8 +1770,8 @@ class Shared(Case):
                         win._close_session(win._session)
 
     def test_annotations_of_which_nobody_knows_whose_they_are(self):
-        """Drawn while only one of two files with the same UIDs was there: not shown on both, and
-        the user is told."""
+        """Drawn before v4.13, while only one of two files with the same UIDs was there: not shown on
+        both, and the user is told."""
         win, page = self.win, self.win.library_page
         study, paths = self.copies('two', 'P1')
         away = shutil.move(paths['CODE-002'], os.path.join(self.tmp, 'away.dcm'))
@@ -1640,6 +1779,7 @@ class Shared(Case):
         self.tool('roi')
         self.drag(panel, (10, 10), (20, 20), (30, 30))
         self.tool('none')
+        self.as_v412()
         mark, = panel.annotations()
         self.assertNotIn(dv.tr('marks_unclear').format(n=1), self.said())
         win._close_session(win._session)
@@ -2012,45 +2152,237 @@ class Replaced(Case):
             self.tool(tool)
             self.drag(panel, *points)
         self.tool('none')
-        drawn, kept = panel.annotations(), self.rows()
-        self.assertEqual([m['type'] for m in drawn], list(draw))
         name = 'X' * len('HONG^GILDONG')
-        for seen in 'before', 'after':                      # its pixels are those of before, or read anew
-            for same in 'both', 'size':
-                with self.subTest(seen=seen, same=same):
-                    panel = self.open()[0]                  # (the second time there are others again)
-                    if (seen, same) != ('before', 'both'):
-                        for tool, points in draw.items():
-                            self.tool(tool)
-                            self.drag(panel, *points)
-                        drawn, kept = panel.annotations(), self.rows()
-                        self.assertEqual([m['type'] for m in drawn], list(draw))
-                        self.tool('none')
-                    self.replace(name, same=same)
-                    name = chr(ord(name[0]) + 1) * len(name)
-                    if seen == 'after':
-                        panel._reset_pixel_cache()
-                    self.win.statusBar().clearMessage()
-                    for (row, col), (r, c) in (((20, 20), (24, 20)), ((48, 20), (50, 22)), ((20, 48), (24, 48)),
-                                               ((45, 40), (47, 42))):
-                        self.drag(panel, (row, col), (r, c))    # each of them is moved
-                        self.assertEqual(panel.annotations(), drawn)
-                        self.assertEqual(self.said(), dv.tr('mark_replaced'))
-                        self.win.statusBar().clearMessage()
-                    for tool, points in draw.items():
-                        self.tool(tool)
-                        self.drag(panel, *((r, c + 24 if c < 35 else c - 30) for r, c in points))
-                        self.assertEqual(self.said(), dv.tr('mark_replaced'))
-                        self.win.statusBar().clearMessage()
-                    self.tool('none')
+        moves = [('none', move) for move in (((20, 20), (24, 20)), ((48, 20), (50, 22)), ((20, 48), (24, 48)),
+                                             ((45, 40), (47, 42)))]
+        new = [(tool, [(r, c + 24 if c < 35 else c - 30) for r, c in points]) for tool, points in draw.items()]
+        for n, (tool, points) in enumerate([*moves, *new, ('key', ())]):
+            seen, same = ('before', 'after')[n % 2], ('both', 'size')[n // 2 % 2]
+            with self.subTest(tool, n=n, seen=seen, same=same):     # its pixels are those of before, or let go of
+                panel = self.open()[0]                  # (there are others again)
+                for what, where in draw.items() if n else ():
+                    self.tool(what)
+                    self.drag(panel, *where)
+                self.tool('none')
+                drawn, kept = panel.annotations(), self.rows()
+                self.assertEqual([m['type'] for m in drawn], list(draw))
+                self.replace(name, same=same)
+                name = chr(ord(name[0]) + 1) * len(name)
+                if seen == 'after':
+                    panel.release_pixels()
+                places = [[self.at(panel, *p) for p in points] for _tool, points in (*moves, *new)]
+                self.win.statusBar().clearMessage()
+                if tool == 'key':
                     self.key(Qt.Key.Key_K)
-                    self.assertEqual(self.said(), dv.tr('mark_replaced'))
-                    self.assertIsNone(panel.key_mark())
-                    self.assertEqual((panel.annotations(), self.rows()), (drawn, kept))
+                else:
+                    self.tool(tool)
+                    self.drag(panel, *points)
+                self.assertEqual(self.said(), dv.tr('mark_replaced'))
+                self.assertEqual((panel.annotations(), self.rows()), (drawn, kept))
+                self.assertIsNone(panel.key_mark())
+                # The picture has gone, with the name that is not its own: there is nothing to draw on.
+                self.assertEqual((panel._raw_pix, panel._why_blank), (None, 'panel_replaced'))
+                idx = panel.idx
+                for (what, _points), at in zip((*moves, *new), places):
+                    self.tool(what)
+                    self.drag_at(panel, *at)
+                    panel.show_frame(idx)               # (that pages, where there is no image)
+                self.tool('none')
+                self.assertEqual((panel.annotations(), self.rows()), (drawn, kept))
+                if n % 4 == 0:
                     # To take one away is another thing, and that they come back.
                     self.assertTrue(panel.delete_last_annotation())
                     self.win._undo_annotation()
                     self.assertEqual([m['id'] for m in panel.annotations()], [m['id'] for m in drawn])
+
+    def test_paged_to_what_came_in_its_place(self):
+        """Nobody draws, and nobody has opened it again: no image is shown under the name of another patient."""
+        for same in 'both', 'size', 'time':
+            with self.subTest(same):
+                panel = self.open()[0]
+                panel.show_frame(0)
+                was = panel._raw_pix.toImage()
+                paths = {str(p[0]) for p in panel.series}
+                self.replace({'both': 'A' * 12, 'size': 'B' * 12, 'time': 'C' * 10}[same], other=False, same=same,
+                             files=[p for p in self.files if str(p) in paths and str(p) != str(panel.series[0][0])])
+                panel._reset_pixel_cache()                      # (nothing was read ahead)
+                panel.show_frame(1)
+                self.assertEqual((panel._raw_pix, panel._why_blank), (None, 'panel_replaced'))
+                panel.show_frame(0)                             # that is the one that was opened
+                self.assertEqual((panel._raw_pix.toImage(), panel._why_blank), (was, ''))
+                # opened again all of it is there, under its own name
+                panel = self.open()[0]
+                panel.show_frame(1)
+                self.assertIsNotNone(panel._raw_pix)
+
+    def test_the_files_of_before_are_back(self):
+        """Windows copies also when a file was last changed: those are the ones that were opened, to the last number."""
+        def stamp(path):
+            there = os.stat(path)
+            return there.st_size, there.st_mtime_ns, 0
+        with mock.patch.object(dv, 'stamp_of', stamp), mock.patch.object(hvd, 'stamp_of', stamp):
+            panel = self.open()[0]
+            first, *rest = (Path(p) for p, _ds in panel.series)
+            held = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (first, *rest)}
+
+            def put_back():
+                for path, (data, time_ns) in held.items():
+                    path.write_bytes(data)
+                    os.utime(path, ns=(time_ns, time_ns))
+
+            def others(files):
+                self.replace('Z' * 12, other=False, files=files)
+                for path in files:
+                    ds, there = pydicom.dcmread(path), path.stat()
+                    ds.PixelData = (4095 - ds.pixel_array).astype('<u2').tobytes()
+                    ds.save_as(path)
+                    os.utime(path, ns=(there.st_mtime_ns,) * 2)
+            panel.show_frame(1)
+            second = panel._raw_pix.toImage()
+            panel.show_frame(0)
+            was = panel._raw_pix.toImage()
+            for way in 'folder', 'library', 'key', 'tab':
+                with self.subTest(way):
+                    self.again('library' if way == 'library' else 'folder')
+                    panel = self.win.viewer_grid.panels[0]
+                    panel.show_frame(0)
+                    others([first])
+                    self.assertTrue(panel.look_again())
+                    self.assertEqual((panel._raw_pix, panel._why_blank), (None, 'panel_replaced'))
+                    self.assertFalse(panel.look_again())        # (they are still there)
+                    self.assertIsNone(panel._raw_pix)
+                    put_back()
+                    if way == 'key':
+                        self.key(Qt.Key.Key_K)
+                        self.assertEqual(self.said(), dv.tr('mark_look_again'))
+                        self.assertIsNone(panel.key_mark())     # of an image that was not on the screen
+                    elif way == 'tab':
+                        self.win._show_library(True)
+                        self.win._show_library(False)
+                    else:
+                        self.again(way)
+                    self.assertIs(self.win.viewer_grid.panels[0], panel)
+                    self.assertEqual((panel._raw_pix and panel._raw_pix.toImage(), panel._why_blank), (was, ''))
+            # Read ahead while the others were there: that is not the image of this header.
+            for gone in False, True:
+                with self.subTest('read ahead', gone=gone):
+                    others(rest)
+                    panel._reset_pixel_cache()
+                    panel._render()
+                    self.pump_until(lambda: 1 in panel._prefetch and panel._prefetch[1].done())
+                    put_back()
+                    if gone:
+                        rest[0].unlink()
+                    panel.show_frame(1)
+                    self.assertEqual(panel._raw_pix and panel._raw_pix.toImage(), None if gone else second)
+                    put_back()
+                    panel.show_frame(0)
+
+    def test_replaced_while_another_tab_was_up(self):
+        """The header says the same to the letter, or not: the picture is that of the file when the tab comes back."""
+        for header, library in itertools.product((True, False), (False, True)):
+            with self.subTest(same_header=header, library=library):
+                panel, tab = self.open()[0], self.win._session
+                was, path = panel._raw_pix.toImage(), panel.series[panel.idx][0]
+                if library:
+                    self.win._show_library(True)
+                else:
+                    write_study(os.path.join(self.data, f'other {header}'), series=((1, 'Axial', 2),))
+                    self.open(f'other {header}')
+                ds = pydicom.dcmread(path)
+                ds.PixelData = (4095 - ds.pixel_array).astype('<u2').tobytes()
+                if not header:
+                    ds.PatientName = 'YZ'[library] * 12
+                time.sleep(0.02)
+                ds.save_as(path)
+                self.win._select_tab(tab)
+                self.win._on_tab_changed(self.win._tabs.currentIndex())
+                self.pump(0.05)
+                if not header:
+                    self.assertEqual((panel._raw_pix, panel._why_blank), (None, 'panel_replaced'))
+                    continue
+                self.assertNotEqual(panel._raw_pix.toImage(), was)
+                self.tool('roi')
+                self.drag(panel, (10, 10), (20, 20), (30, 30))
+                self.tool('none')
+                mark, = panel.annotations()
+                r, c, mask = hvm.inside('roi', mark['points'], ds.pixel_array.shape)
+                mean = (ds.pixel_array.astype(float) - 1024)[r:r + mask.shape[0], c:c + mask.shape[1]][mask].mean()
+                self.assertAlmostEqual(mark['value']['mean'], mean, delta=0.1)
+                self.assertTrue(panel.delete_last_annotation())
+
+    def test_one_gets_a_copy_after_it_was_replaced(self):
+        """A region that is drawn in a linked panel: what is measured is what is on the screen there."""
+        def grey(p):
+            return p._raw_pix.toImage().pixelColor(32, 32).red()
+
+        def fill(no, hu, name=None, new=True):
+            path = Path(self.data, folder, f'{no}.dcm')
+            if new:
+                write_file(str(path), study_uid=self.uid, series_uid=f'2.25.{no}0{k}', series_number=no,
+                           sop_uid=f'2.25.{no}1{k}')
+            was, ds = path.stat(), pydicom.dcmread(path)
+            ds.RescaleSlope, ds.RescaleIntercept, ds.WindowCenter, ds.WindowWidth = 1, -1024, 0, 1000
+            ds.PixelData = (hu + 1024).to_bytes(2, 'little') * (ds.Rows * ds.Columns)
+            ds.ImagePositionPatient, ds.PixelSpacing = [0, 0, 0], [.8, .8]
+            ds.PatientName = name or ds.PatientName
+            ds.save_as(path)
+            if same and not new:
+                os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns))
+        # Left for another tab and back before it is replaced, or never left
+        for k, (same, left, other) in enumerate(itertools.product((False, True), (True, False), (False, True))):
+            with self.subTest(same_time=same, left=left, other=other):
+                folder, was_there = f'pair{k}', len(self.rows())
+                fill(1, 100), fill(2, -300)
+                panels, pair = self.open(folder)[:2], self.win._session
+                for p in panels:
+                    if not p._sync_selected:
+                        self.win.sync_manager.ctrl_toggle(p)
+                if left:
+                    self.open()
+                    self.win._tabs.setCurrentIndex(self.win._tab_index(pair))
+                    self.pump(0.1)
+                self.assertIs(self.win._session, pair)
+                before = [grey(p) for p in panels]
+                self.assertLess(before[1], before[0])
+                fill(2, 300, 'KIM' if other else None, new=False)
+                self.tool('roi')
+                self.drag(panels[0], (10, 10), (20, 20), (30, 30))
+                first, = panels[0].annotations()
+                self.assertEqual((first['value']['mean'], grey(panels[0])), (100, before[0]))
+                if other:                       # nothing of the one is put on the other
+                    self.assertEqual((panels[1]._raw_pix, panels[1]._why_blank), (None, 'panel_replaced'))
+                    self.assertEqual(self.said(), dv.tr('mark_left_out').format(n=1))
+                    self.assertEqual(len(self.rows()), was_there + 1)
+                else:
+                    self.assertGreater(grey(panels[1]), before[0])
+                    copy, = panels[1].annotations()
+                    self.assertEqual(copy['value']['mean'], 300)
+                    # What is made there itself is of the same one.
+                    self.win.viewer_grid._activate(panels[1])
+                    self.win._toggle_key_image()
+                    self.assertEqual(panels[1].key_mark()['look'], copy['look'])
+                    self.drag(panels[1], (35, 35), (40, 40), (45, 45))
+                    self.assertEqual({(m['value']['mean'], m['look'] == copy['look']) for m in panels[1].annotations()},
+                                     {(300, True)})
+                self.tool('none')
+                self.win._close_session(pair)
+
+    def test_its_pixels_are_read_again_for_something_else(self):
+        """After another tab was up, the value under the mouse is enough for that: then the picture is a new one, too."""
+        panel = self.open()[0]
+        path, was = panel.series[panel.idx][0], panel._raw_pix.toImage()
+        self.win._show_library(True)
+        panel.release_pixels()
+        self.win._show_library(False)
+        ds = pydicom.dcmread(path)
+        ds.PixelData = (4095 - ds.pixel_array).astype('<u2').tobytes()
+        ds.save_as(path)
+        self.assertEqual(panel._get_pixel(panel.idx)[5, 5], ds.pixel_array[5, 5] - 1024.0)
+        self.pump(0.05)
+        self.assertNotEqual(panel._raw_pix.toImage(), was)
+        self.assertEqual(panel._shown, dv.stamp_of(path))
+        self.assertFalse(panel.look_again())
 
     def test_replaced_while_it_is_drawn(self):
         """Between the first point and the last one, or while its values are worked out."""
@@ -2087,8 +2419,8 @@ class Replaced(Case):
         os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns))
         self.tool('roi')
         self.drag(panel, (10, 10), (20, 20), (30, 30))
-        self.assertEqual((panel.annotations(), self.said()), ([], dv.tr('mark_replaced')))
-        panel = self.open()[0]
+        self.assertEqual((panel.annotations(), self.said()), ([], dv.tr('mark_look_again')))
+        self.assertEqual(panel._raw_pix.toImage().pixelColor(5, 5).red(), 0)        # that is what is there now
         self.drag(panel, (10, 10), (20, 20), (30, 30))
         self.tool('none')
         self.assertEqual([m['value']['mean'] for m in panel.annotations()], [-1024])
@@ -2205,6 +2537,26 @@ class Replaced(Case):
 
 
 class KeyImages(Case):
+    def test_not_one_that_cannot_be_seen(self):
+        """A file that was cut short: there is nothing on the screen.  One that is a key image already can be let go of."""
+        path = self.open()[0].series[0][0]
+        whole = Path(path).read_bytes()
+        Path(path).write_bytes(whole[:-len(whole) // 3])
+        panel = self.open()[0]
+        panel.show_frame(0)
+        self.assertIsNone(panel._raw_pix)
+        self.win._toggle_key_image()
+        self.assertEqual((panel.key_mark(), self.library.mark_counts()), (None, {}))
+        self.assertEqual(self.said(), panel.why_blank().split('\n')[0])
+        self.assertTrue(self.said())
+        self.win.marks.toggle_key(panel.series[0], (40, 400))
+        self.assertIsNotNone(panel.key_mark())
+        self.win._toggle_key_image()
+        self.assertIsNone(panel.key_mark())
+        panel.show_frame(2)
+        self.win._toggle_key_image()
+        self.assertIsNotNone(panel.key_mark())
+
     def test_marked_and_paged_through(self):
         first, second = self.open()[:2]
         self.assertFalse(self.win.sidebar.key_btn.isVisible())
@@ -2279,7 +2631,7 @@ class KeyImages(Case):
         self.win._toggle_key_image()
         self.library.put_marks([{**panel.key_mark(), 'id': 'key-other'}])
         self.win._reload_marks()
-        self.assertEqual(len(panel._store.on(panel.mark_key())), 2)
+        self.assertEqual(len(panel.marks_here()), 2)
         self.assertEqual(self.library.mark_counts(), {self.uid: (0, 0, 1)})
         self.win._toggle_key_image()
         self.assertIsNone(panel.key_mark())
@@ -2579,7 +2931,18 @@ class Tables(Case):
             self.assertIsNone(self.table(win._save_measurements))
         self.assertEqual(told.call_args[0][0], page._tr('lib_ms_elsewhere').format(n=1))
         lib.scan_root(rid)
-        self.assertEqual(saved(), [None, None])
+        self.assertEqual(saved(), ['HCC-001'] * 2)      # it does not show what was measured
+        ds.PixelData = pydicom.dcmread(path).PixelData
+        ds.save_as(os.path.join(folder, '1.dcm'))
+        lib.scan_root(other)
+        lib.scan_root(rid)
+        self.assertEqual(saved(), [None, None])         # now it does
+        ds.PixelData = bytes(len(ds.PixelData))
+        ds.save_as(os.path.join(folder, '1.dcm'))
+        lib.scan_root(other)
+        lib.scan_root(rid)
+        self.as_v412()
+        self.assertEqual(saved(), [None, None])         # which it was is not known
         lib.remove_root(other)
         lib.scan_root(rid)
         self.assertEqual(saved(), ['HCC-001'] * 2)
